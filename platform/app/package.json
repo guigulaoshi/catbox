@@ -10,7 +10,7 @@
     "build": "../scripts/build-app.sh"
   },
   "devDependencies": {
-    "electron": "45.6.1",
+    "electron": "45.8.0",
     "@electron/packager": "^20.3.1"
   }
 }
