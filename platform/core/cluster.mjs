@@ -165,6 +165,7 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
   async function processes(byDir) {
     const rows = (await ps()).split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter(Boolean)
       .map(m => ({ pid: +m[1], ppid: +m[2], etime: m[3], cmd: m[4] }));
+    if (!rows.length) return { agents: [], live: null, alive: new Set() };
     const server = rows.find(r => r.cmd.includes(chatServer));
     if (!server) return { agents: [], live: [], alive: new Set() };
     const kids = new Map();
@@ -319,7 +320,9 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
       processes(byDir),
       sessions ? sessions().catch(() => []) : Promise.resolve([]),
     ]);
-    const { agents: procs, live, alive, bgProcs = [], cmdsByTalk = new Map() } = procRes;
+    const { agents: procs, alive, bgProcs = [], cmdsByTalk = new Map() } = procRes;
+    // 拿不到进程表（Windows）：活着的 Claude 对话照对话服务报的会话编号算，后台任务只信对话记录
+    const live = procRes.live || liveSessions.filter(s => s.agent === 'claude' && s.native && nodes.some(n => n.id === s.id)).map(s => ({ talk: s.id, sid: s.native, startedAt: Number(s.startedAt) || 0 }));
     const [subs, claudeJobs, agyItems] = await Promise.all([subagents(nodes, live), jobs(live, nodes), agyJobs(liveSessions, nodes, alive, cmdsByTalk)]);
     const hasTrackedJob = new Set([...claudeJobs, ...agyItems].filter(x => x.kind === 'job').map(x => x.talk));
     const fallbackJobs = bgProcs.filter(x => !hasTrackedJob.has(x.talk));
