@@ -87,3 +87,33 @@ test('简介里的「规范」页：等的时候转圈，按级列出，能搜',
     assert.ok(items.includes('文档') && !items.includes('简介'), `系统子菜单：${items}`);
   } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(f.top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
+
+test('文档页头一次就读不到：说没连上、给重试，不一直转圈；点重试读到了照常画', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-context-fail-'));
+  const home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  await mkdir(home, { recursive: true });
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());
+  const page = await browser.newPage({ viewport: { width: 900, height: 900 } });
+  let bad = true;
+  await page.route(/\/api\/(context\?|skills\/about)/, r => (bad ? r.fulfill({ status: 503, json: {} }) : r.continue()));
+  try {
+    await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=catbox&lang=zh`);
+    await page.waitForSelector('#head button:text-is("重试")');
+    assert.match(await page.textContent('#head'), /没连上/);
+    await page.click('#subtabs [data-tab="files"]');
+    await page.waitForFunction(() => /没连上/.test(document.getElementById('file-list').textContent));
+    bad = false;
+    await page.click('#subtabs [data-tab="about"]');
+    await page.click('#head button:text-is("重试")');
+    await page.waitForFunction(() => document.querySelectorAll('#tabs .row').length > 0);
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

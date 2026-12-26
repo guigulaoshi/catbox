@@ -24,7 +24,9 @@ export function request(base, p, { method = 'GET', body, cookie = '', pin = '', 
   const u = new URL(p, base);
   return new Promise((resolve, reject) => {
     // 给了指纹：握手完先核对，对上了才把请求（连同 Cookie）发出去
-    const createConnection = pin ? (opts, cb) => {
+    // 经自己的 Agent 建连接：请求选项里的 createConnection 在 agent: false 时不生效
+    const agent = pin ? new https.Agent({ keepAlive: false, maxCachedSessions: 0 }) : undefined;
+    if (agent) agent.createConnection = (opts, cb) => {
       const sock = tls.connect({ ...opts, rejectUnauthorized: false });
       sock.once('secureConnect', () => {
         const fp = String(sock.getPeerCertificate()?.fingerprint256 || '').replace(/:/g, '').toLowerCase();
@@ -32,8 +34,8 @@ export function request(base, p, { method = 'GET', body, cookie = '', pin = '', 
         cb(null, sock);
       });
       sock.once('error', e => cb(e));
-    } : undefined;
-    const req = https.request(u, { method, rejectUnauthorized: false, timeout, agent: pin ? false : undefined, createConnection, headers: { 'User-Agent': UA, ...(cookie ? { Cookie: `catbox_dev=${cookie}` } : {}), ...(body ? { 'Content-Type': 'application/json', 'X-Catbox': '1' } : {}), ...headers } }, res => {
+    };
+    const req = https.request(u, { method, rejectUnauthorized: false, timeout, agent, headers: { 'User-Agent': UA, ...(cookie ? { Cookie: `catbox_dev=${cookie}` } : {}), ...(body ? { 'Content-Type': 'application/json', 'X-Catbox': '1' } : {}), ...headers } }, res => {
       const got = String(res.socket.getPeerCertificate()?.fingerprint256 || '').replace(/:/g, '').toLowerCase();
       if (pin && got !== pin.toLowerCase()) { res.destroy(); return reject(new Error(`证书指纹对不上：${got}`)); }
       const chunks = [];
@@ -46,7 +48,7 @@ export function request(base, p, { method = 'GET', body, cookie = '', pin = '', 
   });
 }
 
-// 用对方「设置 › 设备 › 配对」给的一次性地址配对：拿凭据、记下证书指纹
+// 用对方「设置 › 连接 › 设备 › 连一台新的」给的一次性地址配对：拿凭据、记下证书指纹
 export async function pair(link, { name = '' } = {}) {
   const u = new URL(link);
   const r = await request(u.origin, u.pathname);

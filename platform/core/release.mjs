@@ -17,9 +17,14 @@ const readJson = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')); }
 export function noteSources({ root, include, from, since, to }) {
   const range = from ? [`${from}..${to}`] : [to, ...(since ? [`--since=${since}`] : [])];
   try {
-    const out = execFileSync('git', ['-C', root, '-c', 'core.quotePath=false', 'log', '--no-merges', '--format=%h %s', ...range, '--', ...include.map(i => i.from)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 });
+    const out = execFileSync('git', ['-C', root, '-c', 'core.quotePath=false', 'log', '--no-merges', '--format=%h %s', ...range, '--', ...include.map(i => i.from)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000, windowsHide: true, maxBuffer: 16 << 20 });
     return out.split('\n').filter(Boolean);
   } catch { return []; }
+}
+async function noteSourcesAsync({ root, include, from, since, to }) {
+  const range = from ? [`${from}..${to}`] : [to, ...(since ? [`--since=${since}`] : [])];
+  const out = await run('git', ['-C', root, '-c', 'core.quotePath=false', 'log', '--no-merges', '--format=%h %s', ...range, '--', ...include.map(i => i.from)], { cwd: root, timeout: 20000 });
+  return out == null ? null : out.split('\n').filter(Boolean);
 }
 // 发版说明能不能用：要有、要写在这次导出开始之后（上一版留下的不算），回问题，没问题回 ''
 export function notesProblem(file, exportedAt) {
@@ -93,13 +98,13 @@ export async function remoteRepo(dir, slug, { gh = true } = {}) {
   out.tags = [...new Set(tags)];
   if (gh && slug) {
     const [view, rel, openRaw, runsRaw] = await Promise.all([
-      run('gh', ['repo', 'view', slug, '--json', 'visibility,pushedAt,stargazerCount,forkCount']),
+      run('gh', ['repo', 'view', slug, '--json', 'visibility,pushedAt,stargazerCount,forkCount,homepageUrl']),
       run('gh', ['release', 'view', '-R', slug, '--json', 'tagName,publishedAt,assets,url']),
       run('gh', ['api', `repos/${slug}/issues?state=open&per_page=30`]),
       run('gh', ['api', `repos/${slug}/actions/runs?per_page=5`]),
     ]);
     const info = view ? readJsonText(view) : null;
-    if (info) Object.assign(out, { visibility: String(info.visibility || '').toLowerCase(), pushedAt: info.pushedAt || '', stars: info.stargazerCount || 0, forks: info.forkCount || 0 });
+    if (info) Object.assign(out, { visibility: String(info.visibility || '').toLowerCase(), pushedAt: info.pushedAt || '', stars: info.stargazerCount || 0, forks: info.forkCount || 0, homepageUrl: info.homepageUrl || '' });
     const r = rel ? readJsonText(rel) : null;
     if (r) out.release = { tag: r.tagName, at: r.publishedAt, url: r.url, assets: (r.assets || []).map(a => a.name) };
     const open = openRaw ? readJsonText(openRaw) : null;
@@ -139,15 +144,21 @@ export function collectActions(repos) {
 // 全部：repos 是仓库名，clones 是导出克隆的上级目录（runtime/oss），root 是私有总仓库（算导出后 main 又多了几个提交）
 // 工作树（.worktrees/<名>）里跑的也找主目录下的导出克隆
 export const mainOf = root => (path.basename(path.dirname(root)) === '.worktrees' ? path.dirname(path.dirname(root)) : root);
-export async function releaseStatus({ root, home, repos, clones = path.join(mainOf(root), 'runtime', 'oss'), gh = true, alive = () => true, manifests }) {
+export async function releaseStatus({ root, home, repos, clones = path.join(mainOf(root), 'runtime', 'oss'), gh = true, alive = () => true, manifests, extraRepos }) {
   const state = readJson(path.join(home, 'release', 'state.json'), {});
   let manifestList = manifests;
   if (!manifestList) {
     try { manifestList = findManifests(root); } catch { manifestList = []; }
   }
   const byRepo = new Map((manifestList || []).map(m => [m.repo, m]));
-  const list = await Promise.all(repos.map(async name => {
-    const local = await localRepo(path.join(clones, name));
+  const extras = Array.isArray(extraRepos) ? extraRepos : readJson(path.join(home, 'release', 'extra-repos.json'), []);
+  const targets = [
+    ...repos.map(name => ({ name, dir: path.join(clones, name), standalone: false, webApp: '' })),
+    ...(Array.isArray(extras) ? extras : []).filter(x => x?.name && x?.dir && !repos.includes(x.name)).map(x => ({ name: String(x.name), dir: String(x.dir), standalone: true, webApp: String(x.webApp || '') })),
+  ];
+  const list = await Promise.all(targets.map(async item => {
+    const { name, dir, standalone } = item;
+    const local = await localRepo(dir);
     const remote = local.exists ? await remoteRepo(local.dir, local.slug, { gh }) : { reachable: false };
     // 本机和线上的关系：same 一致；pending 导出了还没发；ahead 本机提交了还没推；behind 线上有本机没有的提交
     let sync = 'none';
@@ -158,15 +169,17 @@ export async function releaseStatus({ root, home, repos, clones = path.join(main
       else sync = (await git(local.dir, 'merge-base', '--is-ancestor', remote.head, 'HEAD')) != null ? 'ahead' : 'behind';
     }
     // 这个仓库有要发的改动才有下一版，按它自己的标签加 0.0.1
-    const next = state.pending?.[name]?.version || (sync === 'pending' || sync === 'ahead' ? nextVersion(remote.reachable ? remote.tags : [local.version]) : '');
+    const next = standalone ? '' : (state.pending?.[name]?.version || (sync === 'pending' || sync === 'ahead' ? nextVersion(remote.reachable ? remote.tags : [local.version]) : ''));
     // 这个仓库的线上版本落后本地私有主分支多少个涉及它导出源的提交
     const m = byRepo.get(name);
     const from = state.releases?.[name]?.commit || '';
     const since = !from && remote.pushedAt ? remote.pushedAt : '';
-    const behindMain = m?.include?.length && (from || since)
-      ? noteSources({ root, include: m.include, from, since, to: 'main' }).length
+    const srcNotes = !standalone && m?.include?.length && (from || since)
+      ? await noteSourcesAsync({ root, include: m.include, from, since, to: 'main' })
       : null;
-    return { name, local, remote, sync, next, behindMain };
+    const behindMain = Array.isArray(srcNotes) ? srcNotes.length : null;
+    const webApp = item.webApp || remote.homepageUrl || '';
+    return { name, local, remote, sync, next, behindMain, ...(standalone ? { standalone: true } : {}), ...(webApp ? { webApp } : {}) };
   }));
   const runs = readJson(path.join(home, 'export-tests.json'), { runs: [] }).runs || [];
   const last = runs[0] ? { at: runs[0].at, ok: !!runs[0].ok, failed: runs[0].failed || [], partial: !!runs[0].partial, commit: runs[0].commit || '' } : null;

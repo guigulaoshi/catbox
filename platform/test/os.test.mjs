@@ -1,12 +1,12 @@
 // 跟操作系统打交道的都在 platform/os.mjs：别处不许直接写 /bin/zsh、lsof、ps、osascript、process.kill(-pid)，不然 Windows 上又坏
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
-import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, walkSize, pathKey, processRows, processTable, shellArgv, withPath } from '../lib/os.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, walkSize, pathKey, processRows, processTable, shellArgv, withNode, withPath } from '../lib/os.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Mac 外壳（app/）、安卓、构建脚本本来就只在那个系统上跑
@@ -21,10 +21,11 @@ function files(dir, out = []) {
   return out;
 }
 
+const rules = [[/['"]\/bin\/(zsh|bash|sh)['"]/, '/bin/zsh'], [/(execFile|spawn)(Sync)?\(\s*['"](zsh|bash|sh)['"]/, "裸写 'zsh'（用 shellArgv）"], [/\blsof\b['"]|['"]\/usr\/sbin\/lsof/, 'lsof'], [/osascript/, 'osascript'], [/process\.kill\(-/, 'process.kill(-pid)'], [/execFile(Sync)?\(['"]ps['"]/, 'ps'], [/split\(['"]:['"]\)\.filter\(Boolean\)/, "PATH.split(':')"], [/['"]du['"]\s*,/, 'du（Windows 没有，用 dirSize）'], [/Library\/(Caches|Application Support)/, 'Mac 才有的缓存、应用数据目录（用 cacheDirs、shellDataDir、playwrightCache）']];
 test('系统相关的调用只在 os.mjs 里', () => {
   const bad = [];
-  const rules = [[/['"]\/bin\/(zsh|bash|sh)['"]/, '/bin/zsh'], [/(execFile|spawn)(Sync)?\(\s*['"](zsh|bash|sh)['"]/, "裸写 'zsh'（用 shellArgv）"], [/\blsof\b['"]|['"]\/usr\/sbin\/lsof/, 'lsof'], [/osascript/, 'osascript'], [/process\.kill\(-/, 'process.kill(-pid)'], [/execFile(Sync)?\(['"]ps['"]/, 'ps'], [/split\(['"]:['"]\)\.filter\(Boolean\)/, "PATH.split(':')"], [/['"]du['"]\s*,/, 'du（Windows 没有，用 dirSize）'], [/Library\/(Caches|Application Support)/, 'Mac 才有的缓存、应用数据目录（用 cacheDirs、shellDataDir、playwrightCache）']];
   for (const f of files(plat)) {
+    if (f === path.join(plat, 'lib', 'portable.mjs')) continue;   // 跟模板共用的那一份兼容层
     const lines = readFileSync(f, 'utf8').split('\n');
     // core/tools.mjs 的 playwrightCache 本身就是按系统分的；core/compat.mjs 里是写给人看的各家 App 装法说明
     const macDoc = ['tools.mjs', 'compat.mjs'].some(n => f.endsWith(path.join('core', n)));
@@ -33,11 +34,50 @@ test('系统相关的调用只在 os.mjs 里', () => {
   assert.deepEqual(bad, [], `改用 platform/os.mjs：\n${bad.join('\n')}`);
 });
 
+// 模板和技能要在 Mac 和 Windows 上都能跑：系统差别只在同步进各自目录的 portable.mjs 里。只支持 Mac 的写在 MAC_ONLY，注明原因
+const MAC_ONLY = {
+  'templates/media': '自媒体模板只支持 Mac（OBS、系统字体、终端都是 Mac 的），media/package.json 的 os 只写 darwin',
+};
+test('模板和技能不直接起只有 Unix 或 Mac 才有的命令；只支持 Mac 的写明豁免', () => {
+  const root = path.join(plat, '..'), skip = new Set(['node_modules', 'test', 'tests', 'vendor', 'dist']);
+  const walk = (dir, out = []) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name.startsWith('.') || skip.has(e.name)) continue;
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) walk(f, out); else if (/\.(mjs|js)$/.test(e.name) && !['portable.mjs', 'test.mjs'].includes(e.name)) out.push(f);
+    }
+    return out;
+  };
+  const bad = [];
+  for (const f of ['templates', 'skills'].map(d => path.join(root, d)).filter(d => statSync(d, { throwIfNoEntry: false })).flatMap(d => walk(d))) {
+    const rel = path.relative(root, f).replace(/\\/g, '/');
+    if (Object.keys(MAC_ONLY).some(d => rel.startsWith(`${d}/`))) continue;
+    readFileSync(f, 'utf8').split('\n').forEach((line, i) => { for (const [re, what] of rules) if (re.test(line) && !/^\s*\/\//.test(line)) bad.push(`${rel}:${i + 1} ${what}`); });
+  }
+  assert.deepEqual(bad, [], `换成两边都能跑的写法（Node 自带的，或 portable.mjs）：\n${bad.join('\n')}`);
+  // 豁免的真的只支持 Mac：声明改了就要跟着改
+  const pkg = path.join(root, 'templates', 'media', 'media', 'package.json');
+  if (statSync(pkg, { throwIfNoEntry: false })) assert.deepEqual(JSON.parse(readFileSync(pkg, 'utf8')).os, ['darwin'], '自媒体模板不再只支持 Mac，去掉豁免');
+});
+
 // 测试里经平台起的 shell 进程要整棵收：Windows 上 Git Bash 外层只是启动器，只杀它（child.kill、process.kill、注入空进程表的 runs.stop）真跑命令的子进程会留下一直空转
 test('测试里经 runs.start 起了真进程的，收尾用 killTree 整棵收', () => {
   const dir = path.join(plat, 'test');
   const bad = readdirSync(dir).filter(n => /\.mjs$/.test(n) && n !== 'os.test.mjs').filter(n => { const t = readFileSync(path.join(dir, n), 'utf8'); return /\bruns\.start\(/.test(t) && !/\bkillTree\(/.test(t); });
   assert.deepEqual(bad, []);
+});
+
+test('没装 Node 的电脑（自包含桌面版）：命令里的 node 转给自带的那份；装了的不插手', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "catbox 带'引号-"));
+  try {
+    const env = { ...process.env };
+    assert.equal(withNode(env, path.join(dir, 'bin'), { found: true }), env);
+    const out = withNode(env, path.join(dir, 'bin'), { found: false });
+    const [bin, ...args] = shellArgv();
+    const r = spawnSync(bin, [...args, 'node -p "[process.argv.length, 6 * 7].join()"'], { env: out, encoding: 'utf8' });
+    assert.equal(r.stdout.trim(), '1,42', r.stderr);
+    assert.equal(findCommand('node', out).startsWith(path.join(dir, 'bin')), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('withPath 补常见目录、去重、不改原来的', () => {
@@ -103,10 +143,13 @@ test('startedAt 查得到刚起的进程的起始时间', async () => {
 test('Windows 上不睡的脚本真跑得起来、跟着进程退', { skip: process.platform !== 'win32' && '只在 Windows 上跑' }, async () => {
   const { keepAwake } = await import('../lib/os.mjs');
   const host = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'ignore' });
-  const c = keepAwake(host.pid);
-  const exited = new Promise(r => c.on('exit', r));
-  const code = await Promise.race([exited, new Promise(r => setTimeout(() => r('还在'), 45000))]);
-  assert.equal(code, 0, '主服务退了它也退，退出码 0');
+  let c, late;
+  try {
+    c = keepAwake(host.pid);
+    const exited = new Promise(r => c.on('exit', r));
+    const code = await Promise.race([exited, new Promise(r => { late = setTimeout(() => r('还在'), 45000); })]);
+    assert.equal(code, 0, '主服务退了它也退，退出码 0');
+  } finally { clearTimeout(late); for (const p of [host, c]) if (p && p.exitCode == null) killTree(p.pid, 'SIGKILL'); }
 });
 
 // 从 App 拉起的主服务没有 LANG：ps、lsof 照样要给出原样的中文目录和命令，不然中文名的对话认不出它的后台任务
@@ -222,4 +265,17 @@ test('进程表里往上找上级、往下找子孙：父进程号绕成环（Wi
   assert.deepEqual(descendants(rows, 10).sort(), [20, 30, 40]);
   assert.deepEqual(ancestors(rows, 50), []);
   assert.deepEqual(ancestors(rows, 99), []);
+});
+
+test('挪旧日志：还被刚退的进程占着就等一下再挪；没有、空的不挪', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'catbox-keeplast-')), log = path.join(dir, 'main.log');
+  try {
+    assert.equal(keepLast(log), false);
+    writeFileSync(log, '');
+    assert.equal(keepLast(log), false);
+    writeFileSync(log, '旧的');
+    let busy = 2;
+    assert.equal(keepLast(log, { rename: (a, b) => { if (busy-- > 0) throw Object.assign(new Error('占着'), { code: 'EBUSY' }); renameSync(a, b); } }), true);
+    assert.equal(readFileSync(path.join(dir, 'main.1.log'), 'utf8'), '旧的');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

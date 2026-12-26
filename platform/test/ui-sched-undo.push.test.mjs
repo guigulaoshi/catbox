@@ -36,6 +36,23 @@ test('定时任务：删除一点就删，留一窄行能撤销，重开页面�
     await page.goto(url);
     const second = page.locator('.sched', { hasText: '第二件' });
     await second.locator('.btn.more').click();
+    await second.locator('.schedmenu:not([hidden])').waitFor({ state: 'visible' });
+    await second.locator('.schedmenu:not([hidden]) button').first().scrollIntoViewIfNeeded();
+    // 菜单展开不能被父卡片 overflow: hidden 裁切：所有按钮都在可视区域内且能直接命中
+    const menuHit = await page.evaluate(() => {
+      const sec = document.querySelector('.sched-sec');
+      const btns = [...document.querySelectorAll('.schedmenu:not([hidden]) button')];
+      return {
+        overflow: getComputedStyle(sec).overflow,
+        allHit: btns.length > 0 && btns.every(b => {
+          const r = b.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit === b || b.contains(hit);
+        }),
+      };
+    });
+    assert.equal(menuHit.overflow, 'visible', '定时任务卡片不裁切下拉菜单');
+    assert.equal(menuHit.allHit, true, '定时任务管理菜单所有项均可直接点击');
     await second.locator('.schedmenu button', { hasText: '删除' }).click();
     // 一下就删了
     await page.waitForSelector('.sched.gone');
@@ -60,7 +77,7 @@ test('定时任务：删除一点就删，留一窄行能撤销，重开页面�
     assert.equal(await page.$('.sched.gone'), null);
     await idsBe(['a', 'c']);
     // 没做成（服务端回错）：这一节顶上写一句，不弹系统框
-    let dialogs = 0; page.on('dialog', d => { dialogs++; void d.dismiss(); });
+    let dialogs = 0; page.on('dialog', d => { dialogs++; void d.dismiss().catch(() => {}); });
     await page.route('**/api/schedules/save', r => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: '这段对话的定时任务文件坏了，先修好再改' }) }));
     const first = page.locator('.sched', { hasText: '第一件' });
     await first.locator('.btn.more').click();

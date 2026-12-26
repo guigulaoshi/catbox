@@ -56,7 +56,19 @@ func wait(_ ms: Double) {
   if dry { clock += ms; return }
   if ms > 0 { usleep(useconds_t(ms * 1000)) }
 }
-func mouseNow() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+// 测试时从文件给鼠标位置，不读真鼠标：一行一个「X,Y」，每看一次往下走一行，最后一行一直用
+let mouseFile = ProcessInfo.processInfo.environment["CATBOX_HUMAN_MOUSE_FILE"]
+var mouseLooks = 0
+func mouseNow() -> CGPoint {
+  if let mouseFile {
+    let lines = ((try? String(contentsOfFile: mouseFile, encoding: .utf8)) ?? "").split(separator: "\n")
+    if lines.isEmpty { return .zero }
+    let p = lines[min(mouseLooks, lines.count - 1)].split(separator: ",").compactMap { Double($0) }
+    mouseLooks += 1
+    return p.count == 2 ? CGPoint(x: p[0], y: p[1]) : .zero
+  }
+  return CGEvent(source: nil)?.location ?? .zero
+}
 var cursor = CGPoint.zero
 func post(_ e: CGEvent?, _ what: String, _ p: CGPoint? = nil) {
   if dry { var r: [String: Any] = ["t": (clock * 10).rounded() / 10, "e": what]; if let p { r["x"] = (p.x * 10).rounded() / 10; r["y"] = (p.y * 10).rounded() / 10 }; plan.append(r); return }
@@ -376,7 +388,12 @@ case "scroll":
   if let i = o.pos.firstIndex(of: "--at"), i + 2 < o.pos.count, let x = Double(o.pos[i + 1]), let y = Double(o.pos[i + 2]) { _ = travel(to: CGPoint(x: x, y: y), w: 0, h: 0); wait(lognormal(median: 150, sigma: 0.4)) }
   scroll(num(0))
 case "pause":
-  wait(uniform(num(0), num(1)))
+  // 停之前、停完各看一次鼠标有没有被人动过；自己没动鼠标，不改记下的位置
+  let ms = uniform(num(0), num(1))
+  guardUser(o.force)
+  wait(ms)
+  guardUser(o.force)
+  if !dry { exit(0) }
 default:
   print(usage); exit(2)
 }

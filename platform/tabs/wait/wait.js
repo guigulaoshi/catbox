@@ -4,7 +4,8 @@ const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search);
 const rawTarget = q.get('url') || '', id = q.get('id') || '';
 // 只跳同源站内路径（非 // 或 /\）或本机 http 服务，不接受 data:/javascript:/外站地址
-const safeTarget = u => (/^\/(?![/\\])/.test(u) || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+(?:\/|$)/i.test(u)) ? u : '';
+// 带控制字符的不收：浏览器解析时会删掉制表符、换行，/<制表符>/外站 就成了 //外站
+const safeTarget = u => (/[\x00-\x1f]/.test(u) ? false : /^\/(?![/\\])/.test(u) || /^http:\/\/(?:127\.0\.0\.1|localhost):\d+(?:\/|$)/i.test(u)) ? u : '';
 const target = safeTarget(rawTarget);
 const port = (/^https?:\/\/(?:127\.0\.0\.1|localhost):(\d+)/.exec(target) || /^\/svc\/(\d+)/.exec(target) || [])[1] || '';
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
@@ -35,11 +36,12 @@ async function check() {
 const why = text => { $('why').textContent = text || ''; $('why').hidden = !text; };
 const pollMs = Math.max(10, Math.min(2000, Number(q.get('pollMs')) || 800));
 $('go').onclick = async () => {
-  $('go').disabled = true; why('');
+  const btn = $('go'), orig = btn.textContent;
+  btn.disabled = true; btn.textContent = window.catboxT ? window.catboxT('正在启动…') : '正在启动…'; why('');
   const r = await fetch('/api/procs/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ owner: svc.owner, name: svc.name }) }).then(async x => { const j = await x.json().catch(() => null); return x.ok ? j : (j && typeof j === 'object' ? { ...j, ok: false } : null); }).catch(() => null);
   let ok = !r?.error;
   if (ok) { ok = false; for (let i = 0; i < 10 && !(ok = await up()); i++) await new Promise(res => setTimeout(res, pollMs)); }
-  $('go').disabled = false;
+  btn.disabled = false; btn.textContent = orig;
   if (!ok) why(r?.error || '没起来');
   await check();
 };

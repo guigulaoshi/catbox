@@ -7,7 +7,7 @@ import { commandOf, killTree, spawnCommand, startedAt, withPath } from '../os.mj
 
 // 子进程的环境：别把起这个服务的那个 Agent 的会话变量，以及当前 CatBox 实例变量（CATBOX_HOME、CATBOX_PORT…）带进去，
 // 免得 Agent 另起干净试装实例或跑脚本时误覆盖正式版运行目录；PATH 补上常见位置（从图形程序里起来时没有 Homebrew）
-const INSTANCE_ENV = /^CATBOX_(HOME|DATA|CHATS|SKILLS|TEMPLATES|TOOLS|PORT|CHAT_PORT|SITE_PORT|STAGING|PROCS|SITE|START_OUT|API|LOCK_API|FAKE_BIN)$/;
+const INSTANCE_ENV = /^CATBOX_(HOME|DATA|CHATS|SKILLS|TEMPLATES|TOOLS|PORT|CHAT_PORT|SITE_PORT|STAGING|PROCS|SITE|START_OUT|API|LOCK_API|FAKE_BIN|BUNDLED)$/;
 // 对话里敲 adb 先走平台自己的那个，自动替这段对话占住手机（bin/adb-lock.mjs）；手机整台电脑共用，试用版里的也去正式版拿锁
 export const lockEnv = base => (base.CATBOX_STAGING ? { CATBOX_LOCK_API: base.CATBOX_LOCK_API || 'http://127.0.0.1:4500' } : {});
 // 试用版给了假 Agent 的（bin/staging.mjs）排最前
@@ -42,7 +42,7 @@ export function reapStale(file) {
     const now = commandOf(pid);
     if (!now) continue;
     const born = at ? startedAt(Number(pid)) : 0;
-    if (born && born > at + 60e3) continue;
+    if (at && (!born || born > at + 60e3)) continue;
     if (cmd && now.includes(path.basename(cmd)) && killGroup(Number(pid), 'SIGKILL')) n++;
   }
   try { writeFileSync(file, '{}'); } catch { /* 下次再清 */ }
@@ -79,6 +79,7 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
   });
   // 退出前最后半行（没换行就退了）也要读
   child.stdout.on('end', () => { if (buf) { take(buf); buf = ''; } });
+  child.stderr.setEncoding('utf8');
   child.stderr.on('data', d => { err = (err + d).slice(-4000); });
   child.stdin.on('error', () => {});
   child.on('error', e => { forget(); if (gone) return; gone = true; onExit({ code: null, error: e.code === 'ENOENT' ? `找不到命令 ${command}` : e.message, stderr: err }); });

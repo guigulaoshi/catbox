@@ -16,6 +16,7 @@ const AFTER_MS = 60e3;        // 恢复时间过后再等一分钟，免得卡�
 // 备用模型写成 'Agent:模型|强度'（没强度不带 |）
 const split = k => { const i = k.lastIndexOf('|'); return i > 0 ? [k.slice(0, i), k.slice(i + 1)] : [k, '']; };
 const sleep = ms => new Promise(r => setTimeout(r, ms).unref?.());
+const MAX_WAIT = 24 * 3600e3;  // 定时器一次最多定这么久（超过 2^31-1 毫秒的会立刻触发），没到点再接着定
 const KEEP_MS = 7 * 86400e3;  // 处理过的记号留一周，免得重启后同一次停下又处理一回
 
 export function createLimits({ chat, agents, switcher, store, file = '', every = 10 * 60e3, after = AFTER_MS, now = Date.now, log = line => console.error(line), alerts = null, gap = 3000 }) {
@@ -28,7 +29,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     if (!file) return;
     let j = {};
     try { j = JSON.parse(await readFile(file, 'utf8').catch(() => '{}') || '{}'); } catch { j = {}; }
-    for (const [id, v] of Object.entries(j && typeof j === 'object' ? j : {})) if (v && Number(v.at) && now() - v.at < KEEP_MS) handled.set(id, { at: Number(v.at), due: Number(v.due) || 0, resetAt: Number(v.resetAt) || 0, tries: Number(v.tries) || 0, poked: Number(v.poked) || 0, miss: Number(v.miss) || 0, text: String(v.text || '') });
+    for (const [id, v] of Object.entries(j && typeof j === 'object' ? j : {})) if (v && Number(v.at) && (now() - v.at < KEEP_MS || Number(v.due))) handled.set(id, { at: Number(v.at), due: Number(v.due) || 0, resetAt: Number(v.resetAt) || 0, tries: Number(v.tries) || 0, poked: Number(v.poked) || 0, miss: Number(v.miss) || 0, text: String(v.text || '') });
   })().catch(() => { loaded = null; }));
   const save = () => {
     if (!file) return saving;
@@ -63,7 +64,8 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
   // 到点 due 接着做；重启后照落盘的 due 重新定上（已经过了的马上做）
   function arm(id, at, due) {
     clearTimeout(timers.get(id));
-    const t = setTimeout(async () => {
+    const left = due - now();
+    const t = setTimeout(left > MAX_WAIT ? () => arm(id, at, due) : async () => {
       timers.delete(id);
       // 对话服务重启过、这一条还没开：先开起来，它会带回落盘的额度记号
       await chat.ensure(id).catch(() => null);
@@ -75,7 +77,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
       // 不知道几点恢复的只是去试一下，不说「恢复了」；发出去了才算完，没发出去的隔一阵再来
       if (await say(id, had.text || (known ? '额度应该恢复了，接着刚才没做完的事继续做。' : '试一下额度恢复了没有：恢复了就接着刚才没做完的事继续做。'))) await mark(id, at, 0, { poked: now(), miss: 0, text: '' });
       else await again(id, at);
-    }, Math.max(0, due - now()));
+    }, Math.max(0, Math.min(left, MAX_WAIT)));
     t.unref?.();
     timers.set(id, t);
   }
@@ -114,7 +116,8 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
         await store.setTune(id, entry.agent, { model: entry.model, effort });
         if (cur?.agent === entry.agent) {
           const r = await chat.term('agent/retune', { method: 'POST', id, body: { model: entry.model, effort, label } }).catch(() => null);
-          if (!r?.ok) await switcher.retune(id, { model: entry.model, effort });
+          // 当场换不了、收掉重开的：这句由那边换好了再说
+          if (!r?.ok) { const re = await switcher.retune(id, { model: entry.model, effort }, { say: text }); if (re?.held || re?.said) return; }
         } else {
           // 后台还有任务在跑：等它跑完才换得过去，这句也等换好了由那边说；这会儿发只会又撞上旧 Agent 的额度
           const r = await switcher.move(id, entry.agent, { model: entry.model, effort, label, say: text });
@@ -146,7 +149,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
   async function resume() {
     await load();
     const cut = now() - KEEP_MS;
-    for (const [id, v] of handled) if (v.at < cut) handled.delete(id); else if (v.due && !timers.has(id)) arm(id, v.at, v.due);
+    for (const [id, v] of handled) if (v.at < cut && !v.due) handled.delete(id); else if (v.due && !timers.has(id)) arm(id, v.at, v.due);
     await run();
   }
   // POST /api/limits/hit（对话服务在一段对话因为额度用完停下时发）：马上处理
@@ -170,8 +173,16 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     const prev = handled.get(id);
     if (prev?.due) { handled.set(id, { ...prev, due: 0 }); await save(); }
   }
+  // 对话换了编号：等恢复的记号和定时器跟着走
+  async function remap(map) {
+    await load();
+    const hit = [...handled].filter(([id]) => map[id]);
+    for (const [id] of hit) { clearTimeout(timers.get(id)); timers.delete(id); handled.delete(id); }
+    for (const [id, v] of hit) { handled.set(map[id], v); if (v.due) arm(map[id], v.at, v.due); }
+    if (hit.length) await save();
+  }
   return {
-    check, handle, resume, isLimited, clear,
+    check, handle, resume, isLimited, clear, remap,
     start() { if (!loop) { void resume(); loop = setInterval(() => void run(), every); loop.unref?.(); } },
     stop() { clearInterval(loop); loop = null; for (const t of timers.values()) clearTimeout(t); timers.clear(); },
   };

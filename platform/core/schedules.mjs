@@ -10,10 +10,10 @@
 import { closeSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
+import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
 import { slug } from './tree.mjs';
 import { createAlerts } from './alerts.mjs';
-import { alive, killTree, notify as osNotify, shellArgv, spawnCommand, startedAt, withPath, openLog, withExitCode } from '../lib/os.mjs';
+import { alive, killTree, notify as osNotify, shellArgv, spawnCommand, startedAt, withNode, withPath, openLog, withExitCode } from '../lib/os.mjs';
 import { sameProc } from './proc-id.mjs';
 
 const KEEP_LOGS = 30, KEEP_HISTORY = 20, LATE = 12 * 3600e3, LONGEST = 90 * 60e3, LOG_MAX = 100 * 1024 ** 2;
@@ -192,10 +192,10 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     if (!prompt === !command) throw new Error('要么交给 Agent 做一件事，要么跑一条命令');
     const until = String(task.until || '');
     if (until && !realDay(until)) throw new Error('截止日期写得不对');
-    const list = await tasksToWrite(n), had = list.find(x => x.id === task.id);
+    const list = await tasksToWrite(n), had = list.find(x => x.id === task.id), from = now();
     // 新写的、改了时间的：时间已经过了或永远到不了就说，免得存下一条永远不跑的（只开关、改名的旧任务不管）
     if (!had || had.when !== when) {
-      if (!nextAfter(when, now())) throw new Error(parseWhen(when).once ? '这个时间已经过了' : '这个时间永远到不了');
+      if (!nextAfter(when, from)) throw new Error(parseWhen(when).once ? '这个时间已经过了' : '这个时间永远到不了');
     }
     if (until && (!had || had.until !== until) && pastUntil(until, now())) throw new Error('截止日期已经过了');
     // 新建：编号照名字取；删了又恢复的带着原来的编号和位置（at）回来
@@ -206,12 +206,12 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     const row = { id, name, when, ...(order != null ? { order } : {}), ...(prompt ? { prompt } : { command }), ...(until ? { until } : {}), ...(task.off ? { off: true } : {}) };
     const at = Number.isInteger(task.at) ? Math.max(0, Math.min(task.at, list.length)) : list.length;
     await writeTasks(n, had ? list.map(x => (x.id === id ? row : x)) : [...list.slice(0, at), row, ...list.slice(at)]);
-    // 改了时间、恢复了：下次从现在算；暂停或不再属于半夜队列时立即移出排队清单
+    // 下次什么时候当场算好，不等下一圈（下一圈之前就到点的也跑得上）：时间没改的照原来的，改了时间、恢复了的从现在算；暂停或不再属于半夜队列时立即移出排队清单
     const dropNightly = !!row.off || !parseWhen(when)?.nightly;
     await change(st => {
-      const key = keyOf(owner, id);
-      const s = st[key];
-      if (s) { s.next = 0; s.when = ''; }
+      const key = keyOf(owner, id), s = (st[key] ||= {});
+      if (row.off || pastUntil(until, from)) { s.next = 0; s.when = ''; }
+      else if (s.when !== when || !s.next) { s.when = when; s.next = nextAfter(when, from); }
       if (dropNightly && st.__nightly && Array.isArray(st.__nightly.queue)) {
         st.__nightly.queue = st.__nightly.queue.filter(k => k !== key);
         if (!st.__nightly.active && !st.__nightly.queue.length) delete st.__nightly;
@@ -291,7 +291,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
       const fd = openLog(log);
       let child;
       try {
-        child = spawnCommand(shell[0], withExitCode(shell, t.command), { cwd: n.dir, detached: true, stdio: ['ignore', fd, fd], env: { ...withPath(process.env), CATBOX_CODE: code, CATBOX_TASK: key } });
+        child = spawnCommand(shell[0], withExitCode(shell, t.command), { cwd: n.dir, detached: true, stdio: ['ignore', fd, fd], env: { ...withNode(withPath(process.env), path.join(home, 'run', 'bin')), CATBOX_CODE: code, CATBOX_TASK: key } });
       } finally {
         try { closeSync(fd); } catch { /* ignore */ }
       }
@@ -440,13 +440,19 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     const due = [], nightlyDue = [], now_ = [];
     for (const n of await tree.nodes()) {
       if (n.missing) continue;
-      const tasks = await tasksOf(n);
-      if (tasks.length) now_.push([n.id, tasks]);
-      await change(st => {
+      await change(async st => {
+        // 排到了再读文件：不拿存之前的旧样子盖掉刚算好的下次时间
+        const tasks = await tasksOf(n);
+        if (tasks.length) now_.push([n.id, tasks]);
         for (const t of tasks) {
           const key = keyOf(n.id, t.id), s = (st[key] ||= {}), c = parseWhen(t.when);
           if (!c || t.off || pastUntil(t.until, now())) { s.next = 0; s.when = ''; continue; }
-          if (s.when !== t.when || !s.next) { s.when = t.when; s.next = nextAfter(c, now()); continue; }
+          if (s.when !== t.when || !s.next) {
+            // 头一回见到（直接写进文件的）就已经过点的一次性任务当作刚到点；暂停过、跑过的不算
+            const missed = c.once && s.when !== t.when && s.when !== '' && c.once <= now();
+            s.when = t.when; s.next = missed ? c.once : nextAfter(c, now());
+            if (!missed) continue;
+          }
           if (now() < s.next) continue;
           if (now() - s.next <= LATE && !s.run) {
             if (c.nightly) nightlyDue.push({ owner: n.id, id: t.id, key, order: Number.isFinite(Number(t.order)) ? Number(t.order) : 100 });
@@ -510,5 +516,34 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     } catch (e) { send(400, { error: String(e.message || e).slice(0, 200) }); }
     return true;
   }
-  return { list, save, remove, toggle, start, stop, check, tick, log, handle };
+  // 这几段对话里有没有命令正在跑（日志和退出码的位置跟着编号走，跑着的时候不能换）
+  const running = async ids => { const st = (await readJson(stateFile, {})) || {}; return Object.entries(st).some(([key, s]) => !key.startsWith('__') && ids.includes(key.split('/')[0]) && s?.run && (s.run.talk || ours(s.run))); };
+  const queueKeys = (st, fn) => {
+    const nq = st.__nightly;
+    if (!nq) return;
+    nq.active = fn(nq.active || '');
+    nq.queue = (Array.isArray(nq.queue) ? nq.queue : []).map(fn).filter(Boolean);
+    if (!nq.active && !nq.queue.length) delete st.__nightly;
+  };
+  // 对话换了编号：上次结果、半夜队列、日志目录跟着走
+  const remap = map => change(async st => {
+    const to = key => { const i = key.indexOf('/'), owner = key.slice(0, i); return map[owner] ? `${map[owner]}${key.slice(i)}` : key; };
+    const moved = Object.keys(st).filter(k => !k.startsWith('__') && to(k) !== k).map(k => [k, to(k), st[k]]);
+    for (const [k] of moved) delete st[k];
+    for (const [, k, s] of moved) st[k] = s;
+    queueKeys(st, to);
+    for (const [k, next] of moved) {
+      const dest = dirOf(next);
+      await mkdir(path.dirname(dest), { recursive: true });
+      await renameRetry(dirOf(k), dest).catch(e => { if (e.code !== 'ENOENT') console.error(`定时任务日志没挪过去（${k}）：${e.message}`); });
+    }
+  });
+  // 彻底删掉的对话：上次结果和日志一起清
+  const forget = ids => change(async st => {
+    const gone = key => ids.includes(key.split('/')[0]);
+    for (const k of Object.keys(st)) if (!k.startsWith('__') && gone(k)) delete st[k];
+    queueKeys(st, k => (gone(k) ? '' : k));
+    for (const id of ids) await rm(path.dirname(dirOf(keyOf(id, 'x'))), { recursive: true, force: true });
+  });
+  return { list, save, remove, toggle, start, stop, check, tick, log, handle, running, remap, forget };
 }

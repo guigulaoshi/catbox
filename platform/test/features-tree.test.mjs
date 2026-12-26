@@ -294,7 +294,7 @@ test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展
     // 技能列表含 icon 地址且可直接获取 SVG
     const sk = await fetch(`${base}/api/skills`).then(r => r.json());
     const tc = sk.skills.find(s => s.id === 'travelcat');
-    assert.equal(tc.icon, '/api/templates/icon/travelcat');
+    assert.match(tc.icon, /^\/api\/templates\/icon\/travelcat\?v=\d+$/, '带版本号，没换就不重取');
     const iconRes = await fetch(`${base}${tc.icon}`);
     assert.equal(iconRes.status, 200);
     assert.match(iconRes.headers.get('content-type') || '', /image\/svg\+xml/);
@@ -303,7 +303,7 @@ test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展
 
     // 项目树：继承技能 icon、自身覆盖 icon、子项目 {up} 展开
     const tr = await fetch(`${base}/api/tree`).then(r => r.json());
-    assert.equal(tr.nodes.find(n => n.id === 'a')?.icon, '/api/templates/icon/travelcat');
+    assert.match(tr.nodes.find(n => n.id === 'a')?.icon, /^\/api\/templates\/icon\/travelcat\?v=\d+$/);
     assert.equal(tr.nodes.find(n => n.id === 'b')?.icon, '/raw/b/own.svg');
     assert.equal(tr.nodes.find(n => n.id === 'b.tokyo')?.icon, '/raw/b/trip/icon.svg');
 

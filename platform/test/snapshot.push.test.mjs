@@ -2,11 +2,11 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { pickSnapshot, snapshotPaths } from '../core/snapshot-plan.mjs';
+import { drillPart, pickSnapshot, snapshotPaths } from '../core/snapshot-plan.mjs';
 import { findCommand, processRows, withPath } from '../lib/os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +70,10 @@ test('快照：拍、改、再拍，能回到改之前；视频、依赖、tools
     let p = await run('backup');
     assert.equal(p.status, 0, p.stderr);
     assert.match(p.stdout, /拍了快照/);
+    const names = (await runCmd(findCommand('restic', withPath(process.env)), ['ls', 'latest', '--no-lock', '--no-cache'], { env: { ...process.env, RESTIC_REPOSITORY: repo, RESTIC_PASSWORD: 'catbox' } })).stdout;
+    assert.ok(names.includes('猫窝') && !names.includes('旧版'), '标了不备的，目录名也不进');
+    assert.notEqual((await run('restore', path.join(top, 'none'), path.join(root, 'chats/没有这个'))).status, 0, '快照里没有的不说恢复好了');
+    assert.equal(new Set(Array.from({ length: 20 }, (_, i) => drillPart(new Date(2026, i, 1)))).size, 20, '二十个月轮完一遍');
     // 「回到改之前」：拿第一张自己记的时间当 --at（第二张一定比它晚：拍完第一张才开始改、再拍）
     const restic = findCommand('restic', withPath(process.env));
     const between = JSON.parse((await runCmd(restic, ['snapshots', '--json', '--no-lock', '--no-cache'], { env: { ...process.env, RESTIC_REPOSITORY: repo, RESTIC_PASSWORD: 'catbox' } })).stdout)[0].time;
@@ -332,5 +336,82 @@ test('快照：清理开头锁的主人还活着、等锁时死了，留下的�
     }
     rmSync(top, { recursive: true, force: true });
   }
+});
+
+test('快照：目录名带方括号的照样能排除、取回、按路径恢复、演练', resticOpt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-br-'));
+  const root = path.join(top, '[Cat]Box'), home = path.join(root, 'runtime'), user = path.join(top, 'user'), dir = path.join(root, 'chats', '甲[1]');
+  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  put(path.join(dir, '内容.md'), '在'); put(path.join(root, 'chats/猫窝/.catbox/todos.json')); put(path.join(root, 'tools/big.bin')); mkdirSync(user, { recursive: true });
+  const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: path.join(top, 'repo') };
+  const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  try {
+    assert.equal((await run('backup')).status, 0);
+    assert.match((await run('find', 'big.bin')).stdout, /共 0 个路径/, 'tools/ 排除掉了');
+    let p = await run('pull', path.join(top, 'back'), dir);
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(readFileSync(path.join(top, 'back', '内容.md'), 'utf8'), '在');
+    p = await run('restore', path.join(top, 'only'), dir);
+    assert.equal(p.status, 0, p.stderr);
+    assert.ok(existsSync(path.join(top, 'only', dir, '内容.md')));
+    p = await run('drill');
+    assert.equal(p.status, 0, p.stderr);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('快照：有文件读不了、有库坏了，快照照拍；第一行 ⚠️ 说清楚，同样的问题不每小时重复提醒', { skip: !hasRestic ? '没装 restic' : process.platform === 'win32' ? 'Windows 上 chmod 挡不住读' : false }, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-warn-'));
+  const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), user = path.join(top, 'user');
+  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  put(path.join(root, 'chats/a/.catbox/chat.json'), JSON.stringify({ id: 'a', name: '甲', backup: { keep: ['.local/bad.sqlite3'] } }));
+  put(path.join(root, 'chats/a/.local/bad.sqlite3'), '坏掉的库');
+  const locked = path.join(root, 'chats/a/锁住.txt'); put(locked); chmodSync(locked, 0);
+  put(path.join(root, 'chats/b/好的.txt')); mkdirSync(home, { recursive: true }); mkdirSync(user, { recursive: true });
+  const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: path.join(top, 'repo') };
+  const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  const state = () => JSON.parse(readFileSync(path.join(home, 'snapshot-status.json'), 'utf8')).backup;
+  try {
+    let p = await run('backup');
+    assert.equal(p.status, 0, p.stderr);
+    assert.match(p.stdout, /^⚠️ 拍了快照 .*2 项没备好/m);
+    assert.equal(state().ok, true);
+    assert.ok(state().warnings.some(w => /锁住\.txt/.test(w)) && state().warnings.some(w => /bad\.sqlite3/.test(w)), state().warnings.join('\n'));
+    assert.match((await run('find', '好的.txt')).stdout, /在 1 张快照里/);
+    p = await run('backup');
+    assert.doesNotMatch(p.stdout, /⚠️/, '同样的问题 12 小时内不再提醒');
+    assert.match(p.stdout, /2 项没备好/);
+    chmodSync(locked, 0o600); rmSync(path.join(root, 'chats/a/.local/bad.sqlite3'));
+    p = await run('backup');
+    assert.doesNotMatch(p.stdout, /没备好/);
+    assert.equal(state().warnings, undefined);
+  } finally { try { chmodSync(locked, 0o600); } catch { /* 已经没了 */ } rmSync(top, { recursive: true, force: true }); }
+});
+
+test('快照：自包含发行版（对话和个人数据都不在应用包里）拍、演练、取回归档都对；钥匙不进快照', resticOpt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-app-'));
+  const root = path.join(top, 'App/catbox'), user = path.join(top, 'user'), home = path.join(user, '.catbox'), chats = path.join(user, 'CatBox/chats');
+  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  const old = path.join(home, 'archived/t1/海边');
+  put(path.join(root, 'platform/x.mjs')); put(path.join(chats, '猫窝/.catbox/todos.json'), '待办'); put(path.join(chats, 'a/稿子.md'), '稿子');
+  put(path.join(old, '行程.md'), '第一天'); put(path.join(home, 'roots.json'), '[]');
+  put(path.join(home, 'tls/key.pem'), '钥匙'); put(path.join(home, 'devices.json'), '钥匙'); put(path.join(home, 'connections/google/token.json'), '钥匙');
+  const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_DATA: home, CATBOX_CHATS: chats, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: path.join(top, 'repo') };
+  const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  try {
+    let p = await run('backup');
+    assert.equal(p.status, 0, p.stderr);
+    assert.match((await run('find', 'todos.json', '稿子.md', 'roots.json')).stdout, /共 3 个路径/);
+    assert.match((await run('find', 'key.pem', 'devices.json', 'token.json')).stdout, /共 0 个路径/);
+    p = await run('drill');
+    assert.equal(p.status, 0, p.stderr);
+    assert.match(p.stdout, /恢复出 1 个文件/, '演练核对的是猫窝的个人数据，不是应用包');
+    rmSync(old, { recursive: true });
+    p = await run('pull', old, old);
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(readFileSync(path.join(old, '行程.md'), 'utf8'), '第一天');
+    p = await run('restore', path.join(top, 'back'));
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(readFileSync(path.join(top, 'back', chats, 'a/稿子.md'), 'utf8'), '稿子');
+  } finally { rmSync(top, { recursive: true, force: true }); }
 });
 });

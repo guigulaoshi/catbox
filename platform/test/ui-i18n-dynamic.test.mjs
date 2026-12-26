@@ -103,7 +103,7 @@ test('弹框里不露浏览器断网的原话（Failed to fetch / Load failed）
       await page.evaluate(l => { window.CATBOX_LANG = l; }, lang);
       await page.addScriptTag({ content: code });
       const said = [];
-      page.on('dialog', d => { said.push(d.message()); void d.dismiss(); });
+      page.on('dialog', d => { said.push(d.message()); void d.dismiss().catch(() => {}); });
       for (const m of ['Failed to fetch', 'Load failed', 'TypeError: Failed to fetch', '别的错']) { await page.evaluate(x => alert(x), m); }
       assert.deepEqual(said, [want, want, want, '别的错']);
     } finally { await page.close(); }
@@ -164,4 +164,21 @@ test('英文界面：权限确认卡片标题与已回答折叠条中的中文�
     assert.equal(await page.textContent('.row.ask h4'), 'Run touch perm_ok.txt');
     assert.equal(await page.textContent('.row.ask.closed'), 'Edit app.js · answered');
   } finally { await page.close(); srv.server.close(); }
+});
+
+test('英文界面：正在回复时换厂商的确认、存储没数成、归档与移动的说明都有英文', { skip }, async () => {
+  const read = f => readFile(path.join(plat, f), 'utf8');
+  const [code, shell, inv] = await Promise.all([read('web/i18n.js'), read('web/shell.js'), read('tabs/inventory/inventory.js')]);
+  // 说明从源码里取，改了文案没改词条会在这里拦下
+  const said = [...shell.matchAll(/`((?:归档|彻底删除)「\$\{n\.name\}」[^`]+)`/g), ...shell.matchAll(/`(「[^`]*」里有正在录的音[^`]+)`/g)].map(m => m[1].replace(/\$\{[^}]+\}/g, 'Foo'));
+  assert.equal(said.length, 5, JSON.stringify(said));
+  said.push('当前回复结束后，这一段写好交接稿交给 Codex 接着做。', '这一段写好交接稿交给 Codex 接着做。', /'(没数成[^']+)'/.exec(inv)[1]);
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<body></body>');
+    await page.evaluate(() => { window.CATBOX_LANG = 'en'; });
+    await page.addScriptTag({ content: code });
+    const got = await page.evaluate(list => list.map(s => window.catboxT(s)), said);
+    assert.deepEqual(got.filter(s => /[\u4e00-\u9fff]/.test(s)), []);
+  } finally { await page.close(); }
 });

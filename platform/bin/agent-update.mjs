@@ -42,6 +42,7 @@ async function run(bin, args, { capture = false, timeout = 10 * 60e3 } = {}) {
     const child = spawnCommand(bin, args, { env: withPath(process.env), group: true, stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'] });
     const timer = setTimeout(() => { killTree(child.pid, 'SIGKILL'); reject(new Error('Agent 更新命令超时')); }, timeout);
     let out = '';
+    child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', chunk => { out += chunk; });
     child.once('error', e => { clearTimeout(timer); reject(e); });
     child.once('close', code => { clearTimeout(timer); if (code === 0) resolve(out.trim()); else reject(new Error(`更新命令退出码 ${code}`)); });

@@ -261,11 +261,49 @@ test('定时交给 Agent 的任务出错：报进对话；手动停的不报', a
 
 test('存储清点写不进去：歇一阵再数，不跟着「变了」一遍遍扫', async t => {
   const top = await temp(t), home = path.join(top, 'file'); await writeFile(home, '');   // 数据目录是个文件，写不进
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('不联网'); });   // 不去问 Hugging Face 模型干什么用的
   let events = 0, inv; const again = () => { if (++events < 8) void inv.get(); };
-  inv = createInventory({ home, tree: { nodes: async () => [] }, toolsDir: path.join(top, 't'), codeDir: '', onChange: again });
+  inv = createInventory({ home, tree: { nodes: async () => [] }, toolsDir: path.join(top, 't'), trash: path.join(top, 'trash'), codeDir: '', onChange: again });
   assert.equal((await inv.get()).scanning, true);
-  await until(() => events > 0, '第一次失败');
+  // 要真数一遍本机的工具和缓存，机器忙时要好一会儿
+  await until(() => events > 0, '第一次失败', 60000);
   await until(async () => (await inv.get()).failed === true, '记下失败并进入冷却');
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
   assert.equal(events, 1); assert.equal((await inv.get()).failed, true);
+});
+
+test('换 Agent 时原来那段没开着：交接稿照对话目录里的档案写；对话服务没回话时先等着，不写空稿', async t => {
+  const dir = await temp(t), cwd = path.join(dir, 'c');
+  await createArchive({ dir: path.join(dir, 'a') }).append('a', [{ k: 'me', text: '清空以前的', at: 1000 }, { k: 'me', text: '把封面改成蓝色', at: 5000 }, { k: 'ai', text: '改好了', at: 6000 }], { home: cwd });
+  let agent = 'claude', up = false, file = '';
+  const store = { find: async id => ({ id }), resolve: async () => ({ cwd, spec: { clearedAt: 2000 } }), ownAgent: async () => agent, ownTunes: async () => ({}), setAgent: async (_, a) => { agent = a; }, setTune: async () => {}, setHandoff: async (_, h) => { file = h.file; }, doneHandoff: async () => {} };
+  const agents = { names: async () => [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }], shell: async id => ({ id, tune: {} }) };
+  const chat = { ensure: async () => ({ ok: true }), term: async api => { if (!up) throw new Error('对话服务没起来'); return api === 'agent/snapshot' ? { ok: false, status: 404 } : { ok: true, json: async () => (api === 'sessions' ? { sessions: [] } : {}) }; } };
+  const sw = createSwitch({ agents, chat, store, dir: path.join(dir, 'h'), wait: 1, holdMs: 10, usage: {} });
+  assert.equal((await sw.move('a', 'codex')).held, true);
+  assert.equal(agent, 'claude'); assert.equal(file, '');
+  up = true;
+  await until(() => agent === 'codex' && file, '对话服务起来后换过去');
+  const text = await readFile(file, 'utf8');
+  assert.match(text, /把封面改成蓝色[\s\S]*改好了/); assert.ok(!text.includes('清空以前的'), '清空过的不带'); assert.ok(!text.includes('读不到'));
+});
+
+test('清空对话那一刻本地还在月底、按世界时已到下个月：清空后说的照样读得到', async t => {
+  const dir = await temp(t), home = path.join(dir, 'c'), a = createArchive({ dir: path.join(dir, 'a') });
+  // 月末最后一小时和月初第一小时各试一次：时区在哪边都碰得到
+  for (const end of [new Date(2026, 5, 30, 23, 0).getTime(), new Date(2026, 6, 1, 0, 30).getTime()]) {
+    await a.append('a', [{ k: 'me', text: `新话${end}`, at: end + 60e3 }], { home });
+    assert.ok((await a.recent('a', { home, since: end })).some(x => x.text === `新话${end}`));
+  }
+});
+
+test('写档案失败一次：恢复后同样的几条补得上', async t => {
+  const dir = await temp(t), home = path.join(dir, 'c'), a = createArchive({ dir: path.join(dir, 'a') }), items = [{ k: 'me', text: '别丢', at: Date.now() }];
+  const month = path.join(home, '.catbox', 'history', a.monthOf(items[0].at));
+  await mkdir(path.join(month, 'talk.jsonl'), { recursive: true });   // 占着文件名的目录：写必定失败
+  await assert.rejects(a.append('a', items, { home }));
+  await rm(month, { recursive: true });
+  assert.equal(await a.append('a', items, { home }), 1);
+  assert.equal(await a.append('a', items, { home }), 0, '写成了的不重复记');
+  assert.deepEqual((await a.recent('a', { home })).map(x => x.text), ['别丢']);
 });

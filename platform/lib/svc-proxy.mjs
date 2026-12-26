@@ -3,6 +3,7 @@
 // HTML 页面重写根绝对路径并注入极简脚本给 fetch/XHR/EventSource 补上 /svc/<端口> 前缀；JS/CSS 动态加载的根路径靠同源 Referer 兜底。
 import http from 'node:http';
 import { onCut, relayBody, relayRequest } from './proxy-relay.mjs';
+import { etagOf, sameTag } from './slim.mjs';
 
 const SVC_RE = /^\/svc\/(\d+)(\/.*)?$/;
 
@@ -80,9 +81,14 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
       if (!res.headersSent) {
         // 浏览器直接打开的页面：服务睡着就叫醒、等它听上再让浏览器重来一次；叫不起来换成平台等待页（服务起来自己换回）；接口请求照旧给 502
         if (req.method === 'GET' && /text\/html/.test(req.headers.accept || '')) {
-          const wait = `/raw/catbox/tabs/wait/index.html?url=${encodeURIComponent(req.url)}`;
+          const safeSelf = /^\/(?![/\\])/.test(req.url) && !/[\x00-\x1f]/.test(req.url) ? req.url : '';
+          const wait = `/raw/catbox/tabs/wait/index.html?url=${encodeURIComponent(safeSelf)}`;
           if (!wake) { res.writeHead(302, { Location: wait }); res.end(); return; }
-          void wake(port, 15000).catch(() => null).then(r => { res.writeHead(302, { Location: r?.up ? req.url : wait }); res.end(); });
+          void wake(port, 15000).catch(() => null).then(r => {
+            if (res.destroyed || res.headersSent) return;
+            res.writeHead(302, { Location: r?.up && safeSelf ? safeSelf : wait });
+            res.end();
+          });
           return;
         }
         res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -116,6 +122,23 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
           delete out['transfer-encoding'];
           out['content-length'] = String(buf.length);
           res.writeHead(status, out);
+          res.end(buf);
+        });
+        return;
+      }
+      // 脚本、样式、图片，服务自己没给版本号的：补一个，没变就不重发
+      if (status === 200 && req.method === 'GET' && !req.headers.range && !out.etag && !/no-store/.test(String(out['cache-control'] || '')) && /^(?:text\/(?:css|javascript)|application\/javascript|image\/)/.test(ctype) && Number(out['content-length'] || 0) < 4 << 20) {
+        const chunks = [];
+        r.on('data', c => chunks.push(c));
+        onCut(r, failed);
+        r.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          delete out['transfer-encoding'];
+          out.etag = etagOf(buf);
+          out['cache-control'] ||= 'no-cache';
+          if (sameTag(req, out.etag)) { delete out['content-length']; res.writeHead(304, out); return res.end(); }
+          out['content-length'] = String(buf.length);
+          res.writeHead(200, out);
           res.end(buf);
         });
         return;

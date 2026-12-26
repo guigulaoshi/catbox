@@ -5,10 +5,11 @@
 import http from 'node:http';
 import https from 'node:https';
 import { createHash, X509Certificate } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { deviceName, reachHosts } from './devices.mjs';
 import { computerName } from './os.mjs';
+import { etagOf, gzipResponse, sameTag } from './slim.mjs';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 // 系统、运行时的原始报错：errno 开头的、JS 自己的英文报错
@@ -29,6 +30,10 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
   // 各台设备现在开着的响应（长连接也在里面）：移除一台时当场断掉，不等它自己断
   const openBy = new Map();
   const cut = (id, except) => { for (const r of openBy.get(id) || []) if (r !== except) r.destroy(); };
+  const looseFile = async at => {
+    const name = /^\/([\w-]+(?:\.[\w-]+)*\.(?:js|css|svg|png))$/.exec(at)?.[1];
+    return name && await stat(path.join(root, 'web', name)).then(s => s.isFile(), () => false) ? `web/${name}` : '';
+  };
   const originOk = (req, remote) => {
     if (!req.headers.origin) return true;
     try {
@@ -40,12 +45,17 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
   const handler = remote => async (req, res) => {
     // HEAD 照 GET 走：保留 req.isHead 供大文件下载接口跳过正文读取
     if (req.method === 'HEAD') { req.isHead = true; req.method = 'GET'; }
+    if (remote) gzipResponse(req, res);
     let url;
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); }
     catch { res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify({ error: '请求格式不正确' })); return; }
-    const serve = async (file, at) => {
+    const serve = async (file, at, more = {}) => {
       const data = await readFile(path.join(root, file));   // 先读：读不到时还没回头，下面能回 500 而不是一个空的 200
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': /\.png$/.test(file) ? 'max-age=86400' : 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...pageHeaders(at) });
+      // 页面（html）每次都整份发；脚本、样式、图标带版本号，每次来问一句，没变就回 304 不重发
+      const tag = /\.html$/.test(file) ? '' : etagOf(data), png = /\.png$/.test(file);
+      const head = { 'Cache-Control': png ? 'max-age=86400' : tag ? 'no-cache' : 'no-store', ...(tag ? { ETag: tag } : {}), 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...pageHeaders(at), ...more };
+      if (tag && sameTag(req, tag)) { res.writeHead(304, head); return res.end(); }
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', ...head });
       res.end(data);
     };
     const send = (status, value) => {
@@ -126,7 +136,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       if (outside) {
         // 没配对：图标、manifest 这些照给（添加到主屏幕要用）；打开页面给配对页，不露 JSON 报错
         if (req.method === 'GET' && open[url.pathname]) return await serve(open[url.pathname], url.pathname);
-        if (req.method === 'GET' && pairPage && /text\/html/.test(req.headers.accept || '')) return await serve(pairPage, '/pair');
+        if (req.method === 'GET' && pairPage && /text\/html/.test(req.headers.accept || '')) return await serve(pairPage, '/pair', { 'X-Catbox-Missing': '1' });   // 不许离线缓存把它当首页存下
         return send(403, { error: '这台设备还没配对' });
       }
       // 本机那个口只认本机地址，挡住别的网站借域名解析绕进来
@@ -164,11 +174,12 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       }
       if (req.method === 'POST' && req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
       // remote：从外网口（4502）来的，到这里已经是配对过的设备；权限跟本机一样，不再按它挡
-      const ctx = { req, res, url, send, body, remote };
+      const ctx = { req, res, url, send, body, remote, device: device?.name || device?.id || '' };
       for (const h of handlers) if (await h(ctx)) return;
       if (req.method !== 'GET') return send(405, { error: '不支持的方法' });
       for (const f of files) if (await f(ctx)) return;
-      const file = pages[url.pathname] || open[url.pathname];
+      // 清单里没写的脚本、样式、图标：web/ 里有就照发。程序更新了、主服务还没重启时，新网页引用新文件不能回 404（脚本引用失败，整个外壳就起不来）
+      const file = pages[url.pathname] || open[url.pathname] || await looseFile(url.pathname);
       if (!file) {
         // 浏览器直接打开的地址（打错了、旧书签）：给一张能点回首页的说明页，不露一行 JSON；接口和资源照旧回 JSON 404
         if (/text\/html/.test(req.headers.accept || '') && !url.pathname.startsWith('/api/')) {

@@ -19,13 +19,14 @@ test('模板英文：收 name、description、各页面的 name 和 description'
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('装着的模板都带英文：名字、介绍和每个页面', async () => {
+test('装着的模板都带英文：名字、介绍，每个页面的名字和说明', async () => {
   const dir = path.join(here, '..', '..', 'templates');
   for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
     if (!e.isDirectory() || e.name.startsWith('.')) continue;
     const j = JSON.parse(await readFile(path.join(dir, e.name, 'template.json'), 'utf8').catch(() => 'null'));
     if (!j) continue;
-    assert.ok(j.en?.name && j.en?.description, `${e.name} 缺英文名字或介绍`);
-    for (const t of j.tabs || []) assert.ok(j.en.tabs?.[t.id]?.name, `${e.name} 的页面 ${t.id} 缺英文名字`);
+    const en = (text, what) => assert.ok(text?.trim() && !/[\u4e00-\u9fff]/.test(text), `${e.name} ${what}缺英文，或英文里夹着中文：${text || ''}`);
+    en(j.en?.name, '的名字'); en(j.en?.description, '的介绍');
+    for (const t of j.tabs || []) { en(j.en.tabs?.[t.id]?.name, `的页面 ${t.id} 的名字`); if (t.description) en(j.en.tabs[t.id].description, `的页面 ${t.id} 的说明`); }
   }
 });

@@ -6,27 +6,37 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { commandOf, portPids, processRows } from './os.mjs';
+import { IS_WIN } from './portable.mjs';
 
 // 这段在后台等的东西里有没有收掉 Agent 会断的（只等别的对话回话的不算：回话来了平台照样发进去）
 export const holdsBack = items => (Array.isArray(items) ? items : []).some(x => x?.kind !== 'relay');
 
 // self：发起重启的那段对话（命令带的 CATBOX_EDIT_ID）不算：它忙就是因为在等这条命令，等它空下来就互相等死；
 // 它记在 restart-by.json 里，对话服务起来后会被告知已经重启好了
-export async function busySessions({ home, port, self = '' }) {
-  try {
-    const info = JSON.parse(readFileSync(path.join(home, 'run', 'term.json'), 'utf8'));
-    if (!info?.port || !info?.token) return [];
-    const r = await fetch(`http://127.0.0.1:${info.port}/api/sessions`, { headers: { Authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(2000) });
-    if (!r.ok) return [];
-    const list = ((await r.json()).sessions || []).filter(s => s.kind !== 'term' && (!self || s.id !== self));
-    const busy = list.filter(s => s.phase === 'run' || s.phase === 'ask').map(s => s.id);
-    for (const s of list) {
-      if (busy.includes(s.id)) continue;
-      const w = await fetch(`http://127.0.0.1:${port}/api/chat/waiting?id=${encodeURIComponent(s.id)}`, { signal: AbortSignal.timeout(5000) }).then(x => x.json()).catch(() => null);
-      if (holdsBack(w?.items)) busy.push(s.id);
+// 服务真没在跑（没登记、连接被拒）才算没人忙；在跑却没答上来（卡住、出错）多问几次，还问不到就当在忙，不冒险打断
+export const NO_ANSWER = '对话服务没回应';
+const refused = e => /ECONNREFUSED|ECONNRESET/.test(e?.cause?.code || e?.cause?.errors?.[0]?.code || e?.code || '');
+export async function busySessions({ home, port, self = '', tries = 3, waitMs = 3000 }) {
+  let info = null;
+  try { info = JSON.parse(readFileSync(path.join(home, 'run', 'term.json'), 'utf8')); } catch { return []; }
+  if (!info?.port || !info?.token) return [];
+  const ask = async (url, init = {}, again = false) => {
+    for (let i = 0; i < tries; i++) {
+      try { const r = await fetch(url, { ...init, signal: AbortSignal.timeout(waitMs) }); if (r.ok) return await r.json(); }
+      catch (e) { if (refused(e)) { if (!again || i === tries - 1) return 'down'; await new Promise(r => setTimeout(r, waitMs / 3)); } }
     }
-    return busy;
-  } catch { return []; }
+    return null;
+  };
+  const got = await ask(`http://127.0.0.1:${info.port}/api/sessions`, { headers: { Authorization: `Bearer ${info.token}` } });
+  if (got === 'down') return [];
+  if (!got) return [NO_ANSWER];
+  const list = (got.sessions || []).filter(s => s.kind !== 'term' && (!self || s.id !== self));
+  const busy = list.filter(s => s.phase === 'run' || s.phase === 'ask').map(s => s.id);
+  await Promise.all(list.filter(s => !busy.includes(s.id)).map(async s => {
+    const w = await ask(`http://127.0.0.1:${port}/api/chat/waiting?id=${encodeURIComponent(s.id)}`, {}, true);   // 主服务可能正在单独重启：隔一会儿再问
+    if (!w || w === 'down' || holdsBack(w.items)) busy.push(s.id);   // 主服务没在跑也问不到它在不在等：当在等
+  }));
+  return busy;
 }
 
 export function stale({ plat, home }) {
@@ -60,8 +70,10 @@ export async function staleHolders(port, name) {
 }
 
 export async function downRunning(plat) {
-  const me = process.pid, script = path.join(plat, 'bin', 'down.mjs');
-  return (await processRows()).some(r => r.pid !== me && String(r.cmd || '').includes(script));
+  const me = process.pid;
+  const norm = s => (IS_WIN ? String(s || '').replace(/\\/g, '/').toLowerCase() : String(s || ''));
+  const script = norm(path.join(plat, 'bin', 'down.mjs'));
+  return (await processRows()).some(r => r.pid !== me && norm(r.cmd).includes(script));
 }
 
 // 这条起停命令要不要先挪到对话服务的进程树外面再做：Windows 上收对话服务用 taskkill /T，按父子关系整棵收，
@@ -80,7 +92,7 @@ export function underAny(rows, pid, targets) {
 }
 
 // 起停脚本起的服务不带调用它的那段对话的变量：带着 CATBOX_START_OUT，新服务起的 Agent 再在对话里重启时就不挪出进程树，把自己连同对话服务收掉、谁也不起
-const CALLER_ENV = ['CATBOX_START_OUT', 'CATBOX_EDIT_ID', 'CATBOX_EDIT_DIR', 'CATBOX_AGENT'];
+const CALLER_ENV = ['CATBOX_FROM_SHELL', 'CATBOX_START_OUT', 'CATBOX_EDIT_ID', 'CATBOX_EDIT_DIR', 'CATBOX_AGENT'];
 export function serviceEnv(env = {}) {
   const out = { ...env };
   for (const k of CALLER_ENV) delete out[k];
@@ -103,4 +115,12 @@ export function takeRestartBy(runDir, now = Date.now()) {
     rmSync(f, { force: true });
     return rec?.id && now - Number(rec.at || 0) < 10 * 60e3 ? String(rec.id) : '';
   } catch { return ''; }
+}
+
+// 在另一套猫窝（换了端口的）的对话里跑起停命令：Agent 的环境里只有它那一套的地址（CATBOX_API），没指明端口就会按默认端口做，停掉别的那套。
+// 是这种情形就回它自己那套的端口；指明了端口的（试用版、测试）、外壳调的不算
+export function otherInstance(env, port) {
+  if (env.CATBOX_PORT || env.CATBOX_FROM_SHELL === '1') return 0;
+  const mine = Number(/:(\d+)\/?$/.exec(env.CATBOX_API || '')?.[1]) || 0;
+  return mine && mine !== port ? mine : 0;
 }

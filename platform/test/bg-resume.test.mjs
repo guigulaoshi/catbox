@@ -177,3 +177,29 @@ test('后台任务完成但 agy acp 未自动续跑：满宽限期且空闲时�
     assert.equal(st.sent.length, 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('pendingWakes：发送后立即落盘防 waitingAll 抛错导致重发，且同轮已发 resumeText 的不再重复唤醒', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'bg-wake-persist-'));
+  const st = { t: Date.parse('2026-12-24T19:00:00Z'), gen: 'tokA', throwWaiting: false, wakes: {}, sent: [] };
+  const r = createBgResume({
+    file: path.join(dir, 'bg-waiting.json'),
+    gen: async () => genOf(st.gen),
+    waitingAll: async () => { if (st.throwWaiting) throw new Error('boom'); return {}; },
+    pendingWakes: async () => st.wakes,
+    busy: async () => false,
+    send: async (id, text) => { st.sent.push([id, text]); return true; },
+    wakeGraceMs: 15e3,
+    now: () => st.t,
+  });
+  try {
+    const doneAt = st.t - 20e3;
+    st.wakes = { catbox: { at: doneAt } };
+    st.throwWaiting = true;
+    await assert.rejects(r.tick(), /boom/);
+    assert.equal(st.sent.length, 1, '已发出一次唤醒');
+    // 即使上次 waitingAll 抛错，wakes[catbox] 已立刻落盘，下一圈绝不重复发
+    st.throwWaiting = false;
+    assert.deepEqual(await r.tick(), []);
+    assert.equal(st.sent.length, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

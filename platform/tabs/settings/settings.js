@@ -23,7 +23,7 @@ if (activeTab === 'devices') activeTab = 'conn';
 if (['general', 'agent', 'conn', 'data'].includes(location.hash.slice(1))) activeTab = location.hash.slice(1);
 if (!['general', 'agent', 'conn', 'data'].includes(activeTab)) activeTab = 'general';
 
-let mode = '', lang = 'zh';
+let mode = '', lang = window.catboxLang || 'zh';
 let chatModels = [];
 let hiddenSet = new Set();
 let agentInfo = null;
@@ -236,6 +236,7 @@ function updateEvent(topic, data) {
   if (topic === 'self-update') void loadSelf();
   if (topic === 'android-update') void loadAppUpdate();
   if (topic === 'usage' && data?.agent === 'models') void refreshChatModels();
+  if (topic === 'theme') void loadTheme().then(() => { $('theme').href = `/theme.css?t=${Date.now()}`; drawPrefs(); });
 }
 if (window.parent !== window && 'BroadcastChannel' in window) {
   new BroadcastChannel('catbox-events').onmessage = e => updateEvent(e.data?.topic, e.data?.data);
@@ -244,6 +245,7 @@ if (window.parent !== window && 'BroadcastChannel' in window) {
   source.addEventListener('agent-update', () => updateEvent('agent-update'));
   source.addEventListener('self-update', () => updateEvent('self-update'));
   source.addEventListener('android-update', () => updateEvent('android-update'));
+  source.addEventListener('theme', () => updateEvent('theme'));
   source.addEventListener('usage', e => { try { updateEvent('usage', JSON.parse(e.data)); } catch { /* 忽略损坏的事件 */ } });
 }
 // 猫窝自己的版本：有新版显示提醒和更新按钮；代码换好、服务还没换新的给重启按钮
@@ -469,6 +471,9 @@ function backupPicker(b) {
   return box;
 }
 
+// 交给对话、登录窗去办的（data-handed）：办成了（connections 事件）或离开这一页再回来时重画才变回来
+const handed = btn => { btn.textContent = '已交给对话'; btn.dataset.handed = '1'; };
+addEventListener('message', e => { if (e.data?.catbox === 'shown' && e.data.on && document.querySelector('[data-handed]')) { drawConnections(); drawIntegrations(); } });
 function drawIntegrations() {
   const box = $('integrations');
   if (!box) return;
@@ -498,10 +503,10 @@ function drawIntegrations() {
     btn.onclick = async () => {
       if (r.kind === 'backup') { picking = !picking; pickErr = ''; pickKind = ''; pickFolder = ''; drawIntegrations(); return; }
       btn.disabled = true;
-      btn.textContent = '已交给对话';
+      btn.textContent = '正在交给对话…';
       const res = await post('/api/dev/integrations/change', { kind: r.kind }).catch(() => ({ ok: false }));
       if (!res?.ok) { btn.disabled = false; btn.textContent = '更改'; alert(res?.error || '没连上，稍后再试'); return; }
-      setTimeout(() => { btn.disabled = false; btn.textContent = '更改'; }, 4000);
+      handed(btn);
     };
     row.append(info, btn);
     box.append(row);
@@ -558,9 +563,9 @@ function drawConnections() {
     if (c.kind === 'web' && !c.unknown && !c.connected) button('登录', async btn => {
       btn.disabled = true;
       const res = await post('/api/connections/login', { id: c.id }).catch(() => null);
-      if (res?.handed) { btn.textContent = '已交给对话'; setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = '登录'; } }, 4000); return; }
+      if (res?.handed) { handed(btn); return; }
       if (!res || res.error) { btn.disabled = false; failed(info, res); return; }
-      setTimeout(() => { btn.disabled = false; }, 1500);
+      btn.dataset.handed = '1';   // 登录窗开了：登上、关掉时来 connections 事件，那时重画
     });
     if (c.removable) button('删除', async btn => {
       // 已连接的都能删；还有项目在用的，第二下写明「在用」再确认
@@ -591,7 +596,7 @@ if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChann
 else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); for (const t of ['connections', 'devices', 'inventory']) es.addEventListener(t, () => onTopic(t)); }
 
 // 皮肤和语言一取到就先画（这一步快）；Agent、连接要问各家命令行和账号，可能要好几秒，取到之前那几块转圈（data-wait）
-const loadTheme = () => read('/api/theme').then(t => { if (t) { mode = t.mode || ''; lang = t.lang || 'zh'; } });
+const loadTheme = () => read('/api/theme').then(t => { if (t) { mode = t.mode || ''; lang = t.lang || window.catboxLang || 'zh'; } });
 async function load() {
   const [, am, ag, ig] = await Promise.all([
     loadTheme(),
@@ -682,7 +687,10 @@ function drawAppUpdate() {
     }
     if (native.state === 'verifying') { meta.append(el('span', 'cb-loading inline'), el('span', 'app-stat', '正在校验安装包…')); box.replaceChildren(meta); return; }
     if (native.state === 'installing') { meta.append(el('span', 'cb-loading inline'), el('span', 'app-stat', '正在准备安装…')); box.replaceChildren(meta); return; }
-    if (native.state === 'confirming') { meta.append(el('span', 'app-stat', '请在系统弹窗确认更新')); box.replaceChildren(meta); return; }
+    if (native.state === 'confirming') {
+      const again = el('button', 'pickbtn', '重试'); again.type = 'button'; again.onclick = () => startNativeInstall(v);
+      meta.append(el('span', 'app-stat', '请在系统弹窗确认更新')); box.replaceChildren(meta, again); return;
+    }
     if (native.state === 'done') { meta.append(el('span', 'app-stat', '已提交系统安装')); box.replaceChildren(meta); return; }
   }
   if (info) {
@@ -744,7 +752,7 @@ function drawWebDebug() {
   };
 }
 
-wire.onmessage = async () => { await load(); $('theme').href = `/theme.css?t=${Date.now()}`; drawPrefs(); };
+wire.onmessage = async () => { await loadTheme(); $('theme').href = `/theme.css?t=${Date.now()}`; drawPrefs(); };
 system.addEventListener('change', drawPrefs);
 const waits = ['pane-agent', 'integrations', 'connections'];
 for (const id of waits) $(id).dataset.wait = '1';

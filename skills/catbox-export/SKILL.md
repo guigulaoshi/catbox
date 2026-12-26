@@ -1,6 +1,6 @@
 ---
 name: catbox-export
-description: 把 CatBox 的平台、某个模板（Template）或全局技能（Skill）整理成能公开发布的干净仓库：拆开程序和个人规范、写导出清单 oss.json、去掉个人信息和私有素材、配好开源许可、保证脱离 CatBox 也能用并且第一步就打开自己的界面，导到本机目录后当新用户在别的 Agent App 里试一遍；导出和上线分开：「导出」只到本机目录，用户说「上线」时才把干净版和 GitHub 上的公开仓库合并（保留线上历史和别人的改动），测完推送并打版本号。用于「导出平台/模板/技能」「准备开源」「发布前查漏补缺」「上线」。Export the CatBox platform, a template or a skill as a clean, publishable repository.
+description: 把 CatBox 的平台、某个模板（Template）或全局技能（Skill）整理成能公开发布的干净仓库：拆开程序和个人规范、写导出清单 oss.json、去掉个人信息和私有素材、配好开源许可、保证脱离 CatBox 也能用并且第一步就打开自己的界面，导到本机目录后当新用户在别的 Agent App 里试一遍；导出和上线分开：「导出」只到本机目录，用户说「上线」时才把干净版和 GitHub 上的公开仓库合并（保留线上历史和别人的改动），测完推送并打版本号。用于「导出平台/模板/技能」「导出测试」「准备开源」「发布前查漏补缺」「上线」。Export the CatBox platform, a template or a skill as a clean, publishable repository.
 ---
 
 # 导出（发布前整理）
@@ -49,7 +49,7 @@ description: 把 CatBox 的平台、某个模板（Template）或全局技能（
    - **逐文件 Agent 扫描**：`node scripts/agent-scan.mjs <导出目录> --model sonnet --cache <运行目录>/release/scan-cache.json --ignore <白名单>` 让 Agent 把每个文本文件读一遍，默认只查出口红线：关键词扫不出来的真人名字、真实作品和地点、账号、私人链接、本机路径、真密钥与明显的安全漏洞（常规代码缺陷通过 `--bugs` 留给优化技能 `catbox-test-optimize` 排查，不卡上线门禁）；查出来的逐条看，真的回源码改，有意为之的把那一行里的片段加进白名单。导出测试会跑。
    - **历史**：现在的文件干净不等于历史干净。`node scripts/history-scan.mjs <仓库> --words <私人词.txt> --ignore <白名单> --allow-author "<账号> <<账号>@users.noreply.github.com>"` 查全部分支、标签、提交说明、作者和打标签人；导出测试和模拟的长程脚本会跑。查出问题且仓库还没公开：用 `git filter-repo`（`uvx git-filter-repo`）改写（作者用 `--mailmap` 换成 noreply 地址，文件用 `--replace-text` 或 `--invert-paths`），改完再扫一遍干净、确认仓库还是私有。强推后 GitHub 上旧提交按编号仍取得到，所以不强推，而是删库用干净历史重建：先把镜像克隆、各 Release 的说明和附件、仓库设置备份进 `runtime/repo-backup/<日期>/`，`gh repo delete` 后用同名建私有库、`git push --mirror`，再照备份补回 Release（标签、标题、说明、附件、哪个是最新），核对引用、附件和说明都一致、旧提交编号取不到；本机的克隆跟着接到新历史上。已经公开的不改写，告诉用户。
 2. **密钥**：导出测试查钥匙类文件、令牌、凭据字段、本机用户目录和个人邮箱，再用 gitleaks、trufflehog 扫一遍；测试里明显的假数据可以留（那一行的片段加进白名单），真的就改源码。
-3. **许可**：一律 MIT。仓库根放标准全文 `LICENSE`（版权方写 `CatBox contributors`），不另加商标或别的条款；随附的第三方代码保留原许可，在 `THIRD_PARTY_NOTICES.md` 里列出；`package.json` 和 `package-lock.json` 根上的 `license` 同步改成 `MIT`。没有权利授权的素材不放进去。
+3. **许可**：一律 MIT。仓库根放标准全文 `LICENSE`（版权方写 `CatBox contributors`），不另加商标或别的条款；随附的第三方代码保留原许可，在 `THIRD_PARTY_NOTICES.md` 里列出；`package.json` 和 `package-lock.json` 根上的 `license` 同步改成 `MIT`。没有权利授权的素材不放进去（用户点名保留的 README 示例图除外，图旁注明版权归原作者、不在许可内）。
 4. **离开 CatBox 也能跑**：
    - 有服务的给出独立启动方式（`--dir <项目目录> --port <端口>`），不依赖平台 `4500` 的接口，自带语言文件。
    - 脚本的「是不是直接运行」判断要用真实路径：`import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href`。技能常被软链进 `~/.claude/skills/`，用 `path.resolve(argv[1])` 比较会静默什么都不做。
@@ -75,7 +75,7 @@ node platform/bin/export-review.mjs --repo <repo 名>   # 只导、只审一个�
 - 审的是导出到本机的那一份、只看会发出去的文件（导出目录里 Git 忽略的不算），先审文件再跑测试。各步：不该带的文件（钥匙、签名、数据库、视频、模型、个人数据目录、超过 5 MB 的）、本机路径与凭据、私人词、密钥扫描（gitleaks、trufflehog，没装的按工具清单装）、逐文件审查（`agent-scan.mjs`，默认查四类出口红线，没改的文件不再问；`--no-ai` 跳过）、导出仓库自测（`test-export.mjs`；`--no-tests` 跳过）与 Windows 实机自测（同一套测试到配好的 Windows 电脑上并行跑，见第 6 步；`--no-windows` 跳过；两项默认只测有改动的仓库，传 `--all-tests` 强制全仓跑；前面红线检查任一失败则直接中止跳过测试）、上线仓库历史（`runtime/oss/<仓库>` 的全部历史）。
 - 结果记进导出那档（数据目录的 `export-tests.json`），在管导出上线的对话「开发 › 代码」里看：这段对话的 `chat.json` 写 `"tests": ["export"]` 才显示。
 - 没过的回源码改，测完合回 `main` 再跑一遍，不在导出目录里改。跳过了步骤的（`--repo`、`--no-ai`、`--no-tests`、`--no-windows`）记成只跑了一部分，不算审过。
-- 单技能还是用 `platform/scripts/export-oss.sh --skill <技能名> <导出目录>`，导完对它跑第 3 步的几个扫描。
+- 单技能还是用 `platform/scripts/export-oss.sh --skill <技能名> <导出目录>`（只带 Git 跟踪的文件；目录里有不是上次导出的东西就停下，不删），导完对它跑第 3 步的几个扫描。
 
 ## 5. 当新用户试一遍
 

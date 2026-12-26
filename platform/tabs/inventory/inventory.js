@@ -82,7 +82,7 @@ function draw(j) {
   }
   const again = $('again'); again.disabled = !!j.scanning; scanning(again, !!j.scanning);
   const box = $('body'); box.textContent = '';
-  if (!parts.length) { box.append(j.scanning ? el('div', 'cb-loading') : el('p', 'wait', j.failed ? '没数成，点「重新统计」再试' : '还没有占空间的文件')); return; }
+  if (!parts.length) { box.append(j.scanning ? el('div', 'cb-loading') : el('p', 'wait', j.failed ? '没数成，点「重新数」再试' : '还没有占空间的文件')); return; }
   for (const p of parts) {
     const h = el('h2', 'owner');
     const ownSpan = el('span', '', p.owner);
@@ -94,12 +94,13 @@ function draw(j) {
       for (const i of g.items) {
         const row = el('div', 'row'), what = el('div', 'what');
         what.title = i.path;
-        const bName = el('b', '', i.name); if (!i.cache) bName.translate = false;
-        what.append(bName); if (i.use) what.append(Object.assign(el('span', 'use', i.use), { translate: /^版本 /.test(i.use) }));
+        const bName = el('b', '', i.name); if (!i.cache && g.name !== '平台') bName.translate = false;
+        // 用途：平台自己写的有英文就换；路径、各工具目录里自己写的说明照原样
+        what.append(bName); if (i.use) what.append(Object.assign(el('span', 'use', i.use), { translate: !!window.catboxT && !/[\u4e00-\u9fff]/.test(window.catboxT(i.use)) }));
         row.append(what, i.keep ? el('span', 'keep', i.keep) : el('span'), el('span', 'size', size(i.size)));
         if (i.cache) {
-          const b = el('button', 'drop', '删'); b.type = 'button'; b.setAttribute('aria-label', `把「${i.name}」挪进废纸篓`);
-          b.onclick = async () => { if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = window.catboxT ? window.catboxT('确认') : '确认'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = window.catboxT ? window.catboxT('删') : '删'; } }, 4000); return; } b.disabled = true; try { await post('/api/inventory/trash', { path: i.path }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
+          const b = el('button', 'drop', '删除'); b.type = 'button'; b.setAttribute('aria-label', `把「${i.name}」挪进废纸篓`);
+          b.onclick = async () => { if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = window.catboxT ? window.catboxT('确认') : '确认'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = window.catboxT ? window.catboxT('删除') : '删除'; } }, 4000); return; } b.disabled = true; try { await post('/api/inventory/trash', { path: i.path }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
           row.append(b);
         } else row.append(el('span'));
         grp.append(row);

@@ -51,6 +51,7 @@ const remoteTags = dir => tagHeads(git(dir, 'ls-remote', 'origin', 'refs/tags/v*
 const sh = (c, args, opts = {}) => new Promise(resolve => {
   const p = spawn(c, args, { stdio: opts.quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', windowsHide: true, ...opts });
   let text = '';
+  p.stdout?.setEncoding('utf8'); p.stderr?.setEncoding('utf8');
   p.stdout?.on('data', d => { text += d; }); p.stderr?.on('data', d => { text += d; });
   p.on('close', code => resolve({ code: code ?? 1, text }));
   p.on('error', e => resolve({ code: 1, text: e.message }));

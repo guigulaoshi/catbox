@@ -96,6 +96,7 @@ export function snapshotBundle(dir, out) {
 export const run = (cmd, args, { quiet } = {}) => new Promise(resolve => {
   const p = spawn(cmd, args, { stdio: ['ignore', quiet ? 'pipe' : 'inherit', quiet ? 'pipe' : 'inherit'], windowsHide: true });
   let text = '';
+  p.stdout?.setEncoding('utf8'); p.stderr?.setEncoding('utf8');
   p.stdout?.on('data', d => { text += d; }); p.stderr?.on('data', d => { text += d; });
   p.on('close', code => resolve({ code: code ?? 1, text }));
   p.on('error', e => resolve({ code: 1, text: e.message }));

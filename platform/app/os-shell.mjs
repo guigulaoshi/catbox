@@ -39,6 +39,12 @@ export function nodeEnv({ node, bundled = false, base = process.env, execPath = 
     if (!env.CATBOX_HOME) env.CATBOX_HOME = path.join(home, '.catbox');
     if (!env.CATBOX_DATA) env.CATBOX_DATA = env.CATBOX_HOME;
     if (!env.CATBOX_CHATS) env.CATBOX_CHATS = path.join(home, 'CatBox', 'chats');
+    // 模板和技能放在应用外面，升级换掉应用也不丢；应用自带的由主服务链进去（lib/builtins.mjs）。那里本来就是一套源码安装的不去动它
+    if (!env.CATBOX_TEMPLATES && !env.CATBOX_SKILLS && !existsSync(path.join(home, 'CatBox', 'platform', 'server.mjs'))) {
+      env.CATBOX_TEMPLATES = path.join(home, 'CatBox', 'templates');
+      env.CATBOX_SKILLS = path.join(home, 'CatBox', 'skills');
+      env.CATBOX_BUNDLED = '1';
+    }
   }
   if (!IS_WIN) env.PATH = [path.isAbsolute(node) ? path.dirname(node) : '', '/opt/homebrew/bin', '/usr/local/bin', env.PATH || ''].filter(Boolean).join(':');
   return env;
@@ -47,7 +53,7 @@ export function nodeEnv({ node, bundled = false, base = process.env, execPath = 
 export function runStart({ repo, node, args = [], log, bundled = false }) {
   const fd = openSync(log, 'a');
   try {
-    const env = nodeEnv({ node, bundled });
+    const env = { ...nodeEnv({ node, bundled }), CATBOX_FROM_SHELL: '1' };
     const child = spawn(node, [path.join(repo, 'bin', 'start.mjs'), ...args.filter(Boolean)], { detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env });
     child.on('error', () => {});
     child.unref();
@@ -81,14 +87,15 @@ export function windowStyle(icon, dark = false) {
   return { autoHideMenuBar: true, ...ico };
 }
 // 菜单最前面那一栏：Mac 是应用菜单；别的系统是「文件 › 退出」
-export function menuHead(quit) {
+export function menuHead(quit, t = zh => zh) {
   if (IS_MAC) return [{ role: 'appMenu' }];
-  return [{ label: '文件', submenu: [{ label: '退出 CatBox', accelerator: 'Ctrl+Q', click: quit }] }];
+  return [{ label: t('文件', 'File'), submenu: [{ label: t('退出 CatBox', 'Quit CatBox'), accelerator: 'Ctrl+Q', click: quit }] }];
 }
 
 // 外面的网址：Mac 上装了 Google Chrome 就交给它（平台后台在那边登着）；别的交给系统默认浏览器
 const CHROME_APP = '/Applications/Google Chrome.app';
 export function openExternal(url, shell) {
+  if (/^(?:tel|mailto):/i.test(url)) { void Promise.resolve(shell.openExternal(url)).catch(() => {}); return; }   // 电话、邮件：系统默认的应用
   if (!/^https?:\/\//i.test(url)) return;
   if (IS_MAC && existsSync(CHROME_APP)) {
     try {
@@ -123,23 +130,25 @@ export function trayIconFor({ icon, nativeImage, isWin = IS_WIN }) {
 
 // 托盘：没有程序坞的系统，关窗口只是收进托盘（服务和项目的网页照常跑），点托盘图标或再开一次 CatBox 就回来；退出也在这里
 // 第一次收进去时弹一句提示，免得以为关掉了
-export function makeTray({ Tray, Menu, nativeImage, icon, open, quit, isMac = IS_MAC, isWin = IS_WIN }) {
-  if (isMac) return { hidden() {} };
+export function makeTray({ Tray, Menu, nativeImage, icon, open, quit, isMac = IS_MAC, isWin = IS_WIN, t = zh => zh }) {
+  if (isMac) return { hidden() {}, relabel() {} };
   const { trayImg, balloonImg } = trayIconFor({ icon, nativeImage, isWin });
   const tray = new Tray(trayImg);
   tray.setToolTip('CatBox');
-  tray.setContextMenu(Menu.buildFromTemplate([{ label: '打开 CatBox', click: open }, { type: 'separator' }, { label: '退出 CatBox', click: quit }]));
+  const relabel = () => tray.setContextMenu(Menu.buildFromTemplate([{ label: t('打开 CatBox', 'Open CatBox'), click: open }, { type: 'separator' }, { label: t('退出 CatBox', 'Quit CatBox'), click: quit }]));
+  relabel();
   tray.on('click', open);
   let told = false;
   return {
+    relabel,
     hidden() {
       if (told || !isWin) return;
       told = true;
       try {
         tray.displayBalloon({
           ...(balloonImg ? { iconType: 'custom', icon: balloonImg, largeIcon: true } : {}),
-          title: 'CatBox 还在运行',
-          content: '在托盘里，点图标打开；退出在右键菜单里',
+          title: t('CatBox 还在运行', 'CatBox is still running'),
+          content: t('在托盘里，点图标打开；退出在右键菜单里', 'Click its tray icon to open it. Right-click to quit.'),
         });
       } catch { /* 系统不支持就算了 */ }
     },

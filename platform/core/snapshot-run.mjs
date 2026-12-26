@@ -13,6 +13,7 @@ export function runSnapshot(args, { env = process.env, timeoutMs = 30 * 60e3 } =
   const job = new Promise(resolve => {
     const p = spawn(process.execPath, [script, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
+    p.stdout.setEncoding('utf8'); p.stderr.setEncoding('utf8');
     p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err += d; });
     const t = setTimeout(() => p.kill(), timeoutMs);

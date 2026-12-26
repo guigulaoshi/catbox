@@ -121,7 +121,7 @@ test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、�
     const delivered = state.get('catbox').items.find(x => x.text.includes('【跨对话回复'));
     assert.ok(delivered && delivered.text.includes('剪辑完成'), '异步完成后应自动回传给发起方');
     assert.equal(delivered.text.includes('正在等后台任务完成'), false, '回传不应混入中途过渡提示');
-    assert.ok(notices.some(n => n.m.includes('剪辑完成')), '异步完成后应触发通知');
+    await until(() => notices.some(n => n.m.includes('剪辑完成')), '异步完成后触发通知');
 
     // 5. 防自发、防死循环跳数、目标 ask/run 拦截
     await assert.rejects(() => relay.send({ from: 'catbox', to: 'catbox', text: 'hi' }), /不能给自己发/);

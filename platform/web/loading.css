@@ -1,7 +1,11 @@
 /* 等数据的加载动画（平台规矩：读的不是页面本地就有的信息，等的时候一律显示）。
    用法：在要填数据的地方先放 <div class="cb-loading"></div>（行内小的加 inline），数据来了整个换掉；读完是空的再显示空白默认态。
-   和外壳、右栏等待页同一个样子：蜂蜜色的转圈（/loading.svg）。 */
+   和外壳、右栏等待页同一个样子：蜂蜜色的转圈（整块底图用 /loading.svg）。 */
 .cb-loading { display: flex; align-items: center; justify-content: center; min-height: 96px; }
-.cb-loading::before { content: ""; width: 26px; height: 26px; background: url(/loading.svg) center / contain no-repeat; }
+/* 收起来就真收起来：上面、下面的 display 会盖过 hidden 属性自带的隐藏 */
+.cb-loading[hidden] { display: none !important; }
+/* 用 transform 转（显卡自己转，页面忙的时候也不卡）；不用会动的 svg 当背景：那种每一帧都要整块重画 */
+.cb-loading::before { content: ""; box-sizing: border-box; width: 22px; height: 22px; border: 2.4px solid rgb(245 185 46 / .24); border-top-color: #f5b92e; border-radius: 50%; animation: cb-spin .9s linear infinite; }
+@keyframes cb-spin { to { transform: rotate(1turn); } }
 .cb-loading.inline { display: inline-flex; min-height: 0; vertical-align: middle; }
-.cb-loading.inline::before { width: 16px; height: 16px; }
+.cb-loading.inline::before { width: 13px; height: 13px; border-width: 1.7px; }

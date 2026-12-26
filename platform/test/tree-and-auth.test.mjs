@@ -310,7 +310,7 @@ test('移动端与安卓外壳契约：矢量顶栏图标、底栏弹层、大�
   assert.match(androidJava, /setWebContentsDebuggingEnabled\(webDebugOn\(\)\)/, '安卓 WebView 调试按设置开关控制');
   assert.match(androidJava, /getBoolean\("webview_debug", getPackageName\(\)\.endsWith\("\.test"\)\)/, '正式 App 默认关闭，只有「猫窝测试」默认开');
   const buildAndroidSh = await readFile(path.join(platRoot, 'scripts/build-android.sh'), 'utf8');
-  assert.doesNotMatch(buildAndroidSh, /catboxapp/, 'build-android.sh 不写死签名口令');
+  assert.doesNotMatch(buildAndroidSh, /KEYSTORE_PASS:-[^}]|ks_pass="?[A-Za-z0-9]/, 'build-android.sh 不写死签名口令');
   assert.doesNotMatch(buildAndroidSh, /^javac[^\n]*\|\| true$/m, 'javac 出错不能被 || true 吞掉、照样打出空壳 APK');
   assert.doesNotMatch(buildAndroidSh, /--ks-pass\s+pass:|-storepass\s+[^:]/, '签名口令不经命令行明文传参');
   assert.match(buildAndroidSh, /CATBOX_ANDROID_KEYSTORE_PASS/, '支持环境变量传签名口令');
@@ -425,6 +425,14 @@ test('猫窝：对话目录在 chats/猫窝（个人数据、下级对话），�
   assert.equal(me.dir, nest);
   assert.deepEqual(me.tabs.map(t => t.url), ['/raw/catbox/tabs/x/index.html']);
   assert.deepEqual((await tree.nodes()).filter(n => n.parent === 'catbox').map(n => n.id), ['catbox.launch'], '下级对话是 chats/猫窝 的直接子目录');
+  // 指定外部目录建的下级：记在 chats/猫窝 的清单里，左栏看得到，归档时从那里拿掉，平台代码里的清单不动
+  const before = await readFile(path.join(code, 'catbox.json'), 'utf8'), out = path.join(top, '外面的');
+  const id = await tree.add({ name: '外面的', dir: out, parent: 'catbox' });
+  assert.equal((await tree.find(id))?.dir, out);
+  await tree.remove(id, { into: path.join(top, 'trash') });
+  assert.equal((await tree.nodes()).some(n => n.id === id), false);
+  assert.deepEqual(JSON.parse(await readFile(path.join(nest, 'catbox.json'), 'utf8')).children || [], []);
+  assert.equal(await readFile(path.join(code, 'catbox.json'), 'utf8'), before);
   const files = createFiles({ tree, code: { catbox: code } });
   const { realpath } = await import('node:fs/promises');
   assert.equal((await files.inside('catbox', 'tabs/x/index.html', { fallback: true }))?.real, await realpath(path.join(code, 'tabs/x/index.html')), '系统页从代码目录找到');

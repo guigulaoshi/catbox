@@ -14,12 +14,12 @@ test('离线录音：连上了再转文字，不丢；离线时发送钮暗着',
     if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); return; }
   });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  // 麦克风换成一路静音的真音频流，录音机用浏览器自己的
-  await ctx.addInitScript(() => { navigator.mediaDevices.getUserMedia = async () => { const a = new AudioContext(), o = a.createOscillator(), d = a.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; }; });
+  // 麦克风换成一路静音的真音频流，录音机用浏览器自己的；顺带记下传入的约束以便断言关闭回声消除
+  await ctx.addInitScript(() => { navigator.mediaDevices.getUserMedia = async opts => { window.__gumOpts = opts; const a = new AudioContext(), o = a.createOscillator(), d = a.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; }; });
   const page = await ctx.newPage();
   page.setDefaultTimeout(8000);
   const dialogs = [];
-  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss(); });
+  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
   let cut = true;
   // 转文字：先当断网，连上了才回字
   await page.route('**/term/api/voice**', r => { voiceCalls++; return cut ? r.abort('internetdisconnected') : r.fulfill({ contentType: 'application/json', body: JSON.stringify({ text: '地铁里说的' }) }); });
@@ -31,6 +31,7 @@ test('离线录音：连上了再转文字，不丢；离线时发送钮暗着',
     assert.ok(Number(await page.$eval('#go', e => getComputedStyle(e).opacity)) < 0.5, '离线时发送钮暗着');
     await page.click('#mic');
     await page.waitForFunction(() => document.getElementById('mic').dataset.rec === '1');
+    assert.deepEqual(await page.evaluate(() => window.__gumOpts), { audio: { echoCancellation: false } }, '录音关闭回声消除，避免 Android 切入通话模式');
     // 录到够长（太短的不送去转）：隔一会儿让录音机先交出录到的（rec、recChunks 是对话页的顶层变量），攒够 200 字节再停
     await page.waitForFunction(() => { if (rec?.state === 'recording') rec.requestData(); return recChunks.reduce((n, b) => n + b.size, 0) >= 200; }, null, { polling: 100 });
     await page.click('#mic');
@@ -108,7 +109,7 @@ test('附件服务器明说不收（太大）：说出原因、不再重传；�
   });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(8000);
-  const dialogs = []; page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss(); });
+  const dialogs = []; page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
   let tries = 0;
   const uploads = [];
   page.on('request', r => { if (r.url().includes('/term/api/file')) uploads.push(r.url()); });
@@ -139,7 +140,7 @@ test('拖进来的读不了（文件夹、选完被挪走的文件）：当场�
   });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(8000);
-  const dialogs = []; page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss(); });
+  const dialogs = []; page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
   let tries = 0;
   await page.route('**/term/api/file**', r => { tries++; return r.abort('failed'); });
   try {
@@ -184,7 +185,7 @@ test('手机上 Agent 回了一张列很多的表：每格不挤成一个字一�
   try {
     await page.goto(`${srv.base}/term/chat?id=x`);
     await page.waitForSelector('.ai table td');
-    const got = await page.evaluate(() => ({ narrowest: Math.min(...[...document.querySelectorAll('.ai td, .ai th')].map(e => e.getBoundingClientRect().width)), font: parseFloat(getComputedStyle(document.querySelector('.ai td')).fontSize), page: document.documentElement.scrollWidth, scrolls: (t => t.scrollWidth > t.clientWidth)(document.querySelector('.ai table')) }));
+    const got = await page.evaluate(() => ({ narrowest: Math.min(...[...document.querySelectorAll('.ai td, .ai th')].map(e => e.getBoundingClientRect().width)), font: parseFloat(getComputedStyle(document.querySelector('.ai td')).fontSize), page: document.documentElement.scrollWidth, scrolls: (t => t.scrollWidth > t.clientWidth)(document.querySelector('.ai .tblin')) }));
     assert.ok(got.narrowest >= got.font * 4, `每格至少四个字宽（最窄 ${got.narrowest}px）`);
     assert.equal(got.page, 390, '页面不横着溢出');
     assert.ok(got.scrolls, '表格自己左右滑');
@@ -291,7 +292,7 @@ test('手机上左右滑着看一张宽表：滚到头也不顺带切栏；表�
     await page.goto(`${srv.base}/term/chat?id=x&phone=1`);
     await page.evaluate(src => { document.documentElement.innerHTML = `<body style="margin:0"><iframe id="f" style="border:0;width:390px;height:844px" src="${src}"></iframe></body>`; window.__sw = []; addEventListener('message', e => { if (e.data?.catbox === 'swipe') window.__sw.push(e.data.dir); }); }, `${srv.base}/term/chat?id=x&phone=1`);
     const fr = await (await page.waitForSelector('#f')).contentFrame();
-    await fr.waitForSelector('.ai table');
+    await fr.waitForSelector('.ai .tblin');
     await fr.addStyleTag({ content: '#cover { display: none !important; }' });
     const cdp = await ctx.newCDPSession(page);
     const swipe = async (x, y) => {
@@ -304,12 +305,12 @@ test('手机上左右滑着看一张宽表：滚到头也不顺带切栏；表�
       await page.waitForFunction(() => window.__probe === 1);
       return page.evaluate(() => window.__sw.splice(0));
     };
-    const t = await fr.$eval('.ai table', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2, room: e.scrollWidth - e.clientWidth }; });
+    const t = await fr.$eval('.ai .tblin', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2, room: e.scrollWidth - e.clientWidth }; });
     assert.ok(t.room > 20, '表比屏幕宽');
     assert.deepEqual(await swipe(t.x, t.y), [], '这一滑在滚表，滚到头也不切栏');
     // 松手后表还会顺势滑一段：等它滚到头（下一滑要从头上开始）
-    await fr.waitForFunction(() => { const e = document.querySelector('.ai table'); return e.scrollLeft + e.clientWidth >= e.scrollWidth - 2; });
-    assert.ok(await fr.$eval('.ai table', e => e.scrollLeft > 20), '表滚过去了');
+    await fr.waitForFunction(() => { const e = document.querySelector('.ai .tblin'); return e.scrollLeft + e.clientWidth >= e.scrollWidth - 2; });
+    assert.ok(await fr.$eval('.ai .tblin', e => e.scrollLeft > 20), '表滚过去了');
     assert.deepEqual(await swipe(t.x, t.y), ['next'], '表已经在头上，再滑才切栏');
     const p = await fr.$eval('.ai p', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2 }; });
     assert.deepEqual(await swipe(p.x, p.y), ['next'], '正文上滑照样切栏');

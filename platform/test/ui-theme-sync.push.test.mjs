@@ -29,8 +29,12 @@ test('别处改了皮肤：开着的外壳原地换；改了语言：重新载�
     await page.goto(`${base}/`);
     await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() === '#ffffff');
     await pushed;
+    await page.waitForFunction(() => [...document.querySelectorAll('#views iframe')].some(f => f.contentDocument?.readyState === 'complete' && f.contentDocument.location.href !== 'about:blank'));
     await set({ mode: 'dark' });
     await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() === '#16171c', null, { timeout: 8000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('#views iframe')].some(f => {
+      try { return getComputedStyle(f.contentDocument.documentElement).getPropertyValue('--paper').trim() === '#16171c'; } catch { return false; }
+    }), null, { timeout: 8000 });
     await page.evaluate(() => { window.__still = 1; });
     await set({ lang: 'en' });
     await page.waitForFunction(() => !window.__still && window.CATBOX_LANG === 'en', null, { timeout: 8000 });

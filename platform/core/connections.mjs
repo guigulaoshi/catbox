@@ -171,8 +171,11 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
         await ready;
         const id = url.searchParams.get('id') || 'google';
         if (CATALOG[id]?.kind !== 'google') throw new Error('这个连接没有令牌，网页登录请用 /api/connections/fetch');
-        const scopes = String(url.searchParams.get('scopes') || '').split(',').filter(Boolean);
+        const scopes = String(url.searchParams.get('scopes') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+        if (!scopes.length) throw new Error('请指定需要的 Google 授权范围（scopes）');
         if (scopes.includes('gmail')) throw new Error('Gmail 请改用 /api/connections/gmail，不直接发令牌');
+        const bad = scopes.find(s => !GOOGLE_SCOPES[s]);
+        if (bad) throw new Error(`不认识的授权范围：${bad}`);
         return google.access(scopes);
       });
     }

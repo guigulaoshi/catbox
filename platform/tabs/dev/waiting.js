@@ -66,6 +66,8 @@ function draw(items, hadBefore) {
     root.replaceChildren(el('div', 'empty', T(hadBefore ? '当前任务已全部结束' : '当前没有运行中的任务')));
     return;
   }
+  // 往上翻着看的日志框记下翻到哪：重画后停在原处
+  const logAt = new Map([...root.querySelectorAll('.w-log')].filter(p => p.scrollTop + p.clientHeight < p.scrollHeight - 4).map(p => [p.dataset.log, p.scrollTop]));
   const frag = document.createDocumentFragment();
   const top = el('div', 'w-top');
   const left = el('div', 'w-top-left');
@@ -131,7 +133,8 @@ function draw(items, hadBefore) {
     card.append(head);
 
     const body = el('div', 'w-body');
-    if (it.task && it.task !== titleText && it.kind !== 'test') {
+    const isFgStatus = it.kind === 'fg' && ['思考中…', '正在回复', '等你回答'].includes(it.task);
+    if (it.task && !isFgStatus && it.task !== titleText && it.kind !== 'test') {
       const tk = el('div', 'w-task', it.task); tk.translate = false;
       body.append(tk);
     }
@@ -179,7 +182,8 @@ function draw(items, hadBefore) {
         body.append(el('div', 'w-sec', T('实时输出')));
         const pre = el('pre', 'w-log', it.logTail); pre.translate = false;
         body.append(pre);
-        requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
+        pre.dataset.log = it.file || it.task || '';
+        requestAnimationFrame(() => { pre.scrollTop = logAt.get(pre.dataset.log) ?? pre.scrollHeight; });   // 没翻过的跟到底
       }
     } else if (it.kind === 'wake') {
       const sep = window.catboxLang === 'en' ? ': ' : '：';

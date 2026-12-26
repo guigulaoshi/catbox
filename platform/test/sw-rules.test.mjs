@@ -1,0 +1,156 @@
+// 离线缓存（web/sw.js）的规矩：现拼的脚本不当成没变；对话整段记录不存、没了的对话清干净；超量时留住平台自己的；补存时换了版本不标错
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+
+const code = await readFile(new URL('../web/sw.js', import.meta.url), 'utf8'), ORIGIN = 'https://box.test';
+async function worker(net, rows = new Map()) {
+  const on = {}, asked = [];
+  const url = k => new URL(typeof k === 'string' ? k : k.url, ORIGIN).href;
+  const read = [];
+  const cache = { match: async k => { read.push(url(k)); return rows.get(url(k))?.clone(); }, put: async (k, r) => { const u = url(k); rows.delete(u); rows.set(u, r); }, delete: async k => rows.delete(url(k)), keys: async () => [...rows.keys()].map(u => ({ url: u })) };
+  const self = { location: { origin: ORIGIN }, navigator: { onLine: true }, addEventListener: (t, f) => (on[t] ||= []).push(f), skipWaiting() {}, clients: { claim: async () => {}, matchAll: async () => [] } };
+  const fetch = async r => { const u = new URL(typeof r === 'string' ? r : r.url, ORIGIN); asked.push(u.pathname); const res = await net(u); if (!res) throw new TypeError('断了'); Object.defineProperty(res, 'type', { value: 'basic' }); const clone = res.clone.bind(res); res.clone = () => { const c = clone(); Object.defineProperty(c, 'type', { value: 'basic' }); return c; }; return res; };
+  vm.runInNewContext(code, { self, caches: { open: async () => cache, match: cache.match }, fetch, URL, Response, Headers, AbortSignal, setTimeout: (f, ms) => setTimeout(f, ms).unref(), clearTimeout, console, Promise, Date });
+  const fire = async (type, e) => { const wait = []; for (const f of on[type]) f({ ...e, waitUntil: p => wait.push(p), ports: [] }); await Promise.all(wait); };
+  const get = async (p, dest = '', mode = 'cors') => {
+    let out; const wait = [];
+    for (const f of on.fetch) f({ request: { url: ORIGIN + p, method: 'GET', mode, destination: dest, headers: new Headers() }, respondWith: r => { out = r; }, waitUntil: x => wait.push(x) });
+    const res = out ? await out : null; await Promise.all(wait); return res;
+  };
+  return { rows, asked, read, get, cache, stamp: c => fire('message', { data: { catbox: 'stamp', code: c } }), keep: urls => fire('message', { data: { catbox: 'keep', urls } }), activate: () => fire('activate', {}) };
+}
+// 到下一毫秒：分得出谁先去要的
+const nextMs = async () => { for (const t = Date.now(); Date.now() === t;) await new Promise(r => setImmediate(r)); };
+const js = (text, head = {}) => new Response(text, { headers: { 'Content-Type': 'text/javascript', ...head } });
+
+test('模板服务的脚本没变不再问；现拼的（X-Catbox-Live）每次都是新的', async () => {
+  let n = 0;
+  const w = await worker(u => (u.pathname === '/svc/99/live.js' ? js(`v${++n}`, { 'X-Catbox-Live': '1' }) : js('静态')));
+  await w.stamp({ shell: 's', chat: 'c', tpl: 't', ports: [99] });
+  for (const want of ['v1', 'v2']) assert.equal(await (await w.get('/svc/99/live.js')).text(), want);
+  await w.get('/svc/99/a.js'); await w.get('/svc/99/a.js');
+  assert.equal(w.asked.filter(p => p === '/svc/99/a.js').length, 1);
+});
+
+test('对话整段记录不进缓存，以前存下的清掉；对话没了，它在 /term/api/ 下存的也清', async () => {
+  const tree = ids => new Response(JSON.stringify({ nodes: ids.map(id => ({ id, dir: `/d/${id}` })) }), { headers: { 'Content-Type': 'application/json' } });
+  let ids = ['catbox', 'a'];
+  const w = await worker(u => (u.pathname === '/api/tree' ? tree(ids) : new Response('图', { headers: { 'Content-Type': 'image/png' } })));
+  assert.equal(await w.get('/term/api/agent/snapshot?id=a&last=80'), null, '不经这一层');
+  w.rows.set(`${ORIGIN}/term/api/agent/snapshot?id=a&last=80`, js('正文'));
+  await w.activate();
+  assert.ok(![...w.rows.keys()].some(k => k.includes('snapshot')));
+  await w.get('/api/tree'); await w.get('/term/api/agent/image?id=a&path=/x.png', 'image');
+  assert.ok([...w.rows.keys()].some(k => k.includes('agent/image')));
+  ids = ['catbox'];
+  await w.get('/api/tree');
+  assert.ok(![...w.rows.keys()].some(k => k.includes('id=a')));
+});
+
+test('存得太多时先删别的，外壳和对话页的脚本留着', async () => {
+  const w = await worker(() => js('x'));
+  await w.cache.put('/term/chat.js', js('对话页')); await w.cache.put('/shell.js', js('外壳'));
+  for (let i = 0; i < 1505; i++) await w.cache.put(`/raw/a/${i}.html`, js('x'));
+  await w.get('/raw/a/new.html');
+  const left = [...w.rows.keys()];
+  assert.ok(left.length <= 1500);
+  assert.ok(left.includes(`${ORIGIN}/term/chat.js`) && left.includes(`${ORIGIN}/shell.js`));
+});
+
+test('补存到一半换了版本：下到的旧内容不标成新版', async () => {
+  let w; w = await worker(async u => { if (u.pathname === '/term/chat.js') await w.stamp({ chat: 'new' }); return js('旧内容'); });
+  await w.stamp({ chat: 'old' });
+  await w.keep(['/term/chat.js']);
+  assert.equal((await w.cache.match('/term/chat.js')).headers.get('X-Catbox-Tag'), 'old');
+});
+
+test('对话删掉前发出去、删完才回来的旧清单和旧内容，不再存回来；上一份清单丢了也照样清', async () => {
+  const tree = ids => new Response(JSON.stringify({ nodes: ids.map(id => ({ id, dir: `/d/${id}` })) }), { headers: { 'Content-Type': 'application/json' } });
+  let ids = ['catbox', 'a'], gate = null;
+  const w = await worker(async u => { const res = u.pathname === '/api/tree' ? tree(ids) : new Response('秘密', { headers: { 'Content-Type': 'text/markdown' } }); if (gate) await gate; return res; });
+  const has = () => [...w.rows.keys()].filter(k => /\/raw\/a\/|\/d\/a/.test(decodeURIComponent(k)));
+  await w.get('/api/tree'); await w.get('/raw/a/n.md'); await w.get('/api/file/read?path=/d/a/n.md');
+  assert.equal(has().length, 2);
+  let go; gate = new Promise(r => { go = r; });
+  const late = [w.get('/api/tree'), w.get('/raw/a/n.md'), w.get('/api/file/read?path=/d/a/n.md')];
+  await new Promise(r => setImmediate(r));
+  gate = null; ids = ['catbox'];
+  await nextMs();
+  await w.cache.delete('/api/tree');
+  await w.get('/api/tree');
+  assert.deepEqual(has(), []);
+  go(); await Promise.all(late);
+  assert.deepEqual(has(), []);
+  assert.deepEqual((await (await w.cache.match('/api/tree')).json()).nodes.map(n => n.id), ['catbox']);
+  await w.get('/raw/b/x.md');
+  assert.ok([...w.rows.keys()].some(k => k.includes('/raw/b/')), '别的照存');
+});
+
+const treeOf = nodes => new Response(JSON.stringify({ nodes }), { headers: { 'Content-Type': 'application/json' } });
+const names = w => [...w.rows.keys()].map(k => decodeURIComponent(k.slice(ORIGIN.length)));
+
+test('离线也打得开无痕对话的页面外壳：跟别的对话用同一份', async () => {
+  let up = true;
+  const w = await worker(u => (up ? (u.pathname === '/api/tree' ? treeOf([{ id: 'catbox' }, { id: 'h', dir: '/d/h', hidden: true }]) : new Response('对话页', { headers: { 'Content-Type': 'text/html' } })) : null));
+  await w.get('/api/tree'); await w.get('/term/chat?id=a&tone=dark&lang=zh', '', 'navigate');
+  up = false;
+  const r = await w.get('/term/chat?id=h&tone=dark&lang=zh&hidden=1', '', 'navigate');
+  assert.equal(await r.text(), '对话页');
+});
+
+test('这一层被系统收掉再起来，还认得哪些是无痕对话：它们的东西照样不存', async () => {
+  const net = u => (u.pathname === '/api/tree' ? treeOf([{ id: 'catbox' }, { id: 'h', dir: '/d/h', hidden: true }]) : new Response('秘密', { headers: { 'Content-Type': 'text/markdown' } }));
+  const a = await worker(net); await a.get('/api/tree');
+  const b = await worker(net, a.rows);
+  await b.get('/raw/h/n.md'); await b.get('/api/file/read?path=/d/h/n.md'); await b.keep(['/api/files?id=h']);
+  assert.deepEqual(names(b), ['/api/tree']);
+});
+
+test('目录名开头一样的别的对话照常存；Windows 的反斜杠路径也认得出是无痕的', async () => {
+  let nodes = [{ id: 'catbox' }, { id: 'h', dir: '/d/日记', hidden: true }, { id: 'n', dir: '/d/日记本' }, { id: 'wh', dir: 'C:\\d\\记', hidden: true }, { id: 'old', dir: '/d/旅' }, { id: 'olds', dir: '/d/旅行' }];
+  const w = await worker(u => (u.pathname === '/api/tree' ? treeOf(nodes) : u.pathname === '/api/sum' ? new Response('{"at":"/d/旅行/a"}', { headers: { 'Content-Type': 'application/json' } }) : new Response('字', { headers: { 'Content-Type': 'text/markdown' } })));
+  await w.get('/api/tree'); await nextMs();
+  for (const p of ['/d/日记/a.md', '/d/日记', '/d/日记本/a.md', 'C:\\d\\记\\a.md', 'C:/d/记/a.md', 'C:\\d\\记事\\a.md', '/d/旅/a.md', '/d/旅行/a.md']) await w.get(`/api/file/read?path=${encodeURIComponent(p)}`);
+  await w.get('/api/sum');
+  const read = () => names(w).filter(k => k.startsWith('/api/file/')).map(k => k.split('path=')[1]);
+  assert.deepEqual(read(), ['/d/日记本/a.md', 'C:\\d\\记事\\a.md', '/d/旅/a.md', '/d/旅行/a.md']);
+  nodes = nodes.filter(n => n.id !== 'old');   // 「旅」没了，「旅行」的不受牵连
+  await w.get('/api/tree');
+  assert.deepEqual(read(), ['/d/日记本/a.md', 'C:\\d\\记事\\a.md', '/d/旅行/a.md']);
+  assert.ok(names(w).includes('/api/sum'));
+});
+
+test('正在路上时清掉过对话、没存进去的接口：下一份马上照存，不等半分钟', async () => {
+  let nodes = [{ id: 'catbox' }, { id: 'h', dir: '/d/h' }], gate = null;
+  const w = await worker(async u => { if (u.pathname === '/api/tree') return treeOf(nodes); if (gate) await gate; return new Response('{"todos":[]}', { headers: { 'Content-Type': 'application/json' } }); });
+  await w.get('/api/tree'); await nextMs();
+  let go; gate = new Promise(r => { go = r; });
+  const late = w.get('/api/dev/todos');
+  await nextMs(); nodes = nodes.map(n => (n.id === 'h' ? { ...n, hidden: true } : n));
+  await w.get('/api/tree');
+  go(); await late;
+  assert.ok(!names(w).includes('/api/dev/todos'));
+  await nextMs();
+  await w.get('/api/dev/todos');
+  assert.ok(names(w).includes('/api/dev/todos'));
+});
+
+test('有无痕对话时存左栏清单不反复全扫：只在新变成无痕那次扫一遍，提到它的汇总和同时在取的接口照存', async () => {
+  let nodes = [{ id: 'catbox' }, { id: 'h', dir: '/d/h', hidden: true }, { id: 'n', dir: '/d/n' }], gate = null;
+  const w = await worker(async u => { if (u.pathname === '/api/tree') return treeOf(nodes); if (gate) await gate; return new Response('{"todos":[{"owner":"h"},{"owner":"n"}]}', { headers: { 'Content-Type': 'application/json' } }); });
+  await w.get('/api/tree'); await nextMs();
+  await w.get('/api/dev/todos');
+  let go; gate = new Promise(r => { go = r; });
+  const late = w.get('/api/schedules');
+  w.read.length = 0;
+  await w.get('/api/tree');
+  assert.ok(!w.read.some(k => k.includes('/api/dev/todos')), '没人新变成无痕：不翻别的存货');
+  go(); await late;
+  assert.deepEqual(names(w).filter(k => k !== '/api/tree').sort(), ['/api/dev/todos', '/api/schedules']);
+  for (const k of ['/api/dev/todos', '/api/schedules']) assert.deepEqual(await (await w.rows.get([...w.rows.keys()].find(x => x.endsWith(k))).clone()).json(), { todos: [{ owner: 'n' }] }, '无痕对话的那几条不存');
+  await nextMs(); gate = null; nodes = nodes.map(n => (n.id === 'n' ? { ...n, hidden: true } : n));
+  await w.get('/api/tree');
+  assert.deepEqual(names(w), ['/api/tree'], '新变成无痕的：扫一遍，提到它的清掉');
+});

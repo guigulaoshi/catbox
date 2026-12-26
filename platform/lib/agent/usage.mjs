@@ -113,6 +113,7 @@ function runCmd(bin, args) {
     const child = spawnCommand(bin, args, { cwd: tmpdir(), env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${bin} 没有回`)); }, RUN_MS);
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { err = (err + d).slice(-2000); });
     child.on('error', e => { clearTimeout(timer); reject(e.code === 'ENOENT' ? new Error(`找不到命令 ${bin}`) : e); });

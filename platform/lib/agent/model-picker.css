@@ -24,6 +24,8 @@
 .mp-qitem { white-space: nowrap; }
 .mp-qcell { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 2px 0 3px; }
 .mp-qcell .mp-qitem { overflow: hidden; text-overflow: ellipsis; }
+/* 窄屏一行放不下几号恢复：恢复时间整段换到下一行，两边的条底边对齐 */
+@media (max-width: 480px) { .mp-qlines { align-items: end; } .mp-qcell .mp-qitem { white-space: normal; } .mp-qcell .mp-qwhen { display: inline-block; white-space: nowrap; } }
 .mp-qbar { position: relative; display: block; height: 6px; border-radius: 99px; background: var(--line); }
 .mp-qbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; }
 .mp-qbar .now { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); }

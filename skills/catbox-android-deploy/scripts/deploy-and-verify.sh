@@ -99,7 +99,7 @@ for dev in $devs; do
     if (!r.dataPhone || !r.mmodelVisible || r.visibleDesktopPicks !== 0) throw new Error("手机底栏未正确进入单胶囊模式: " + JSON.stringify(r));
 
     if (mode !== "--staging") {
-      const devs = await fetch("http://127.0.0.1:4500/api/devices").then(x => x.json()).catch(() => null);
+      const devs = await fetch("http://127.0.0.1:4500/api/devices").then(x => x.json()).catch(() => null);   // 只查正式版
       if (!devs?.devices?.some(x => x.online)) throw new Error("正式版 4500 未检测到在线配对设备");
     }
     console.log(`✅ 真机验收通过：${model} (${dev}) · 宽 ${r.innerW}px · 顶栏 [${r.topTabs.join("/")}] · 底栏单胶囊 [${r.mmodelLabel || "就绪"}]`);

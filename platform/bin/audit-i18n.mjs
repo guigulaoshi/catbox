@@ -55,7 +55,7 @@ try {
           const txt = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
           if (!txt) continue;
           if (el.closest('.ttext, .desc, .card-desc, .msg, .aibody, .bubble')) continue;
-          let maxLines = 1;
+          let maxLines = 1, right = 0;   // right：字最右到哪（没字的角标小圆点探出去不算溢出）
           const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
           let tn;
           while ((tn = walker.nextNode())) {
@@ -64,11 +64,12 @@ try {
             const range = document.createRange();
             range.selectNodeContents(tn);
             const ys = [];
+            for (const rr of range.getClientRects()) if (rr.width > 1 && rr.height > 1) right = Math.max(right, rr.right);
             for (const rr of range.getClientRects()) if (rr.width > 1 && rr.height > 1 && !ys.some(y => Math.abs(y - rr.top) < 4)) ys.push(rr.top);
             if (ys.length > maxLines) maxLines = ys.length;
           }
           if (maxLines > 1) out.push({ kind: 'wrapped', lines: maxLines, cls: el.className, id: el.id, w: Math.round(r.width), text: txt.slice(0, 60) });
-          if (el.scrollWidth > el.clientWidth + 3 && cs.textOverflow !== 'ellipsis' && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
+          if (el.scrollWidth > el.clientWidth + 3 && right > r.right - parseFloat(cs.paddingRight) + 1 && cs.textOverflow !== 'ellipsis' && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
             out.push({ kind: 'clipped', cls: el.className, id: el.id, sw: el.scrollWidth, cw: el.clientWidth, text: txt.slice(0, 60) });
           }
         }

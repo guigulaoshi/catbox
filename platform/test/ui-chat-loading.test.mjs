@@ -1,4 +1,4 @@
-// 对话页等数据时一律是蜂蜜色转圈（/loading.svg），不写「正在…」的字；读失败不说「没有」
+// 对话页等数据时一律是蜂蜜色转圈（/loading.css 的 .cb-loading），不写「正在…」的字；读失败不说「没有」
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chatPageServer, openBrowser } from './_browser.mjs';
@@ -8,7 +8,7 @@ test.after(() => browser?.close());
 const skip = browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）';
 const json = (res, body, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
 const gate = () => { let open; const p = new Promise(r => { open = r; }); return { wait: () => p, open: () => open() }; };
-const svgOf = (page, sel, pseudo = '::before') => page.evaluate(([s, ps]) => { const e = document.querySelector(s); return e ? getComputedStyle(e, ps).backgroundImage : ''; }, [sel, pseudo]);
+const svgOf = (page, sel, pseudo = '::before') => page.evaluate(([s, ps]) => { const e = document.querySelector(s); return e ? getComputedStyle(e, ps).animationName : ''; }, [sel, pseudo]);
 
 test('对话页：样式表没到时、打开对话时都是转圈，不写字', { skip }, async () => {
   const css = gate(), open = gate();
@@ -29,7 +29,7 @@ test('对话页：样式表没到时、打开对话时都是转圈，不写字',
     await page.waitForFunction(() => !document.getElementById('cover').hidden);
     const cover = await page.evaluate(() => { const c = document.getElementById('cover'), s = c.querySelector('.cb-loading'); return { text: c.innerText.trim(), shown: !!s && getComputedStyle(s).display !== 'none' }; });
     assert.deepEqual(cover, { text: '', shown: true }, '遮罩只转圈、不写「正在打开」');
-    assert.match(await svgOf(page, '#cover .cb-loading'), /loading\.svg/);
+    assert.match(await svgOf(page, '#cover .cb-loading'), /cb-spin/);
     open.open();
     await page.waitForFunction(() => document.getElementById('cover').hidden);
   } finally { css.open(); open.open(); await page.close(); srv.close(); }
@@ -60,7 +60,7 @@ test('对话页：加载记录的遮罩、往上翻读更早的记录都是转�
     await page.waitForFunction(() => document.getElementById('cover').hidden && document.body.innerText.includes('第 39 句'));
     // 手上的先补完（一打开只画最后一截），再滑到顶才去取更早的
     await page.waitForFunction(() => { const l = document.getElementById('log'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); return !!document.querySelector('#log .olderspin .cb-loading.inline'); }, null, { polling: 100 });
-    assert.match(await svgOf(page, '#log .olderspin .cb-loading'), /loading\.svg/);
+    assert.match(await svgOf(page, '#log .olderspin .cb-loading'), /cb-spin/);
     older.open();
     await page.waitForFunction(() => document.body.innerText.includes('更早的一句') && !document.querySelector('.olderspin'));
   } finally { older.open(); await page.close(); srv.close(); }
@@ -77,7 +77,7 @@ test('对话页：额度圈没到前转圈，到了换成圈；选模型卡额�
     await page.waitForFunction(() => document.getElementById('cover').hidden);
     await page.evaluate(() => postMessage({ catbox: 'tune', models: [{ agent: 'claude', model: 'opus', name: 'Opus', group: 'Claude' }], agent: 'claude', model: 'opus', effort: '' }, '*'));
     await page.waitForSelector('#usage .cb-loading.inline');
-    assert.match(await svgOf(page, '#usage .cb-loading'), /loading\.svg/);
+    assert.match(await svgOf(page, '#usage .cb-loading'), /cb-spin/);
     await page.evaluate(() => postMessage({ catbox: 'usage', agent: 'claude', model: 'opus', windows: [{ key: 'five', label: '5 小时', left: 60, resetAt: 0 }] }, '*'));
     await page.waitForFunction(() => document.querySelector('#usage .ring') && !document.querySelector('#usage .cb-loading'));
     const q = await page.evaluate(() => {

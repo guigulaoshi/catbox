@@ -305,7 +305,8 @@ test('开发页未提交改动：中文文件名照原样显示，新文件和�
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test('归档、恢复中途出错：要么完全没变，要么能重试成功；一条过期的删不掉不挡后面的，报一次', async t => {
+// 临时搭一段对话「记录」和它的归档：fail.putBack 为真时会话记录放不回，时间由 now.at 拨
+async function recycleBed(t) {
   const { createTree } = await import('../core/tree.mjs');
   const top = await mkdtemp(path.join(tmpdir(), 'cb-dl-recycle-'));
   t.after(() => rm(top, { recursive: true, force: true }));
@@ -317,11 +318,15 @@ test('归档、恢复中途出错：要么完全没变，要么能重试成功�
   const roots = JSON.stringify([{ id: 'note', dir: chat }]);
   await writeFile(rootsFile, roots);
   const tree = createTree({ rootsFile, chatsDir, trash: dir, self: { id: 'catbox', name: '猫窝', dir: path.join(top, 'nest') } });
-  let putBackFails = false;
+  const fail = { putBack: false }, now = { at: Date.now() };
   const book = { note: { native: 'x' } }, reports = [];
-  const talks = { all: async () => ({ ...book }), forget: async ids => { for (const i of ids) delete book[i]; }, putBack: async r => { if (putBackFails) throw new Error('存不进'); Object.assign(book, r); } };
-  let clock = Date.now();
-  const recycle = createRecycle({ dir, tree, talks, now: () => clock, log: () => {}, alerts: { report: async m => { reports.push(m); } } });
+  const talks = { all: async () => ({ ...book }), forget: async ids => { for (const i of ids) delete book[i]; }, putBack: async r => { if (fail.putBack) throw new Error('存不进'); Object.assign(book, r); } };
+  const recycle = createRecycle({ dir, tree, talks, now: () => now.at, log: () => {}, alerts: { report: async m => { reports.push(m); } } });
+  return { chat, rootsFile, dir, index, tree, recycle, book, reports, fail, now };
+}
+
+test('归档、恢复中途出错：要么完全没变，要么能重试成功', async t => {
+  const { chat, rootsFile, dir, index, tree, recycle, book, fail } = await recycleBed(t);
   const there = p => stat(p).then(() => true, () => false);
   const intact = async why => { assert.ok(await there(chat), why); assert.ok((await tree.nodes()).some(n => n.id === 'note'), why); assert.ok(book.note, why); };
 
@@ -344,21 +349,22 @@ test('归档、恢复中途出错：要么完全没变，要么能重试成功�
   await archived('清单读不懂');
   assert.equal(book.note, undefined);
   await writeFile(rootsFile, '[]');
-  putBackFails = true;
+  fail.putBack = true;
   await assert.rejects(recycle.restore(tid));
   await archived('会话记录放不回');
-  putBackFails = false;
+  fail.putBack = false;
   await recycle.restore(tid);
   await intact('修好后重试成功');
   assert.deepEqual(await recycle.items(), []);
+});
 
-  // 两条都过期，头一条删不掉
-  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+test('两条归档都过期，头一条删不掉：不挡后面的，报一次', { skip: (process.platform === 'win32' && 'Windows 上改权限拦不住删除') || (process.getuid?.() === 0 && 'root 不受目录权限限制') }, async t => {
+  const { dir, index, recycle, reports, now } = await recycleBed(t);
   const old = ['aa-1', 'bb-2'];
   for (const x of old) { await mkdir(path.join(dir, x, '记录'), { recursive: true }); await writeFile(path.join(dir, x, '记录', 'f'), 'x'); }
-  await writeFile(index, JSON.stringify(old.map(x => ({ tid: x, id: x, name: x, at: clock, ids: [x], trashed: path.join(dir, x, '记录') }))));
+  await writeFile(index, JSON.stringify(old.map(x => ({ tid: x, id: x, name: x, at: now.at, ids: [x], trashed: path.join(dir, x, '记录') }))));
   await chmod(path.join(dir, 'aa-1', '记录'), 0o500);
-  clock += 31 * 86400e3;
+  now.at += 31 * 86400e3;
   try {
     assert.equal(await recycle.sweep(), 1);
     assert.deepEqual((await readdir(dir)).sort(), ['aa-1', 'index.json']);

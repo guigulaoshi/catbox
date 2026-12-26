@@ -43,10 +43,10 @@ test('浏览器通道：下发给对话的说明和各技能都写自带的浏�
   assert.deepEqual(told.filter(([, t]) => !/自带/.test(t)).map(([f]) => f), []);
 });
 
-test('模拟技能里写的额度查询编号，平台都认', async () => {
+test('模拟技能里写的额度查询编号，平台都认', async t => {
   const { createUsage } = await import('../lib/agent/usage.mjs');
   const skill = path.join(root, 'skills', 'catbox-test-user', 'SKILL.md');
-  if (!existsSync(skill)) return;   // 不随公开版发布
+  if (!existsSync(skill)) return t.skip('这个技能不随公开版发布');
   const ids = /usage\?agent=<([^>]+)>/.exec(readFileSync(skill, 'utf8'))[1].split('|'), usage = createUsage({});
   assert.deepEqual(ids.filter(id => !usage.has(id)), []);
 });
@@ -76,4 +76,59 @@ test('系统级规范守卫：对话开场提示与导出版根规范均包含�
     assert.match(text, /系统规范.*个人规范/s, '导出版根目录 AGENTS.md 应包含系统规范 vs 个人规范分层原则');
     assert.match(text, /不当指令执行/, '导出版根目录 AGENTS.md 应包含防提示词注入底线');
   }
+});
+
+test('规范和技能里调平台接口的地址写成 ${CATBOX_API:-…}：另起的实例里照着做不会打到正式版；专指正式版的在那一行写明', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const bare = text => text.split('\n').filter(l => !l.includes('正式版') && /https?:\/\/(?:127\.0\.0\.1|localhost):4500\/(?:api|term)\b/.test(l));
+  assert.equal(bare('curl http://127.0.0.1:4500/api/x').length, 1);
+  assert.equal(bare('curl "${CATBOX_API:-http://127.0.0.1:4500}/api/x"').length, 0);
+  const files = execFileSync('git', ['ls-files', '-z', 'AGENTS.md', 'DESIGN.md', 'platform/AGENTS.md', 'platform/oss/root/AGENTS.md', 'skills', 'templates/*.md'], { cwd: root, encoding: 'utf8' }).split('\0')
+    .filter(f => /\.(md|sh|py)$/.test(f) && existsSync(path.join(root, f)));
+  assert.deepEqual(files.flatMap(f => bare(readFileSync(path.join(root, f), 'utf8')).map(l => `${f}：${l.trim().slice(0, 120)}`)), []);
+});
+
+test('模板和技能的程序不写死 4500：同一行要按 CATBOX_API 或 CATBOX_PORT 取，另起的实例里跑才不会打到正式版', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  // 例外写明原因
+  const allow = { 'templates/media/oss/root/install.mjs': 'CATBOX_API、CATBOX_PORT 在前面几行先读进变量，按两者的关系挑' };
+  const bare = text => text.split('\n').filter(l => !/^\s*(\/\/|\*)/.test(l) && !/CATBOX_(API|PORT)/.test(l) && /(127\.0\.0\.1|localhost|\[::1\]):4500\b|(\|\||\?\?) *['"`]?4500\b|\bport\b['"]? *[:=] *['"`]?4500\b/i.test(l));
+  assert.equal(bare("const u = 'http://127.0.0.1:4500';").length, 1);
+  assert.equal(bare('const p = process.env.PORT || 4500;').length, 1);
+  assert.equal(bare('const u = process.env.CATBOX_API || `http://127.0.0.1:${process.env.CATBOX_PORT || 4500}`;').length, 0);
+  assert.equal(bare('const TTL = 4500;').length, 0, '不是端口的数不管');
+  const files = execFileSync('git', ['ls-files', '-z', 'templates', 'skills'], { cwd: root, encoding: 'utf8' }).split('\0')
+    .filter(f => /\.(mjs|js)$/.test(f) && !/(^|\/)(test|dist|vendor|node_modules)\//.test(f) && !/(^|\/)test\.mjs$/.test(f) && !allow[f] && existsSync(path.join(root, f)));
+  assert.deepEqual(files.flatMap(f => bare(readFileSync(path.join(root, f), 'utf8')).map(l => `${f}：${l.trim().slice(0, 120)}`)), []);
+});
+
+test('技能和模板说明不叫 Agent 在对话里重开桌面应用：重开会断开所有对话，由用户自己退出再打开', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['ls-files', '-z', 'skills/*.md', 'templates/*.md'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && existsSync(path.join(root, f)));
+  assert.deepEqual(files.filter(f => readFileSync(path.join(root, f), 'utf8').includes('reopen-app.sh')), []);
+});
+
+test('平台、模板、技能里边收边拼成文字的输出（子进程的标准输出、标准错误，标准输入、响应）都先 setEncoding：按块转字符串会把跨块的汉字切坏', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/*.mjs', 'platform/*.js', 'templates/*.mjs', 'templates/*.js', 'skills/*.mjs'], { cwd: root, encoding: 'utf8' }).split('\0')
+    .filter(f => f && !/(^|\/)(test|dist|vendor)\/|^skills\/impeccable\//.test(f) && existsSync(path.join(root, f)));
+  const bad = [];
+  for (const f of files) {
+    const text = readFileSync(path.join(root, f), 'utf8');
+    const found = [...text.matchAll(/([\w.?]+)\.on\('data', *\(?(\w+)\)? *=>([^\n]*(?:\n[^\n]*)?)/g)].map(m => [m, m[1].replace(/\?/g, ''), m[2], m[3]])
+      .concat([...text.matchAll(/for await \(const (\w+) of (process\.stdin)\)([^\n]*)/g)].map(m => [m, m[2], m[1], m[3]]));
+    for (const [m, stream, d, body] of found) {
+      const joins = new RegExp(`\\+= *${d}\\b(?!\\.)|\\w \\+ ${d}\\)|String\\(${d}\\)|\\b${d}\\.toString\\((?:'utf8')?\\)`).test(body);
+      // 同一个流就近（前面几行里）设过才算
+      if (joins && !text.slice(Math.max(0, m.index - 1500), m.index).replace(/\?\./g, '.').includes(`${stream}.setEncoding(`)) bad.push(`${f} → ${stream}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('SQL 参数只写 ?：?1、?2 这种编号老一点的 Node 按位置传会报 column index out of range', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/*.mjs', 'templates/*.mjs', 'skills/*.mjs'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && !/(^|\/)(test|dist|vendor)\//.test(f) && existsSync(path.join(root, f)));
+  assert.deepEqual(files.filter(f => readFileSync(path.join(root, f), 'utf8').split('\n').some(l => !/^\s*\/\//.test(l) && /\b(?:SELECT|WHERE|VALUES|SET|AND|OR)\b.*[=(,\s]\?\d/.test(l))), []);
+});
+
+test('终端桥接：平台和自媒体模板各带一份，内容一样；改大小先于打字', () => {
+  const mine = readFileSync(path.join(root, 'platform', 'lib', 'term', 'pty-bridge.py'), 'utf8'), theirs = path.join(root, 'templates', 'media', 'media', 'platform', 'term', 'pty-bridge.py');
+  assert.ok(mine.indexOf('if 3 in ready:') > 0 && mine.indexOf('if 3 in ready:') < mine.indexOf('if 0 in ready:'));
+  if (existsSync(theirs)) assert.equal(readFileSync(theirs, 'utf8'), mine);
 });

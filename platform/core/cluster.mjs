@@ -18,8 +18,12 @@ const AUX_PROC = /(?:playwright-mcp|mcp-server|@modelcontextprotocol|chrome-head
 const CODEX_TOOL_HOST = /^(?:codex-code-mode-host|node_repl)(?:\.exe)?$/i;
 const PLAYWRIGHT_MCP = /(?:^|[\s"'\\/])(?:npx|node|bun)(?:\.(?:exe|cmd))?["']?\s+(?:(?:-y|--yes)\s+)?["']?(?:[^\s"']*[\\/])?@playwright[\\/]mcp(?:[\\/@\s"']|$)/i;
 
+// git 自带的文件监视进程（Agent 命令行为了看改动快自己起的，外面可能包一层 shell）：跟着 Agent 一直在，不是在干活
+const GIT_WATCH = /\bgit(?:\.exe)?["']?\s[\s\S]*\bfsmonitor--daemon\s+run\b[^\n;&|]*$/;
+
 function isAuxProcess(cmd) {
-  if (AUX_PROC.test(cmd) || PLAYWRIGHT_MCP.test(cmd)) return true;
+  if (/^\([^)]*\)$/.test(String(cmd).trim())) return true;   // 正在退出的进程，系统只剩个名字「(node)」：认不出是什么，不当成在干活
+  if (AUX_PROC.test(cmd) || PLAYWRIGHT_MCP.test(cmd) || GIT_WATCH.test(cmd)) return true;
   const [, quoted, bare] = /^(?:"([^"]+)"|(\S+))/.exec(cmd) || [];
   const executable = (quoted || bare || '').split(/[\\/]/).at(-1);
   return CODEX_TOOL_HOST.test(executable);
@@ -272,6 +276,22 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
   }
 
   // 活着的 Antigravity 对话挂着的后台任务与子 Agent：读 ~/.gemini/antigravity-cli/brain/<会话>/.system_generated/logs/transcript.jsonl
+  async function liveAgySubs(subs, parentAlive) {
+    const out = [];
+    for (const a of subs) {
+      const subLog = path.join(agyDir, a.id, '.system_generated', 'logs', 'transcript.jsonl');
+      const subSt = await stat(subLog).catch(() => null);
+      if (subSt) {
+        const text = await tail(subLog, 16 * 1024);
+        if (!agySubAlive(text, subSt.mtimeMs, now(), { parentAlive })) continue;
+      } else if (now() - (Number(a.at) || 0) > RUN_FRESH_MS) {
+        continue;
+      }
+      out.push({ ...a, subFile: subSt ? subLog : '' });
+    }
+    return out;
+  }
+
   async function agyJobs(liveSessions, nodes, alive = new Set(), cmdsByTalk = new Map()) {
     const out = [];
     const allowed = new Set(nodes.map(n => n.id));
@@ -290,17 +310,8 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
         const outFile = j.out && (await stat(j.out).catch(() => null)) ? j.out : '';
         out.push({ id: `aj${j.id}`, kind: 'job', parent: s.id, talk: s.id, name: j.name || '后台命令', task: cut(j.task, 60), phase: 'run', at: j.at, out: outFile });
       }
-      for (const a of subs) {
-        const subLog = path.join(agyDir, a.id, '.system_generated', 'logs', 'transcript.jsonl');
-        const subSt = await stat(subLog).catch(() => null);
-        if (subSt) {
-          const text = await tail(subLog, 16 * 1024);
-          if (!agySubAlive(text, subSt.mtimeMs, now(), { parentAlive: alive.has(s.id) })) continue;
-        } else if (now() - (Number(a.at) || 0) > RUN_FRESH_MS) {
-          continue;
-        }
-        const subFile = subSt ? subLog : '';
-        out.push({ id: `as${a.id.slice(0, 12)}`, kind: 'agent', parent: s.id, talk: s.id, agent: 'antigravity', name: cut(a.name || '子 Agent', 30), task: cut(a.task, 60), phase: 'run', at: a.at, ...(subFile ? { file: subFile } : {}) });
+      for (const a of await liveAgySubs(subs, alive.has(s.id))) {
+        out.push({ id: `as${a.id.slice(0, 12)}`, kind: 'agent', parent: s.id, talk: s.id, agent: 'antigravity', name: cut(a.name || '子 Agent', 30), task: cut(a.task, 60), phase: 'run', at: a.at, ...(a.subFile ? { file: a.subFile } : {}) });
       }
       if (wake) {
         const t = new Date(wake);
@@ -353,7 +364,9 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
       const since = (Number(s.startedAt) || 0) - 60e3;
       const sc = await follow(followed, file, since, () => agyScanner({ brainDir: agyDir })).catch(() => null);
       const { jobs: list, agents: subs, unhandledWake } = sc ? sc.background({ now: now(), startedAt: since }) : { jobs: [], agents: [], unhandledWake: null };
-      if (!list.length && !subs.length && unhandledWake) out[s.id] = unhandledWake;
+      if (!unhandledWake || list.length) continue;
+      if ((await liveAgySubs(subs, true)).length) continue;
+      out[s.id] = unhandledWake;
     }
     return out;
   }

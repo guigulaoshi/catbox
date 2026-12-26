@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,4 +34,25 @@ test('mac-ax：macOS 下可正常编译运行 --help', { skip: process.platform 
     });
   });
   assert.match(out, /mac-ax/);
+});
+
+// 只跑 pause：它不发任何鼠标键盘事件；鼠标位置从文件给，不碰真鼠标
+test('human pause：不改记下的鼠标位置；停之前或停的工夫鼠标被动过就退出 3', { skip: process.platform !== 'darwin' || !hasSkill }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-human-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = (cmd, args, env = {}) => new Promise(resolve => execFile(cmd, args, { timeout: 60000, env: { ...process.env, ...env } }, (err, out, stderr) => resolve({ code: err ? err.code : 0, stderr })));
+  const bin = path.join(dir, 'human'), mouse = path.join(dir, 'mouse'), last = path.join(dir, 'human-last.json');
+  const built = await run('swiftc', ['-Onone', '-framework', 'AppKit', '-framework', 'CoreGraphics', path.join(skillDir, 'scripts', 'human.swift'), '-o', bin]);
+  assert.equal(built.code, 0, built.stderr);
+  const env = { CATBOX_MAC_AX_CACHE: dir, CATBOX_HUMAN_MOUSE_FILE: mouse };
+  const record = JSON.stringify({ x: 100, y: 200, at: Date.now() / 1000 });
+  await writeFile(last, record);
+  await writeFile(mouse, '100,200');
+  assert.equal((await run(bin, ['pause', '1', '2'], env)).code, 0);
+  assert.equal(await readFile(last, 'utf8'), record);
+  await writeFile(mouse, '100,200\n100,200\n300,200'); // 起来时、停之前、停完各看一次
+  assert.equal((await run(bin, ['pause', '1', '2'], env)).code, 3, '停的工夫动了');
+  await writeFile(mouse, '300,200');
+  assert.equal((await run(bin, ['pause', '1', '2'], env)).code, 3, '停之前就动了');
+  assert.equal(await readFile(last, 'utf8'), record);
 });

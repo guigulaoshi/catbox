@@ -156,7 +156,7 @@ test('界面健壮性：代码页推送不误切待办页，英文模式周/行/
 
     // 3. 备用模型弹窗：英文下无中文强度、保存失败弹错且恢复按钮不关闭
     let alertMsg = '';
-    page.on('dialog', async d => { alertMsg = d.message(); await d.accept(); });
+    page.on('dialog', async d => { alertMsg = d.message(); await d.accept().catch(() => {}); });
     await page.goto(`${base}/tabs/settings/fallback.html?lang=en`, { waitUntil: 'domcontentloaded' });
     await page.locator('#order .mp-chip').waitFor();
     const chipText = await page.locator('#order').textContent();

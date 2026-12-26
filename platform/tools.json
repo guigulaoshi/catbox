@@ -121,7 +121,25 @@
       "install": {
         "mac": { "run": "brew install trufflehog", "needs": "brew" },
         "win": { "user": "从 https://github.com/trufflesecurity/trufflehog/releases 下载 Windows 版，把 trufflehog.exe 放进 PATH 里的目录" },
-        "linux": { "user": "从 https://github.com/trufflesecurity/trufflehog/releases 下载对应系统的版本" }
+        "linux": { "user": "从 https://github.com/trufflesecurity/trufflehog/releases 下载对应的版本" }
+      }
+    },
+    {
+      "id": "qwen3-asr",
+      "name": "Qwen3-ASR 1.7B",
+      "use": "中英混合离线语音转文字（Apple Silicon MLX，未装时自动回退 whisper-cli）",
+      "en": { "use": "Offline bilingual Chinese-English speech-to-text (Apple Silicon MLX; falls back to whisper-cli when absent)" },
+      "size": 2500,
+      "managed": true,
+      "usedBy": [{ "name": "语音输入", "en": "Voice input" }],
+      "check": [{ "paths": { "all": ["{tools}/qwen3-asr/model/config.json"] } }],
+      "install": {
+        "mac": {
+          "run": "uv venv --python 3.12 \"{tools}/qwen3-asr/.venv\" && uv pip install --python \"{tools}/qwen3-asr/.venv/bin/python\" mlx-audio huggingface_hub && \"{tools}/qwen3-asr/.venv/bin/python\" -c \"from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-ASR-1.7B-8bit', local_dir=r'{tools}/qwen3-asr/model')\"",
+          "needs": "uv"
+        },
+        "win": { "user": "Windows 默认使用 whisper-cli；如需本地部署 Qwen3-ASR 请安装 Python 版 qwen-asr" },
+        "linux": { "user": "Linux 默认使用 whisper-cli；如需本地部署 Qwen3-ASR 请安装 Python 版 qwen-asr" }
       }
     }
   ]

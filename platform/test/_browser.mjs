@@ -35,7 +35,7 @@ function headlessShell() {
   return undefined;
 }
 
-const playwright = () => {
+export const playwright = () => {
   const pw = toolsDir && PW_HOMES.map(h => path.join(toolsDir, h, 'node_modules/playwright')).find(p => existsSync(p));
   return pw && existsSync(pw) ? require(pw) : null;
 };
@@ -52,6 +52,11 @@ export async function launchSharedBrowser() {
   const pw = playwright();
   if (!pw) return null;
   return pw.chromium.launchServer({ executablePath: headlessShell(), headless: true }).catch(() => null);
+}
+
+// 等页面里的异步条件成立：Playwright 的 waitForFunction 不等 Promise（拿到 Promise 就当成立），条件要 await 的用这个
+export async function untilIn(page, fn, arg, { timeout = 30000 } = {}) {
+  for (const end = Date.now() + timeout; !(await page.evaluate(fn, arg));) { if (Date.now() > end) throw new Error(`等不到：${fn}`); await new Promise(r => setTimeout(r, 30)); }
 }
 
 // 手机尺寸、能触摸的页面
@@ -78,7 +83,7 @@ export async function chatPageServer(handle = () => false) {
       if (candidate && candidate.startsWith(plat + path.sep)) file = candidate;
     }
     else if (p === '/i18n.js') file = path.join(plat, 'web/i18n.js');
-    else if (p === '/loading.css' || p === '/loading.svg') file = path.join(plat, 'web', p.slice(1));
+    else if (['/loading.css', '/loading.svg', '/android-bridge.js'].includes(p)) file = path.join(plat, 'web', p.slice(1));
     else if (p === '/theme.css') { res.writeHead(200, { 'Content-Type': 'text/css' }); return res.end(''); }
     const body = file && await readFile(file).catch(() => null);
     if (!body) { res.writeHead(404); return res.end(); }

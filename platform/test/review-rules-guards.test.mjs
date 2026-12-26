@@ -5,7 +5,7 @@ import http from 'node:http';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -524,53 +524,85 @@ test('12. pre-push 钩子与放行判断：整档全过且代码指纹一致时�
   }
 });
 
-// 13. 模板页 i18n 与加载动画守卫
-test('13. 模板页守卫：自包含模板页全量具备 .cb-loading + loading.svg、禁轮询 4500/api/theme、已双语模板守卫 ?lang= 与 postMessage', async t => {
-  if (!existsSync(path.join(repoRoot, 'templates', 'media'))) { t.skip('独立导出的 platform 仓库不含 templates/'); return; }
-  const tplDirs = [
-    'templates/kidstudy/web',
-    'templates/life/tasks/web',
-    'templates/media/media/web',
-    'templates/trip-planner/app/src',
-    'templates/vibecut/engine/web',
-    'templates/vibecut/web/recorder',
-  ];
-  const collectText = async dir => {
-    const out = [];
-    const { readdir } = await import('node:fs/promises');
-    const walk = async d => {
-      for (const ent of await readdir(d, { withFileTypes: true })) {
-        if (ent.name === 'node_modules' || ent.name === 'dist') continue;
-        const full = path.join(d, ent.name);
-        if (ent.isDirectory()) await walk(full);
-        else if (/\.(?:html|css|js|ts|tsx|mjs)$/.test(ent.name)) out.push(await readFile(full, 'utf8'));
-      }
-    };
-    await walk(dir);
-    return out.join('\n');
+// 13. 模板页守卫：页面从 template.json 和目录里自己找，每一页连同它引的脚本、样式一起逐页查
+// 源码里的页面和脚本（构建产物、第三方库、测试不算）
+const tplFiles = () => execFileSync('git', ['ls-files', '-z', '-co', '--exclude-standard', '--', 'templates'], { cwd: repoRoot, encoding: 'utf8' }).split('\0')
+  .filter(f => /\.(html|css|js|ts|tsx|mjs)$/.test(f) && !/\/(dist|vendor|test|node_modules)\//.test(f) && existsSync(path.join(repoRoot, f)));
+// 不是给人在 CatBox 里看的页面
+const NOT_PAGES = {
+  'templates/media/media/app/mic.html': '应用里看不见的一页，只收麦克风',
+  'templates/media/media/web/wall.html': '投在直播画面上给观众看的，字是主播写的',
+  'templates/media/skills/code-publish/': '发到游戏平台上的页面和片段',
+  'templates/vibecut/engine/tools/preview-bench/page.html': '命令行测速用的页面',
+};
+function templatePages() {
+  const files = tplFiles(), read = f => readFileSync(path.join(repoRoot, f), 'utf8');
+  const find = (from, ref) => {
+    const clean = ref.replace(/[?#].*$/, ''), near = path.posix.join(path.posix.dirname(from), clean.replace(/^\//, ''));
+    for (const ext of ['', '.ts', '.tsx', '.js']) if (files.includes(near + ext)) return near + ext;
+    // 服务里另起了网址的：按文件名先在自己的模板里找，再到别的模板里找
+    const same = files.filter(f => path.posix.basename(f) === path.posix.basename(clean)), own = from.split('/').slice(0, 2).join('/') + '/';
+    return same.find(f => f.startsWith(own)) || (clean.startsWith('/') ? same[0] : '');
   };
+  return files.filter(f => f.endsWith('.html') && !Object.keys(NOT_PAGES).some(x => f.startsWith(x))).map(page => {
+    const parts = new Map([[page, read(page)]]);
+    for (const [f, text] of parts) {
+      const refs = f.endsWith('.html') ? [...text.matchAll(/<script[^>]*\ssrc="([^"]+)"/g), ...text.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)] : [...text.matchAll(/(?:\bfrom|^\s*import)\s*['"](\.[^'"]+)['"]/gm)];
+      for (const [, ref] of refs) { const hit = find(f, ref); if (hit && !parts.has(hit)) parts.set(hit, read(hit)); }
+    }
+    return { page, parts, text: [...parts.values()].join('\n') };
+  });
+}
 
-  for (const rel of tplDirs) {
-    const abs = path.join(repoRoot, rel);
-    const text = await collectText(abs);
-    assert.match(text, /cb-loading/, `${rel} 缺少 .cb-loading 加载动画约定`);
-    assert.match(text, /loading\.svg/, `${rel} 缺少 loading.svg 蜂蜜色转圈引用`);
-    assert.doesNotMatch(text, /4500\/api\/theme/, `${rel} 严禁硬编码轮询 4500/api/theme`);
+test('13. 模板页守卫：每一页都认 ?lang= 和外壳换语言，读数据时有加载动画，不轮询 4500/api/theme', t => {
+  if (!existsSync(path.join(repoRoot, 'templates', 'media'))) { t.skip('独立导出的 platform 仓库不含 templates/'); return; }
+  const pages = templatePages(), names = pages.map(p => p.page), bad = [];
+  // 不用转圈的页面
+  const NO_WAIT = {
+    'templates/life/health/empty.html': '默认空白页，没有要读的',
+    'templates/trip-planner/empty.html': '默认空白页，没有要读的',
+    'templates/life/health/scripts/page.html': '数据生成时就写在页面里',
+    'templates/media/media/web/live.html': '只嵌着直播台，转圈由直播台自己画',
+    'templates/media/media/web/mic.html': '没有要读的，接麦克风时写着「正在接麦克风」',
+  };
+  for (const x of [...Object.keys(NOT_PAGES), ...Object.keys(NO_WAIT)]) assert.ok(tplFiles().some(f => f.startsWith(x)), `${x} 已经没有了，从白名单去掉`);
+  for (const id of readdirSync(path.join(repoRoot, 'templates'))) {
+    const file = path.join(repoRoot, 'templates', id, 'template.json');
+    if (!existsSync(file)) continue;
+    const tpl = JSON.parse(readFileSync(file, 'utf8'));
+    for (const tab of tpl.tabs || []) if (tab.empty) assert.ok(names.includes(`templates/${id}/${tab.empty}`), `${id} 的「${tab.name}」页写的 empty 没查到：${tab.empty}`);
+    // 页面在别的模板的服务里（requires）的，跟着那个模板查
+    if (tpl.tabs?.length && !tpl.requires) assert.ok(names.some(f => f.startsWith(`templates/${id}/`)), `${id} 有页面，一页都没查到`);
   }
+  for (const { page, text } of pages) {
+    if (!/\.get\(['"]lang['"]\)/.test(text)) bad.push(`${page} 没读 ?lang=`);
+    if (!/catbox\s*===\s*['"]lang['"]/.test(text)) bad.push(`${page} 没听外壳换语言的 { catbox: 'lang' }`);
+    // 蜂蜜色转圈：.cb-loading 或盖住整页的 .cover.wait，图用 loading.svg；也可以是页面自己画的 .cb-spinner
+    if (!NO_WAIT[page] && !(/loading\.svg/.test(text) && /cb-loading|\.cover\.wait/.test(text)) && !/\.cb-spinner\s*\{/.test(text)) bad.push(`${page} 没有加载动画`);
+    if (/4500\/api\/theme/.test(text)) bad.push(`${page} 写死轮询 4500/api/theme`);
+  }
+  assert.deepEqual(bad, []);
+});
 
-  // 已接入外壳双语协议的模板文件守卫
-  const i18nFiles = [
-    'templates/kidstudy/web/lang.js',
-    'templates/life/tasks/web/lang.js',
-    'templates/media/media/web/lang.js',
-    'templates/trip-planner/app/src/i18n.ts',
-    'templates/vibecut/web/recorder/app.js',
-  ];
-  for (const rel of i18nFiles) {
-    const src = await readFile(path.join(repoRoot, rel), 'utf8');
-    assert.match(src, /\.get\(['"]lang['"]\)/, `${rel} 应支持读取 ?lang=`);
-    assert.match(src, /catbox\s*===\s*['"]lang['"]/, `${rel} 应监听外壳 postMessage({ catbox: 'lang' })`);
+test('13b. 模板页守卫：自己画的弹层、抽屉接上外壳的返回（window.catboxPageBack，开关时报 overlay，收到 back 关掉）', t => {
+  if (!existsSync(path.join(repoRoot, 'templates', 'media'))) { t.skip('独立导出的 platform 仓库不含 templates/'); return; }
+  // 手机上打不开的
+  const DESKTOP = {
+    'templates/media/media/web/studio.html': '直播台只在电脑上（template.json 写了 mobile: false）',
+    'templates/media/media/web/studio.js': '直播台只在电脑上（template.json 写了 mobile: false）',
+    'templates/media/media/web/files.js': '「文件」只在电脑剪辑页（/edit）的右栏里，手机进来是 /m/edit',
+    'templates/media/media/web/topbar.js': '警告卡片从顶栏点开，嵌在 CatBox 里顶栏不显示',
+  };
+  // 原生 dialog、popover 归 lang.js、tone.js 统一报，外壳同源的直接关，这里只找拿别的元素画的
+  const DRAWN = /aria-modal|role=["'](?:alert)?dialog["']|['"]?role['"]?\s*[,:]\s*['"](?:alert)?dialog['"]|class(?:Name)?=["'][^"']*\b(?:drawer|modal|sheet)\b/;
+  const found = new Set(), bad = [];
+  for (const { page, parts, text } of templatePages()) for (const [f, src] of parts) {
+    if (!/\.(html|js|ts|tsx|mjs)$/.test(f) || !DRAWN.test(src.replace(/<dialog\b[^>]*>/g, ''))) continue;
+    found.add(f);
+    if (!DESKTOP[f] && !(/catboxPageBack\b[^=\n]*=/.test(text) && /catbox: 'overlay'/.test(text) && /catbox === 'back'/.test(text))) bad.push(`${page}（${path.posix.basename(f)}）`);
   }
+  assert.deepEqual(bad, []);
+  assert.deepEqual(Object.keys(DESKTOP).filter(f => !found.has(f)), [], '白名单里的已经没有自己画的弹层了，去掉');
 });
 
 test('14. 样式：font 简写里不拿 inherit 当字体（「font: 14px/1.5 inherit」整条作废，字号行高都不生效）', () => {

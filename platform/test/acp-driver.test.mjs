@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ACP_BG_DEFAULTS, createAcpDriver, parseAcpReset } from '../lib/agent/drivers/acp.mjs';
+import { once } from '../lib/agent/acp-once.mjs';
 import { createCodexDriver } from '../lib/agent/drivers/codex.mjs';
 import { fakeCommand } from './_fake.mjs';
 
@@ -59,7 +60,7 @@ test('ACP：要接的那段找不到了：告诉一声、新开一段', async ()
 });
 
 test('ACP：session/load 返回后迟到的历史重放一律吸收，即使紧接着立刻发话（如重启自动「接着做。」）也不会一条条刷成实时消息', async () => {
-  const t = await drive(() => ({ resume: 'late-1', loadDrainMs: 60 }));
+  const t = await drive(() => ({ resume: 'late-1', loadDrainMs: 500 }));
   try {
     await t.d.start();
     // start() 返回时迟到的重放已经到齐、记进了历史：拿这个当「该来的都来过了」，不靠再等一会
@@ -68,7 +69,7 @@ test('ACP：session/load 返回后迟到的历史重放一律吸收，即使紧�
     assert.deepEqual(leaked, [], '没发 session/prompt 时迟到的 session/update 绝不能发成实时条目');
   } finally { await t.done(); }
 
-  const t2 = await drive(() => ({ resume: 'late-1', loadDrainMs: 60 }));
+  const t2 = await drive(() => ({ resume: 'late-1', loadDrainMs: 500 }));
   try {
     await t2.d.start();
     // 模拟重启恢复：start() 刚结束立刻 send('接着做。')，迟到的旧历史重放必须在 start() 内已排干，不能漏进本轮实时输出
@@ -228,4 +229,49 @@ test('ACP：挂后台任务后 session/prompt 迟迟不返回时，静默 prompt
     d.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('ACP：静默提前结算以后，原来那一轮迟到的出错、拒绝照样报，迟到的做完不重复报；一次性的活不提前结算', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'acp-late-'));
+  // 先回半句就不出声；测试写一个文件放行，它才回这一轮的结果
+  const js = `
+    const fs = require('node:fs'), rl = require('node:readline');
+    const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
+    const say = text => send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+    rl.createInterface({ input: process.stdin }).on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') return send({ id: m.id, result: {} });
+      if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 's' } });
+      if (m.method !== 'session/prompt') return;
+      const how = m.params.prompt[0].text;
+      say('半句');
+      const t = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(path.join(dir, 'go-'))} + how)) return;
+        clearInterval(t);
+        if (how === 'limit') return send({ id: m.id, error: { code: 1, message: 'RESOURCE_EXHAUSTED, resets in 2h' } });
+        if (how === 'once') say('，说完了');
+        send({ id: m.id, result: { stopReason: how === 'refusal' ? 'refusal' : 'end_turn' } });
+        send({ method: 'mark/' + how, params: {} });
+      }, 5);
+    });`;
+  const { writeFile } = await import('node:fs/promises');
+  const bin = await fakeCommand(dir, 'late', js), go = how => writeFile(path.join(dir, `go-${how}`), '');
+  try {
+    for (const [how, want] of [['limit', 'error:limit'], ['refusal', 'error:'], ['ok', '']]) {
+      const evs = [], d = createAcpDriver({ cwd: dir, bin, promptSettleMs: 30 }, e => evs.push(e));
+      const turns = () => evs.filter(e => e.t === 'turn').map(e => `${e.phase}${e.phase === 'error' ? `:${e.kind || ''}` : ''}`);
+      try {
+        await d.start(); d.send(how);
+        await until(() => turns().includes('done'));
+        await go(how);
+        if (want) await until(() => turns().at(-1) === want); else await until(() => evs.some(e => e.t === 'log' && /mark\/ok/.test(e.text)));
+        assert.deepEqual(turns(), ['run', 'done', ...(want ? [want] : [])], how);
+        if (how === 'limit') assert.ok(evs.some(e => e.t === 'limit' && e.resetAt > Date.now()), '记下恢复时间');
+      } finally { d.close(); }
+    }
+    assert.match(await readFile(new URL('../lib/agent/acp-once.mjs', import.meta.url), 'utf8'), /createAcpDriver\(\{[^}]*promptSettleMs: 0/);
+    const job = once({ bin, args: [], cwd: dir, prompt: 'once' });
+    await go('once');
+    assert.equal(await job, '半句，说完了');
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

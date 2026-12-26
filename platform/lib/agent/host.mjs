@@ -1,7 +1,7 @@
 // Agent 对话的宿主：住在终端服务那个进程里（它由应用带起来，Agent 操作电脑的权限算在应用头上），和终端会话并排。
 // 一条（剪辑页左栏的一条，以后是任何应用里的一段对话）要么是对话、要么是终端，记在运行目录 agent-modes.json；默认对话。
 // 接口：/api/agent/stream（SSE，先给整份、再给一条条改动）、/api/agent/snapshot（整段）、/api/agent/send、/api/agent/answer、/api/agent/stop。
-import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { realpath, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,7 @@ import { RESTARTED, takeRestartBy } from '../start-plan.mjs';
 export const CUT_NOTE = '上次退出时这一轮被打断了，接着做';
 import { ACP_AGENTS } from './acp-agents.mjs';
 import { killTree, spawnCommand } from '../os.mjs';
+import { sendFile } from '../send-file.mjs';
 
 // tune：给每段对话的看门参数（测试里调短）
 // 各家命令行测过的版本：装的比它旧，开对话时说一句该升级了
@@ -31,6 +32,7 @@ export const cliVersion = agent => new Promise(resolve => {
   const c = spawnCommand(BINS[agent], ['--version'], { env: agentEnv(), stdio: ['ignore', 'pipe', 'ignore'], group: true });
   const t = setTimeout(() => killTree(c.pid, 'SIGTERM'), 8000);
   t.unref?.();
+  c.stdout.setEncoding('utf8');
   c.stdout.on('data', d => { out += d; });
   c.on('error', () => { clearTimeout(t); resolve(''); });
   c.on('close', () => { clearTimeout(t); resolve(out.match(/\d+\.\d+\.\d+/)?.[0] || ''); });
@@ -198,7 +200,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
         id, agent: spec.agent, drivers, cachedItems,
         limit: readLimits()[id] || null,
         onLimit: v => { saveLimit(id, v); if (v) Promise.resolve(onLimit(id, v)).catch(() => {}); },
-        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
+        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
         onFarewell: text => farewells.set(id, text),
         // 平台要重起底下的 Agent 前先问：这段在后台还等着的不重起（收了 Agent 进程，后台的活跟着就断了）
         bgBusy: () => stillWaiting(id),
@@ -268,8 +270,13 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
       const beat = setInterval(() => res.write(': 在\n\n'), 20000);
       cancelLeave(id);
       // 对话没了（关掉、Agent 退出）就结束这条推送，页面重新接
+      // last=N：接上来那份整的只给末尾几条（from 是第一条排第几），手机上不用每切一次就重传几百 KB；后面的改动照旧一条条给
+      const last = Math.max(0, Math.floor(Number(url.searchParams.get('last')) || 0));
+      let first = true;
       const off = s.listen(msg => {
-        res.write(`data: ${JSON.stringify(msg)}\n\n`);
+        const from = first && last && msg.op === 'reset' ? Math.max(0, msg.items.length - last) : 0;
+        first = false;
+        res.write(`data: ${JSON.stringify(from ? { ...msg, from, items: msg.items.slice(from) } : msg)}\n\n`);
         if (msg.op === 'phase' && msg.phase === 'gone') { clearInterval(beat); res.end(); }
         // 本地 Agent 在后台跑完当前轮且没人盯着时，立刻进入收尾回收
         if (msg.op === 'phase' && LOCAL_AGENTS.has(s.agent) && !['run', 'ask', 'gone'].includes(msg.phase) && !s.watchers()) scheduleLeaveClose(id, s);
@@ -285,7 +292,9 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
     if (req.method === 'GET' && p === '/api/agent/snapshot') {
       if (!s) { send(404, { error: '这一条还没有对话' }); return true; }
       const snap = s.snapshot();
-      send(200, { agent: s.agent, native: s.native(), phase: s.phase, runAt: snap.runAt || 0, items: snap.items });
+      // last=N 只要末尾几条（外壳预取没露出来的对话用）；from 是第一条排第几，页面照它接在手上那份后面
+      const last = Math.max(0, Math.floor(Number(url.searchParams.get('last')) || 0)), from = last ? Math.max(0, snap.items.length - last) : 0;
+      send(200, { agent: s.agent, native: s.native(), phase: s.phase, runAt: snap.runAt || 0, from, items: snap.items.slice(from) });
       return true;
     }
     // 对话里提到的本机图片（Agent 写的 file:// 或绝对路径）：允许当前项目目录、平台目录、运行目录以及各家 Agent 产物/临时目录
@@ -294,16 +303,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
       if (!file) { send(404, { error: '没有这张图' }); return true; }
       const mime = IMAGE_TYPES[path.extname(file).toLowerCase()];
       if (!mime) { send(404, { error: '没有这张图' }); return true; }
-      const stream = createReadStream(file);
-      res.on('close', () => { if (!res.writableEnded) stream.destroy(); });
-      stream.on('error', () => {
-        if (!res.headersSent) send(404, { error: '没有这张图' });
-        else res.destroy();
-      });
-      stream.once('open', () => {
-        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
-        stream.pipe(res);
-      });
+      sendFile(res, file, { headers: { 'Content-Type': mime, 'Cache-Control': 'no-cache', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(file))}` }, onMissing: () => send(404, { error: '没有这张图' }) });
       return true;
     }
     if (req.method !== 'POST') return false;
@@ -312,11 +312,11 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
     let j;
     try { j = raw ? JSON.parse(raw) : {}; } catch { send(400, { error: '请求格式不正确' }); return true; }
     if (!j || typeof j !== 'object' || Array.isArray(j)) j = {};
-    if (p === '/api/agent/send') { send(s.send(j.text, { by: j.by === 'platform' ? 'platform' : '' }) ? 200 : 409, {}); return true; }
+    if (p === '/api/agent/send') { send(s.send(j.text, { by: j.by === 'platform' ? 'platform' : '', mid: String(j.mid || '').slice(0, 80) }) ? 200 : 409, {}); return true; }
     // 同一个 Agent 里换模型强度：这一段接着，不关
     if (p === '/api/agent/retune') { send(s.retune({ model: String(j.model || ''), effort: String(j.effort || ''), label: String(j.label || '') }) ? 200 : 409, {}); return true; }
     // 跨 Agent 切换状态（等待本轮/后台结束、正在切换、或取消）
-    if (p === '/api/agent/switching') { s.setSwitching?.(j.clear ? null : { label: String(j.label || ''), state: j.state === 'switching' ? 'switching' : 'wait', reason: String(j.reason || ''), external: true }); if (j.clear) { s.holding = false; s.holdKey = ''; } send(200, { ok: true }); return true; }
+    if (p === '/api/agent/switching') { s.setSwitching?.(j.clear ? null : { label: String(j.label || ''), state: j.state === 'switching' ? 'switching' : 'wait', reason: String(j.reason || ''), external: true }); if (j.clear) { s.holding = false; s.holdKey = ''; s.holdSeq = (s.holdSeq || 0) + 1; } send(200, { ok: true }); return true; }
     if (p === '/api/agent/answer') { send(s.answer(String(j.ask || ''), j.reply || {}) ? 200 : 409, {}); return true; }
     // 停下（hard：直接重开）
     if (p === '/api/agent/stop') { if (j.hard) s.restart(); else s.interrupt(); send(200, { phase: s.phase }); return true; }
@@ -373,8 +373,14 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
   async function holdForBackground(id, { idle = false, label = '' } = {}) {
     const s = sessions.get(id);
     if (!s || s.phase === 'gone') return false;
-    const front = idle && (s.phase === 'run' || s.phase === 'ask');
-    if (!front && !(await bgBusyOrSettling(s))) return false;
+    const running = () => idle && (s.phase === 'run' || s.phase === 'ask');
+    const seq = s.holdSeq || 0;
+    const bg = !running() && await bgBusyOrSettling(s);
+    // 问后台的这会儿情况可能变了：收掉了的不用等，又干上活的等这一轮完，取消了切换的不收也不再写「等待切换」
+    if (sessions.get(id) !== s || s.phase === 'gone') return false;
+    if ((s.holdSeq || 0) !== seq) return 'bg';
+    const front = running();
+    if (!front && !bg) return false;
     const reason = front ? 'run' : 'bg';
     const key = `${reason}:${label}`;
     s.setSwitching?.({ label, state: 'wait', reason, external: true });
@@ -406,7 +412,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
     const now = Date.now();
     const by = takeRestartBy(runtimeDir, now);
     for (const s of [...sessions.values()]) {
-      if (s.phase === 'run' || s.phase === 'ask') {
+      if (s.phase === 'run' || s.phase === 'ask' || (s.phase !== 'gone' && s.queued?.().length)) {
         interrupted.push(s.id);
         const queued = s.queued?.() || [];
         const go = s.id === by ? [RESTARTED, ...queued].join('\n\n') : queued.length ? queued.join('\n\n') : CONTINUE;

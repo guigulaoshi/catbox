@@ -34,7 +34,7 @@ test('开发数据：解析 Node 原生覆盖率、按端分类并记录 E2E 结
     'ℹ   host.mjs |  62.25 |    55.00 |   50.00 | 30-40',
     'ℹ all files  |  74.10 |    64.20 |   68.50 |',
     'ℹ end of coverage report',
-    'ℹ failing tests:',
+    '✖ failing tests:',
     '✖ iOS：断线恢复 (72ms)',
   ].join('\n');
 
@@ -97,6 +97,17 @@ test('项目待办队列（core/dev.mjs）：按项目存储、贴图持久化�
     await rm(outside);
     assert.ok((await readFile(path.join(projDir, far.images[0]))).length, '原图删了，拷进来的那份还在');
     await dev.mutateTodo({ id: 'demo', action: 'remove', itemId: far.id });
+
+    // 等别人处理（waiting）：可直接添加或从待办切换，不随「执行」派发给 Agent，可切回待办或完成
+    const withWaiting = await dev.mutateTodo({ id: 'demo', action: 'add', text: '等对方回复 PR', status: 'waiting' });
+    const waitItem = withWaiting.find(x => x.text === '等对方回复 PR');
+    assert.equal(waitItem.status, 'waiting');
+    assert.ok(waitItem.waitingAt > 0);
+    const runWait = await dev.runTodos({ id: 'demo', itemIds: [waitItem.id] });
+    assert.equal(runWait.status, 400, '等别人处理的条目不能被直接执行');
+    const backTodo = await dev.mutateTodo({ id: 'demo', action: 'status', itemId: waitItem.id, status: 'todo' });
+    assert.equal(backTodo.find(x => x.id === waitItem.id).status, 'todo');
+    await dev.mutateTodo({ id: 'demo', action: 'remove', itemId: waitItem.id });
 
     // 待议条目不会跟着「执行」发出去；支持选项解析、点击拍板与行内小讨论
     const triageAdded = await dev.mutateTodo({

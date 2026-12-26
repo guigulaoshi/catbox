@@ -61,7 +61,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     if (lvl && (lvl.options || []).some(x => x.value === effort)) await setOption(lvl.id, effort);
   }
   const once = (k, text) => { if (!seen.has(k)) { seen.add(k); emit({ t: 'log', text }); } };
-  let told = false, rpc = null, sessionId = resume, loading = false, loadTouch = null, loadEnd = null, history = [], aiKey = 0, prompting = false, promptSeq = 0, promptHasAi = false, promptTimer = null, everPrompted = false, bgTurn = false, bgTimer = null, pendingTune = false, tuneJob = Promise.resolve();
+  let told = false, rpc = null, sessionId = resume, loading = false, loadTouch = null, loadEnd = null, history = [], aiKey = 0, prompting = false, promptSeq = 0, settledSeq = 0, promptHasAi = false, promptTimer = null, everPrompted = false, bgTurn = false, bgTimer = null, pendingTune = false, tuneJob = Promise.resolve();
   const activeTools = new Set();
   const flushTune = () => {
     pendingTune = false;
@@ -74,6 +74,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
   // 导致 prompting 卡在 true、后续用户追发的消息全部堵死在 session.mjs 的 queue 里。
   // 当本轮已经吐出正文回复、所有工具调用均已结束、没有待答权限请求，且连续静默 promptSettleMs 时，
   // 主动将本轮结算为 done（后续后台任务唤醒仍由 touchBg 正常接管）。
+  // settledSeq：这样结算的是哪一轮；它迟到的「做完」不用再报，迟到的出错、拒绝照样报。
   const armPromptSettle = () => {
     clearPromptSettle();
     if (!prompting || !promptHasAi || activeTools.size > 0 || asks.size > 0 || !(promptSettleMs > 0)) return;
@@ -81,7 +82,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     promptTimer = setTimeout(() => {
       promptTimer = null;
       if (!prompting || seq !== promptSeq || activeTools.size > 0 || asks.size > 0) return;
-      promptSeq++;
+      settledSeq = seq;
       prompting = false;
       told = true;
       if (pendingTune) void flushTune();
@@ -245,14 +246,14 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
       const said = notes && !told ? `${notes}\n\n${text}` : String(text);
       Promise.resolve(tuneJob).catch(() => {}).then(() => rpc.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: said }] })).then(
         r => {
-          if (seq !== promptSeq) return;
-          clearPromptSettle(); activeTools.clear();
+          if (seq !== promptSeq || (settledSeq === seq && r?.stopReason !== 'refusal')) return;
+          clearPromptSettle(); activeTools.clear(); clearBg(); bgTurn = false;
           told = true; prompting = false; if (pendingTune) void flushTune();
           emit(r?.stopReason === 'refusal' ? { t: 'turn', phase: 'error', error: '拒绝了' } : { t: 'turn', phase: 'done' });
         },
         e => {
           if (seq !== promptSeq) return;
-          clearPromptSettle(); activeTools.clear();
+          clearPromptSettle(); activeTools.clear(); clearBg(); bgTurn = false;
           prompting = false;
           if (pendingTune) void flushTune();
           const raw = `${e.message}${e.data ? ` ${JSON.stringify(e.data)}` : ''}`;
@@ -284,7 +285,8 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
       clearPromptSettle(); activeTools.clear();
       for (const [id, a] of asks) { a.resolve(a.strange ? new Error('停下了') : { outcome: { outcome: 'cancelled' } }); asks.delete(id); emit({ t: 'asked', id }); }
       rpc?.notify('session/cancel', { sessionId });
-      if (bgTurn && !prompting) finishBg();
+      // 停的是结算以后的后台轮：原来那一轮迟到的结果不再报
+      if (bgTurn && !prompting) { promptSeq++; finishBg(); }
     },
     close() { loadEnd?.(); clearBg(); clearPromptSettle(); activeTools.clear(); bgTurn = false; for (const a of asks.values()) a.resolve(a.strange ? new Error('关了') : { outcome: { outcome: 'cancelled' } }); asks.clear(); rpc?.kill(); },
   };

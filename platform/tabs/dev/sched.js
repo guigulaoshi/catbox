@@ -35,7 +35,8 @@ const writeFold = f => { try { localStorage.setItem(foldKey, JSON.stringify(f));
 const go = id => { try { window.parent.postMessage({ catbox: 'go', id }, '*'); } catch { /* 单独打开时不跳 */ } };
 
 // 往 host 里画定时一节；返回 redraw（数据事件来了调它）
-export function mountSched(host, id) {
+// hides(编号)：这段对话的定时先不列（藏起了的无痕对话）
+export function mountSched(host, id, hides = () => false) {
   // gone：这一页里刚删的 { t, at }（at 是它在那段对话的定时里排第几），画成一窄行可以撤销
   const logs = new Map(), gone = new Map();
   let menuOf = '';
@@ -54,6 +55,7 @@ export function mountSched(host, id) {
   async function drawOnce() {
     const [j, tree] = await Promise.all([getJson(`/api/schedules?id=${encodeURIComponent(id)}`), names.size ? null : getJson('/api/tree')]);
     if (tree?.nodes) names = new Map(tree.nodes.map(n => [n.id, n.name]));
+    if (j?.tasks) j.tasks = j.tasks.filter(t => !hides(t.owner));
     host.textContent = '';
     const head = el('div', 'gname');
     head.append(el('span', '', '定时'));
@@ -65,6 +67,7 @@ export function mountSched(host, id) {
     // 刚删的插回原来的位置（画成可以撤销的一窄行）；已经又有了的（别处加回来了）不再画
     const tasks = j.tasks.slice();
     for (const [key, g] of gone) {
+      if (hides(g.t.owner)) continue;
       if (tasks.some(t => `${t.owner}/${t.id}` === key)) { gone.delete(key); continue; }
       let i = 0, k = 0;
       while (i < tasks.length && (tasks[i].owner !== g.t.owner || k++ < g.at)) i++;
@@ -126,7 +129,7 @@ export function mountSched(host, id) {
       x.onclick = async e => { e.stopPropagation(); x.disabled = true; oops = ''; let keep = false; try { keep = await job() === 'keep'; } catch (err) { oops = T(err.message); } if (!keep) menuOf = ''; await draw(); };
       menu.append(x);
     };
-    if (t.running) act('停', () => post('/api/schedules/stop', { owner: t.owner, id: t.id }));
+    if (t.running) act('停止', () => post('/api/schedules/stop', { owner: t.owner, id: t.id }));
     else act('立即运行', async () => { await post('/api/schedules/run', { owner: t.owner, id: t.id }); logs.set(key, ''); });
     act(t.off ? '恢复' : '暂停', () => post('/api/schedules/toggle', { owner: t.owner, id: t.id, off: !t.off }));
     if (t.prompt) act('去对话', async () => go(t.owner));

@@ -87,3 +87,44 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
     await rm(top, { recursive: true, force: true });
   }
 });
+
+test('任务 › 进行中：某段的后台详情没读到，写「准备中」，不说成「对话已停」；读到过的留着上次的；全读不到说没连上', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-task-miss-'));
+  const home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  await mkdir(home, { recursive: true });
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());
+  await post('/api/dev/todos', { id: 'catbox', action: 'add', text: '派出去的事' });
+  const it = (await fetch(`${base}/api/dev/todos?id=catbox`).then(r => r.json())).todos[0];
+  await post('/api/dev/todos', { id: 'catbox', action: 'status', itemId: it.id, status: 'doing' });
+  const page = await browser.newPage();
+  let cluster = false, detail = null, asked = 0;
+  await page.route('**/api/cluster?*', r => (cluster ? r.fulfill({ json: { nodes: [] } }) : r.abort('failed')));
+  await page.route('**/api/chat/waiting/detail?*', r => { asked++; return detail ? r.fulfill({ json: { items: detail } }) : r.fulfill({ status: 503, json: {} }); });
+  const askedMore = async n => { const at = asked; for (let i = 0; i < 200 && asked < at + n; i++) await page.waitForTimeout(50); };
+  try {
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=zh`);
+    await page.waitForSelector('.run-card[data-chat="catbox"]');
+    cluster = true;
+    await askedMore(2);
+    assert.equal(await page.textContent('.run-card .run-time'), '准备中');
+    detail = [{ kind: 'fg', name: 'Claude', task: '', elapsedMs: 9000 }];
+    await page.waitForFunction(() => /跑了/.test(document.querySelector('.run-card .run-time').textContent));
+    detail = null;
+    await askedMore(2);
+    assert.match(await page.textContent('.run-card .run-time'), /跑了/, '没读到留着上次的');
+    // 一段都没有、又读不到
+    cluster = false;
+    await post('/api/dev/todos', { id: 'catbox', action: 'status', itemId: it.id, status: 'todo' });
+    await page.reload();
+    await page.waitForFunction(() => /没连上/.test(document.querySelector('.live-runs')?.textContent || ''));
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

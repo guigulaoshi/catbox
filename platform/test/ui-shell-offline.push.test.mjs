@@ -1,4 +1,4 @@
-// 外壳：连不上主服务（重启、断网）不往错误日志里记「请求失败」，接口真回错才记
+// 外壳：连不上主服务（重启、断网）不往错误日志里记「请求失败」，接口真回错才记；离线后心跳通一次就恢复
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -38,6 +38,114 @@ test('外壳：连不上不记错误，接口回错照记', { skip: browser ? fa
     assert.ok(reports.some(r => r.source === '请求失败' && /坏了/.test(r.message)), '回错照记');
   } finally {
     await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('外壳：连续两次不通才算离线，离线后心跳通一次就恢复', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-ping-'));
+  const home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  // 离线缓存拦着的请求 page.route 看不到：不让它注册，只测外壳自己的心跳
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage();
+  try {
+    let down = true, failed = 0, passed = 0;
+    // 每次心跳发出时页面上是不是离线
+    const seen = [];
+    await page.route(/\/api\/ping\?probe=1/, async r => {
+      seen.push(await page.evaluate(() => document.getElementById('desk-refresh').classList.contains('offline')));
+      if (down) { failed++; return r.abort('connectionrefused'); }
+      passed++;
+      return r.fulfill({ json: { ok: true } });
+    });
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    await page.waitForSelector('#desk-refresh.offline', { state: 'attached' });
+    assert.ok(failed >= 2, '离线前至少两次不通');
+    assert.deepEqual(seen.slice(0, 2), [false, false], '只有一次不通还不算离线');
+    down = false;
+    await page.waitForSelector('#desk-refresh:not(.offline)', { state: 'attached' });
+    assert.equal(passed, 1, '通一次就恢复，不等第二次');
+  } finally {
+    await ctx.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('慢网：心跳要五六秒才回，不当成离线', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-slowping-'));
+  const home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage();
+  try {
+    let sent = 0;
+    await page.route(/\/api\/ping\?probe=1/, r => { sent++; setTimeout(() => r.fulfill({ json: { ok: true } }).catch(() => {}), 5500); });
+    // 每次变成离线记一笔；心跳成了的也记（没等到就掐断的没有回应）
+    await page.addInitScript(() => {
+      window.__flips = 0; window.__pongs = 0;
+      const real = window.fetch;
+      window.fetch = (...a) => { const p = real(...a); if (String(a[0]).includes('/api/ping?probe=1')) p.then(() => { window.__pongs++; }, () => { window.__lost = (window.__lost || 0) + 1; }); return p; };
+      document.addEventListener('DOMContentLoaded', () => { const b = document.getElementById('desk-refresh'); new MutationObserver(() => { if (b.classList.contains('offline')) window.__flips++; }).observe(b, { attributes: true }); });
+    });
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    await page.waitForFunction(() => window.__pongs >= 1 || window.__flips > 0, null, { timeout: 30000 });
+    // 再问一次（像切回来那样），两次都慢也不算
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForFunction(() => window.__pongs >= 2 || window.__flips > 0, null, { timeout: 30000 });
+    assert.deepEqual(await page.evaluate(() => [window.__flips, window.__lost || 0]), [0, 0], '慢不是断');
+    assert.ok(sent >= 2);
+  } finally {
+    await ctx.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('离线重连：电脑通了，对话框里有重载会丢的（没转字的录音、没传完的附件）就不整页重载；没有才重载', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-retry-'));
+  const home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  await mkdir(home, { recursive: true });
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage();
+  let down = true;
+  await page.route('**/term/**', r => r.fulfill({ contentType: 'text/html', body: '<script>window.catboxHolding = () => !!parent.__holding</script>' }));
+  await page.route('**/api/ping*', r => (down ? r.abort('connectionrefused') : r.continue()));
+  try {
+    await page.goto(base);
+    await page.waitForSelector('#talks iframe[data-ready]');
+    await page.waitForSelector('#desk-refresh.offline');
+    await page.evaluate(() => { window.__same = 1; window.__holding = true; });
+    const again = page.waitForResponse(r => /\/api\/tree$/.test(r.url()));
+    await page.click('#desk-refresh');
+    await page.waitForFunction(() => document.getElementById('offbar-text').textContent === '已连上' || !window.__same);
+    await again;
+    assert.equal(await page.evaluate(() => window.__same), 1, '没重载');
+    assert.equal(await page.$eval('#desk-refresh', b => b.classList.contains('retrying')), false);
+    await page.waitForSelector('#desk-refresh.offline');
+    await page.evaluate(() => { window.__holding = false; });
+    await page.click('#desk-refresh');
+    await page.waitForFunction(() => !window.__same);
+  } finally {
+    down = false;
+    await ctx.close();
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

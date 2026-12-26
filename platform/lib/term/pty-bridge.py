@@ -77,23 +77,23 @@ def main():
                 if not data:
                     break
                 os.write(1, data)
-            if 0 in ready:
-                data = os.read(0, 65536)
-                if not data:
-                    # 终端服务没了、或者叫这个会话收掉
-                    break
-                os.write(fd, data)
+            # 改大小先于打字：两样同时到时，后打进去的命令看到的得是新大小
             if 3 in ready:
                 data = os.read(3, 4096)
                 if not data:
                     watch.remove(3)
-                    continue
                 pending += data
                 while b'\n' in pending:
                     line, pending = pending.split(b'\n', 1)
                     parts = line.decode('ascii', 'ignore').split()
                     if len(parts) == 3 and parts[0] == 'resize' and parts[1].isdigit() and parts[2].isdigit():
                         resize(fd, int(parts[1]), int(parts[2]))
+            if 0 in ready:
+                data = os.read(0, 65536)
+                if not data:
+                    # 终端服务没了、或者叫这个会话收掉
+                    break
+                os.write(fd, data)
     except (Stop, BrokenPipeError, OSError):
         pass
     for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):

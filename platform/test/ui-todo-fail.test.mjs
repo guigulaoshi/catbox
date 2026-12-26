@@ -22,7 +22,7 @@ test('待办页：删除没成（断网、服务在重启）弹一句没连上�
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
   const said = [];
-  page.on('dialog', d => { said.push(d.message()); void d.dismiss(); });
+  page.on('dialog', d => { said.push(d.message()); void d.dismiss().catch(() => {}); });
   try {
     for (const [lang, how, want] of [['zh', 'abort', '没连上，稍后再试'], ['en', 'abort', 'Couldn’t connect; try again later'], ['zh', 'html', '没连上，稍后再试']]) {
       await page.unrouteAll();

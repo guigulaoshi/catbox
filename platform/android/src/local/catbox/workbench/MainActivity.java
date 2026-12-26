@@ -152,6 +152,7 @@ public class MainActivity extends Activity {
   @Override protected void onDestroy() {
     bootSeq++;
     main.removeCallbacksAndMessages(null);
+    if (updater != null) updater.close();
     pool.shutdown();   // 正在存的文件让它存完
     dropWeb();
     super.onDestroy();
@@ -228,9 +229,10 @@ public class MainActivity extends Activity {
   private void flushIncomingShare(final int tries) {
     final JSONObject payload = pendingShare;
     if (payload == null || web == null) return;
-    web.evaluateJavascript(
-      "typeof window.catboxIncomingShare==='function'&&(window.catboxIncomingShare(" + JSONObject.quote(payload.toString()) + "),true)",
-      v -> {
+    final String js;
+    try { js = "typeof window.catboxIncomingShare==='function'&&(window.catboxIncomingShare(" + JSONObject.quote(payload.toString()) + "),true)"; }
+    catch (OutOfMemoryError e) { pendingShare = null; Toast.makeText(this, Saver.t("分享的文件太大，没带上", "The shared files are too large to add"), Toast.LENGTH_LONG).show(); return; }
+    web.evaluateJavascript(js, v -> {
         if (pendingShare != payload) return;
         if ("true".equals(v)) { pendingShare = null; return; }
         if (tries < 20) main.postDelayed(() -> { if (pendingShare == payload) flushIncomingShare(tries + 1); }, 500);
@@ -256,9 +258,10 @@ public class MainActivity extends Activity {
         if (subject != null && !subject.isEmpty()) payload.put("subject", subject);
         if (text != null && !text.isEmpty()) payload.put("text", text);
         JSONArray files = new JSONArray();
-        int limit = Math.min(uris.size(), 10);
-        long maxEach = 25L * 1024 * 1024;
-        for (int i = 0; i < limit; i++) {
+        // 整份要在内存里拼成 JSON 交给页面：最多 10 个、单个 25 MB、合计 50 MB；没带上的说清是哪几个
+        long maxEach = 25L * 1024 * 1024, room = 50L * 1024 * 1024;
+        ArrayList<String> skipped = new ArrayList<>();
+        for (int i = 0; i < uris.size(); i++) {
           Uri u = uris.get(i);
           if (u == null) continue;
           String mime = getContentResolver().getType(u);
@@ -268,27 +271,35 @@ public class MainActivity extends Activity {
             String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
             name = "shared-" + (i + 1) + (ext != null ? "." + ext : "");
           }
+          if (files.length() >= 10) { skipped.add(name); continue; }
           try (InputStream in = getContentResolver().openInputStream(u)) {
-            if (in == null) continue;
+            if (in == null) { skipped.add(name); continue; }
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[64 * 1024];
             long total = 0;
             boolean tooBig = false;
             for (int n; (n = in.read(buf)) > 0; ) {
               total += n;
-              if (total > maxEach) { tooBig = true; break; }
+              if (total > Math.min(maxEach, room)) { tooBig = true; break; }
               bos.write(buf, 0, n);
             }
-            if (tooBig || total == 0) continue;
+            if (tooBig || total == 0) { skipped.add(name); continue; }
             JSONObject f = new JSONObject();
             f.put("name", name);
             f.put("mime", mime);
             f.put("size", total);
             f.put("base64", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
             files.put(f);
-          } catch (Exception ignored) { }
+            room -= total;
+          } catch (Exception | OutOfMemoryError e) { skipped.add(name); }
         }
         payload.put("files", files);
+        if (!skipped.isEmpty()) {
+          final int n = skipped.size();
+          final String names = android.text.TextUtils.join(Saver.t("、", ", "), skipped.subList(0, Math.min(n, 3)));
+          main.post(() -> Toast.makeText(this, Saver.t("这几个没带上（太大、太多或读不了）：" + names + (n > 3 ? " 等 " + n + " 个" : ""), "Not added (too large, too many or unreadable): " + names + (n > 3 ? " and " + (n - 3) + " more" : "")), Toast.LENGTH_LONG).show());
+        }
+        if (files.length() == 0 && text.isEmpty() && (subject == null || subject.isEmpty())) return;
         pendingShare = payload;
         main.post(() -> flushIncomingShare(0));
       } catch (Exception ignored) { }
@@ -322,10 +333,6 @@ public class MainActivity extends Activity {
 
   @Override protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
-    if (intent != null && Updater.ACTION_INSTALL_RESULT.equals(intent.getAction())) {
-      if (updater != null) updater.onInstallResult(this, intent);
-      return;
-    }
     setIntent(intent);
     if (!handleIntent(intent)) openChat(0);
   }
@@ -334,6 +341,14 @@ public class MainActivity extends Activity {
     dark = isDark;
     int bg = isDark ? Color.parseColor("#16171C") : Color.WHITE;
     Window w = getWindow();
+    if (Build.VERSION.SDK_INT >= 28) {
+      WindowManager.LayoutParams lp = w.getAttributes();
+      int wantCutout = full ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+      if (lp.layoutInDisplayCutoutMode != wantCutout) {
+        lp.layoutInDisplayCutoutMode = wantCutout;
+        w.setAttributes(lp);
+      }
+    }
     w.setStatusBarColor(bg);
     w.setNavigationBarColor(bg);
     w.getDecorView().setSystemUiVisibility(full ? FULL_FLAGS : isDark ? 0 : (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
@@ -347,12 +362,15 @@ public class MainActivity extends Activity {
       : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
   }
 
-  // 页面全屏：状态栏、导航栏藏起来（从边上划出来一会儿又藏回去），转向跟着重力走、不看系统的方向锁；退出全屏还原
-  private static final int FULL_FLAGS = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+  // 页面全屏：状态栏、导航栏藏起来（从边上划出来一会儿又藏回去），内容铺进挖孔区（要带 LAYOUT_* 才铺得进去），转向跟着重力走、不看系统的方向锁；退出全屏还原
+  private static final int FULL_FLAGS = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
   private void setFull(boolean on) {
     full = on;
     setRequestedOrientation(on ? ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR : defaultOrientation());
     applySystemBars(dark);
+    // 退出后窗口自己让开系统栏，网页收不到新的安全区、还按全屏时的留白：明确告诉它归零
+    if (!on && web != null) web.post(() -> { if (!full && web != null) web.dispatchApplyWindowInsets(new android.view.WindowInsets.Builder().build()); });
   }
 
   @Override public void onConfigurationChanged(Configuration newConfig) {
@@ -517,12 +535,17 @@ public class MainActivity extends Activity {
 
   private void removeHost(final List<String> ids, final List<String> names) {
     new AlertDialog.Builder(this).setTitle(Saver.t("移除哪台电脑", "Remove which computer")).setItems(names.toArray(new String[0]), (d, w) ->
-      new AlertDialog.Builder(this).setMessage(Saver.t("移除「" + names.get(w) + "」？手机上不再记它，以后要连得重新配对。", "Remove \"" + names.get(w) + "\"? You'll need to pair again to connect."))
+      new AlertDialog.Builder(this).setMessage((outbox().count(ids.get(w)) > 0 ? Saver.t("手机上还有没交给它的稿子或消息，移除就没了。", "This phone still has scripts or messages it hasn't received; they will be lost. ") : "")
+        + Saver.t("移除「" + names.get(w) + "」？手机上不再记它，以后要连得重新配对。", "Remove \"" + names.get(w) + "\"? You'll need to pair again to connect."))
         .setPositiveButton(Saver.t("移除", "Remove"), (d2, x) -> dropHost(ids.get(w))).setNegativeButton(Saver.t("取消", "Cancel"), null).show()
     ).setNegativeButton(Saver.t("取消", "Cancel"), null).show();
   }
 
+  private Outbox outbox;
+  private synchronized Outbox outbox() { if (outbox == null) outbox = new Outbox(getFilesDir()); return outbox; }
+
   private void dropHost(String id) {
+    outbox().drop(id);
     JSONObject h = host(id);
     if (h != null) for (String l : parseLinks(h.optString("links"))) CookieManager.getInstance().setCookie(originOf(l), "catbox_dev=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict");
     CookieManager.getInstance().flush();
@@ -875,7 +898,15 @@ public class MainActivity extends Activity {
     + "if(i===0&&t!=='HTML'&&t!=='BODY'){var m=/url\\([\"']?([^\"')]+)/.exec(doc.defaultView.getComputedStyle(e).backgroundImage||'');if(m)try{return new URL(m[1],doc.baseURI).href;}catch(_){}}}return '';}"
     + "try{return f(document,x,y);}catch(_){return '';}})";
 
+  // 同一个地址正在存时忽略连点，免得并发存出两份
+  private final java.util.Set<String> savingUrls = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
   private void saveToPhone(String url, String mime, String disposition) {
+    if (url == null || url.isEmpty()) return;
+    if (!savingUrls.add(url)) {
+      Toast.makeText(this, Saver.t("正在存到手机…", "Saving to phone…"), Toast.LENGTH_SHORT).show();
+      return;
+    }
     final boolean ours = url.startsWith("data:") || sameSite(Uri.parse(url), activeUrl == null || activeUrl.isEmpty() ? null : Uri.parse(activeUrl));
     final String p = pin;
     // 大视频要下一会儿：先说一声在存
@@ -884,11 +915,17 @@ public class MainActivity extends Activity {
       String msg;
       try {
         Saver.Saved got = Saver.save(this, url, mime, disposition, ours, p);
-        msg = got.image ? Saver.t("已存到相册", "Saved to Photos") : got.video ? Saver.t("视频已存到相册：", "Video saved to Photos: ") + got.name : Saver.t("已存到「下载」：", "Saved to Downloads: ") + got.name;
+        if (got.existed) {
+          msg = got.image ? Saver.t("相册里已有这张图", "Already in Photos") : got.video ? Saver.t("相册里已有这份视频：", "Video already in Photos: ") + got.name : Saver.t("「下载」里已有这份文件：", "Already in Downloads: ") + got.name;
+        } else {
+          msg = got.image ? Saver.t("已存到相册", "Saved to Photos") : got.video ? Saver.t("视频已存到相册：", "Video saved to Photos: ") + got.name : Saver.t("已存到「下载」：", "Saved to Downloads: ") + got.name;
+        }
       } catch (Exception e) {
         // 地址里可能带凭据，日志只写出错的原因
         android.util.Log.w("CatBox", "存到手机没成", e);
         msg = Saver.t("没存上", "Couldn't save");
+      } finally {
+        savingUrls.remove(url);
       }
       final String m = msg;
       main.post(() -> Toast.makeText(MainActivity.this, m, Toast.LENGTH_SHORT).show());
@@ -901,11 +938,18 @@ public class MainActivity extends Activity {
     return scheme && a.getScheme().equals(b.getScheme()) && a.getHost().equals(b.getHost()) && a.getPort() == b.getPort();
   }
 
+  // Google 地图的链接（能嵌进页面的 /maps/embed 不算）：直接进地图 App
+  private static boolean isGoogleMaps(Uri u) {
+    if (!"https".equalsIgnoreCase(u.getScheme())) return false;
+    String host = String.valueOf(u.getHost()).toLowerCase(java.util.Locale.ROOT), path = String.valueOf(u.getPath());
+    if (host.equals("maps.app.goo.gl") || host.equals("maps.google.com")) return !path.startsWith("/maps/embed");
+    return (host.equals("www.google.com") || host.equals("google.com")) && (path.equals("/maps") || path.startsWith("/maps/")) && !path.startsWith("/maps/embed");
+  }
   private void openExternalLink(Uri url) {
-    Intent intent = new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE);
-    String path = url.getPath();
-    if ("https".equals(url.getScheme()) && "www.google.com".equals(url.getHost())
-        && path != null && (path.equals("/maps") || path.startsWith("/maps/"))) {
+    // 电话：只拉起拨号盘、填好号码，打不打由用户按
+    boolean tel = "tel".equalsIgnoreCase(url.getScheme());
+    Intent intent = tel ? new Intent(Intent.ACTION_DIAL, url) : new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE);
+    if (isGoogleMaps(url)) {
       intent.setPackage("com.google.android.apps.maps");
       try { startActivity(intent); return; }
       catch (ActivityNotFoundException unavailable) { intent.setPackage(null); }
@@ -961,6 +1005,7 @@ public class MainActivity extends Activity {
     "location.get", "device.info",
     "kv.get", "kv.set", "kv.remove",
     "host.list", "host.use", "host.add", "host.remove", "host.rename", "host.choose", "host.pair", "host.reconnect", "host.retry", "host.offlineReady",
+    "outbox.all", "outbox.host", "outbox.put", "outbox.del", "outbox.count",
     "speech.listen",
     "web.debugGet", "web.debugSet",
     "update.state", "update.install", "update.allowInstall"
@@ -1109,8 +1154,25 @@ public class MainActivity extends Activity {
         });
         return okRes(true);
       }
+    }
+
+    // 以下所有写操作、敏感读取与系统调用强制校验配对钥匙
+    if (!keyOk(k)) return errRes("unauthorized");
+
+    switch (method) {
+      case "overlay.show": {
+        final String raw = p.toString();
+        if (raw.length() > 400000) return errRes("too large");
+        main.post(() -> startPrompter(raw));
+        return okRes(true);
+      }
+      case "overlay.hide": {
+        main.post(() -> { try { stopService(new Intent(MainActivity.this, Prompter.class)); } catch (Exception ignored) { } });
+        return okRes(true);
+      }
       case "ui.toast": {
-        final String msg = p.optString("message", "");
+        final String raw = p.optString("message", "");
+        final String msg = raw.length() > 300 ? raw.substring(0, 300) : raw;
         if (!msg.isEmpty()) main.post(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
         return okRes(true);
       }
@@ -1126,22 +1188,6 @@ public class MainActivity extends Activity {
             if (v != null && v.hasVibrator()) v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
           } catch (Exception ignored) { }
         });
-        return okRes(true);
-      }
-    }
-
-    // 以下所有写操作、敏感读取与系统调用强制校验配对钥匙
-    if (!keyOk(k)) return errRes("unauthorized");
-
-    switch (method) {
-      case "overlay.show": {
-        final String raw = p.toString();
-        if (raw.length() > 400000) return errRes("too large");
-        main.post(() -> startPrompter(raw));
-        return okRes(true);
-      }
-      case "overlay.hide": {
-        main.post(() -> { try { stopService(new Intent(MainActivity.this, Prompter.class)); } catch (Exception ignored) { } });
         return okRes(true);
       }
       case "ui.fullscreen": {
@@ -1294,6 +1340,12 @@ public class MainActivity extends Activity {
         if (updater != null) main.post(() -> updater.openPermission(MainActivity.this));
         return okRes(true);
       }
+      // 没网时写的：只存、只读现在连着的这台电脑的
+      case "outbox.all": try { return okRes(outbox().all(curStr("pin"))); } catch (Exception e) { return errRes(String.valueOf(e.getMessage())); }
+      case "outbox.put": try { Outbox.same(p.optString("host", ""), curStr("pin")); outbox().put(curStr("pin"), p.getString("key"), p.getString("value")); return okRes(true); } catch (Exception e) { return errRes(String.valueOf(e.getMessage())); }
+      case "outbox.del": try { Outbox.same(p.optString("host", ""), curStr("pin")); outbox().del(curStr("pin"), p.getString("key")); return okRes(true); } catch (Exception e) { return errRes(String.valueOf(e.getMessage())); }
+      case "outbox.host": return okRes(Outbox.tag(curStr("pin")));
+      case "outbox.count": return okRes(outbox().count(fullId(p.optString("id", ""))));
       case "clipboard.read": {
         try {
           ClipboardManager cm = getSystemService(ClipboardManager.class);
@@ -1388,10 +1440,15 @@ public class MainActivity extends Activity {
         return null;
       }
       case "intent.open": {
-        final String uri = p.optString("url", "");
+        final String uri = p.optString("url", "").trim();
         if (uri.isEmpty()) return errRes("missing url");
+        final Uri parsed = Uri.parse(uri);
+        final String sch = parsed.getScheme() == null ? "" : parsed.getScheme().toLowerCase(Locale.ROOT);
+        if (sch.isEmpty() || "file".equals(sch) || "content".equals(sch) || "javascript".equals(sch) || "data".equals(sch) || "intent".equals(sch)) {
+          return errRes("unsupported scheme");
+        }
         main.post(() -> {
-          try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+          try { startActivity(new Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
           catch (Exception ignored) { }
         });
         return okRes(true);
@@ -1441,6 +1498,10 @@ public class MainActivity extends Activity {
         if (ps == null || ps.length == 0) return errRes("unknown permission");
         if (asyncReqId != null && !asyncReqId.isEmpty()) {
           main.post(() -> {
+            if (pendingPermReqId != null) {
+              replyBridge(asyncReqId, errRes("permission busy"));
+              return;
+            }
             pendingPermReqId = asyncReqId;
             pendingPermName = name;
             requestPermissions(ps, REQ_BRIDGE_PERM);
@@ -1512,16 +1573,20 @@ public class MainActivity extends Activity {
   private static final String SERVED_JS = "(function(){try{if(document.getElementById('cols'))return 'shell';"
       + "return (String(location.href).indexOf('chrome-error')===0||document.readyState==='complete')?'error':'wait';}catch(e){return 'error';}})()";
   private void checkServed(final WebView view, final String failedHost, final boolean wasOffline, final int tries) {
-    main.postDelayed(() -> view.evaluateJavascript(SERVED_JS, v -> {
-      if ("\"shell\"".equals(v)) {
-        offlineTry = false; showingOffline = false;
-        view.setVisibility(View.VISIBLE);
-        if (web != null && web.getParent() != root) { root.removeAllViews(); root.addView(web, new FrameLayout.LayoutParams(-1, -1)); }
-        return;
-      }
-      if ("\"wait\"".equals(v) && tries < 10) { checkServed(view, failedHost, wasOffline, tries + 1); return; }
-      notServed(failedHost, wasOffline);
-    }), tries == 0 ? 400 : 500);
+    main.postDelayed(() -> {
+      if (web == null || view != web) return;
+      view.evaluateJavascript(SERVED_JS, v -> {
+        if (web == null || view != web) return;
+        if ("\"shell\"".equals(v)) {
+          offlineTry = false; showingOffline = false;
+          view.setVisibility(View.VISIBLE);
+          if (web != null && web.getParent() != root) { root.removeAllViews(); root.addView(web, new FrameLayout.LayoutParams(-1, -1)); }
+          return;
+        }
+        if ("\"wait\"".equals(v) && tries < 10) { checkServed(view, failedHost, wasOffline, tries + 1); return; }
+        notServed(failedHost, wasOffline);
+      });
+    }, tries == 0 ? 400 : 500);
   }
 
   private void notServed(final String failedHost, final boolean wasOffline) {
@@ -1560,8 +1625,11 @@ public class MainActivity extends Activity {
         // 主页面只留配过的电脑：别的网址交给系统应用或浏览器打开
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
           Uri u = req.getUrl();
-          if (!req.isForMainFrame() || u == null || ours(u.toString())) return false;
-          String scheme = String.valueOf(u.getScheme());
+          if (u == null) return false;
+          String scheme = String.valueOf(u.getScheme()).toLowerCase(java.util.Locale.ROOT);
+          // 电话、邮件、地图：嵌着的页面（对话、右栏）里点的也交给系统；没点就自己跳的不理，都不在页面里打开报错页
+          if (!req.isForMainFrame() && scheme.matches("tel|mailto|geo")) { if (req.hasGesture()) openExternalLink(u); return true; }
+          if (!req.isForMainFrame() || ours(u.toString())) return false;
           if (scheme.equals("about") || scheme.equals("blob") || scheme.equals("data")) return false;
           if (scheme.matches("https?|mailto|tel|geo")) openExternalLink(u);
           return true;
@@ -1645,7 +1713,7 @@ public class MainActivity extends Activity {
       final int slop = ViewConfiguration.get(this).getScaledTouchSlop();
       final float[] down = new float[2];
       final Runnable press = () -> {
-        if (hitImage(web) != null) return;   // 上面那条已经弹了
+        if (web == null || hitImage(web) != null) return;   // 上面那条已经弹了
         float d = getResources().getDisplayMetrics().density;
         web.evaluateJavascript(PICK_IMAGE_JS + "(" + (down[0] / d) + "," + (down[1] / d) + ")", r -> {
           String src = "";

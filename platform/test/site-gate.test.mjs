@@ -54,3 +54,27 @@ test('外面的口：端口被占时只记日志、不让主服务挂', async ()
     assert.match(logs.join(), /开不了/);
   } finally { busy.close(); }
 });
+
+test('外面的口：关的时候有请求在回，回完就断，不等长连接到时；一直不完的到点断开，马上能重开；开着时长连接照旧保留', async () => {
+  let need = true, finish; const hung = [];
+  const server = http.createServer((q, r) => { if (q.url === '/slow') finish = () => r.end('ok'); else if (q.url === '/hang') hung.push(r); else r.end('ok'); });
+  server.keepAliveTimeout = 65000; server.headersTimeout = 70000;
+  const port = await freePort(), gate = createSiteGate({ server, port, host: '127.0.0.1', need: () => need, graceMs: 100 });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const get = p => new Promise((resolve, reject) => { const q = http.get({ host: '127.0.0.1', port, path: p, agent }, r => { r.resume(); r.on('end', () => resolve(q.reusedSocket)); }); q.on('error', reject); });
+  try {
+    await gate.sync();
+    await get('/'); assert.equal(await get('/'), true, '长连接照旧接着用');
+    for (const slow of ['/slow', '/hang']) {
+      need = true; await gate.sync();
+      const asked = get(slow).catch(() => 'cut');
+      for (let i = 0; i < 500 && !(slow === '/slow' ? finish : hung.length); i++) await new Promise(r => setTimeout(r, 5));
+      need = false; const shut = gate.sync();
+      if (slow === '/slow') { finish(); assert.notEqual(await asked, 'cut', '正在回的回完'); }
+      const t0 = Date.now(); await shut;
+      assert.ok(Date.now() - t0 < 5000, '不等 65 秒');
+      if (slow === '/hang') assert.equal(await asked, 'cut');
+      need = true; assert.equal(await gate.sync(), true, '马上能重开');
+    }
+  } finally { agent.destroy(); server.closeAllConnections(); server.close(); }
+});

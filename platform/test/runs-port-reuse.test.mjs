@@ -28,7 +28,7 @@ test('登记的进程没了、端口给了别的程序：只划掉登记，不�
     await runs.sweep(); clock += 16 * 60e3; await runs.sweep();
     if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
   } finally {
-    killTree(child.pid, 'SIGKILL');
-    rmSync(home, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) killTree(child.pid, 'SIGKILL');
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 });
   }
 });

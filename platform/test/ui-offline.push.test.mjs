@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
-import { openBrowser } from './_browser.mjs';
+import { openBrowser, untilIn } from './_browser.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -134,7 +134,8 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
       // 在页面里记几时出来的，从这次打开算起
       const at = await page.evaluate(() => window.__treeAt);
       assert.ok(at < 12000, `左栏 ${Math.round(at)} 毫秒才出来`);
-      for (let i = 0; i < 100 && !(await offline()); i++) await page.waitForTimeout(100);
+      // 心跳一次最多等 10 秒，连着两次没回音才算
+      await page.waitForSelector('#mtop-refresh.offline', { state: 'attached', timeout: 30000 });
       assert.equal(await offline(), true, '一直挂着也算离线');
     } finally { for (const x of held) x.destroy(); await new Promise(r => hole.close(r)); }
     box = await start(s, port);
@@ -226,9 +227,9 @@ test('离线存货有上限：超过 1500 条（一分钟清一次）先删最�
   try {
     await page.goto(base);
     await page.waitForFunction(() => navigator.serviceWorker.ready.then(r => !!r.active), null, { timeout: 15000 });
-    await page.waitForFunction(async () => !!(await caches.match(`${location.origin}/shell.js`)), null, { timeout: 15000 });
+    await untilIn(page, async () => !!(await caches.match(`${location.origin}/shell.js`)), null, { timeout: 15000 });
     // 几个月攒下的旧存货
-    await page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); for (let i = 0; i < 1600; i++) await c.put(`${location.origin}/raw/old/f${i}.txt`, new Response('x')); });
+    await page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); for (let i = 0; i < 1600; i++) await c.put(`${location.origin}/raw/trip/old/f${i}.txt`, new Response('x')); });
     // 离线层重起（隔天再打开）后存一样新的，顺手清掉最早的
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('ServiceWorker.enable'); await cdp.send('ServiceWorker.stopAllWorkers');
@@ -237,8 +238,49 @@ test('离线存货有上限：超过 1500 条（一分钟清一次）先删最�
     await page.evaluate(() => fetch('/raw/trip/notes.md?fresh=1'));
     const count = () => page.evaluate(async () => (await (await caches.open('catbox-offline-v1')).keys()).length);
     for (let i = 0; i < 50 && (await count()) > 1550; i++) await page.waitForTimeout(100);
-    const got = await page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); return { n: (await c.keys()).length, oldest: !!(await c.match(`${location.origin}/raw/old/f0.txt`)), newestOld: !!(await c.match(`${location.origin}/raw/old/f1599.txt`)), shell: !!(await c.match(`${location.origin}/shell.js`)), fresh: !!(await c.match(`${location.origin}/raw/trip/notes.md?fresh=1`)) }; });
+    const got = await page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); return { n: (await c.keys()).length, oldest: !!(await c.match(`${location.origin}/raw/trip/old/f0.txt`)), newestOld: !!(await c.match(`${location.origin}/raw/trip/old/f1599.txt`)), shell: !!(await c.match(`${location.origin}/shell.js`)), fresh: !!(await c.match(`${location.origin}/raw/trip/notes.md?fresh=1`)) }; });
     assert.ok(got.n <= 1550, `清到 1500 条上下（现在 ${got.n}）`);
     assert.deepEqual({ ...got, n: 0 }, { n: 0, oldest: false, newestOld: true, shell: true, fresh: true });
   } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
+});
+
+test('离线：在跑什么、后台在等什么不拿存着的旧结果冒充现在的', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await setup();
+  const box = await start(s);
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`http://127.0.0.1:${box.server.address().port}`);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const live = ['/api/chat/waiting?id=trip', '/api/chat/waiting/detail?id=trip', '/api/cluster?id=catbox&talks=1'];
+    // 以前的版本存下的也不用
+    await page.evaluate(async us => { const c = await caches.open('catbox-offline-v1'); for (const u of us) { await fetch(u); await c.put(location.origin + u, new Response('{"items":[],"nodes":[]}', { headers: { 'Content-Type': 'application/json' } })); } }, live);
+    await stop(box);
+    const got = await page.evaluate(us => Promise.all(us.map(u => fetch(u).then(r => r.status, () => 'lost'))), live);
+    assert.deepEqual(got, ['lost', 'lost', 'lost']);
+    assert.equal(await page.evaluate(() => fetch('/api/tree').then(r => r.status)), 200, '别的照样拿存着的');
+  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
+});
+
+test('慢网：一个文件要等四秒多，外壳文件照样预存得下（下次打开不用从头等）', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await setup();
+  const box = await start(s);
+  const slow = '/raw/catbox/tabs/write/write.js';   // 只有预存会取它，外壳页自己不引
+  const [handle] = box.server.listeners('request');
+  box.server.removeAllListeners('request');
+  box.server.on('request', (req, res) => { if (req.url === slow) setTimeout(() => handle(req, res), 4500); else handle(req, res); });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+    const page = await ctx.newPage();
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    // 在页面里一帧帧看存货里有没有它（waitForFunction 不等异步的判断，回了 Promise 就当成立）
+    const has = await page.evaluate(async at => {
+      const cache = await caches.open('catbox-offline-v1');
+      for (const end = performance.now() + 12000; performance.now() < end; await new Promise(requestAnimationFrame)) if (await cache.match(at)) return true;
+      return false;
+    }, slow);
+    assert.ok(has, '慢的那个也存下了');
+  } finally { await ctx.close(); await stop(box); await rm(s.top, { recursive: true, force: true }); }
 });

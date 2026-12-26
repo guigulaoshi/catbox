@@ -5,6 +5,7 @@
 // GET /api/trash → { days, items: [{ tid, id, name, at, until, moved, gone, from }] }
 // POST /api/trash/restore { tid } → 放回去；POST /api/trash/purge { tid } → 马上从本地删掉、留记录；已经只剩记录的再 purge 就把记录也拿掉
 // POST /api/trash/fetch { tid } → 只剩记录的从备份取回（后台跑，GET 里看 fetching / fetchError）
+import { dropAgentFiles, nativeIds } from './agent-files.mjs';
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -13,7 +14,7 @@ import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
 export const TRASH_DAYS = 30;
 
 // marks：跟着对话走的左栏标记（隐藏、置顶）：归档时 take(ids) 拿走记在这一条里，恢复时 give(记下的) 放回去；新建的同名对话不沾旧的
-export function createRecycle({ home = '', dir = path.join(home, 'archived'), tree, talks, marks = null, pull = null, days = TRASH_DAYS, now = Date.now, every = 6 * 3600e3, alerts = null, log = line => console.error(line) }) {
+export function createRecycle({ home = '', closeTalk = null, agentHome = undefined, ownsAgents = true, dir = path.join(home, 'archived'), tree, talks, marks = null, wipe = null, pull = null, days = TRASH_DAYS, now = Date.now, every = 6 * 3600e3, alerts = null, log = line => console.error(line) }) {
   const file = path.join(dir, 'index.json');
   const ttl = days * 86400e3;
   let queue = Promise.resolve(), timer = null;
@@ -29,6 +30,9 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
   }));
   // 归档的目录现在在哪：<归档目录>/<tid>/<原目录名>（记下的绝对路径只取目录名）
   const here = e => (e?.trashed ? path.join(dir, e.tid, path.basename(e.trashed)) : '');
+  // 这一条的上级编号；归档它以后上级也归档了的，现在占着那个编号的是另一段
+  const upOf = e => (e.id.includes('.') ? e.id.slice(0, e.id.lastIndexOf('.')) : '');
+  const upArchived = (list, e) => list.some(x => x !== e && !x.gone && x.at >= e.at && (x.ids || [x.id]).includes(upOf(e)));
   const jobs = new Map();
   const active = new Set();
   const busyMessage = '正在处理这条归档，请稍后再试';
@@ -44,9 +48,19 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
     if (!n) throw new Error('没有这段对话');
     // 无痕模式对话：不进归档回收站、不留索引记录，立刻彻底删除目录、会话、标记与本机上传/交接/定时残留
     if (n.hidden) {
+      // 先收掉它开着的 Agent（占着目录，Windows 上删不掉），记下各家的会话编号；目录真删掉了才清别的
+      const under = (await tree.nodes()).filter(x => x.id === id || x.id.startsWith(`${id}.`)), book = await Promise.resolve(talks.all?.()).catch(() => ({})) || {}, natives = [];
+      for (const x of under) { await closeTalk?.(x.id).catch(() => {}); natives.push(...await nativeIds(book[x.id], x.dir)); }
       const res = await tree.remove(id, { purge: true });
+      // 整个拷来的目录带着原对话的编号：留下的对话（和归档里的）还用着的编号不删
+      const gone = new Set(under.map(x => x.id)), used = new Set();
+      for (const x of await tree.nodes()) if (!gone.has(x.id)) for (const v of await nativeIds(book[x.id], x.dir)) used.add(v);
+      for (const [k, b] of Object.entries(book)) if (!gone.has(k)) for (const v of await nativeIds(b)) used.add(v);
+      for (const e of await read()) for (const b of Object.values(e.talks || {})) for (const v of await nativeIds(b)) used.add(v);
+      if (ownsAgents) await dropAgentFiles(natives.filter(v => !used.has(v)), { home: agentHome }).catch(e => console.error(`清 Agent 会话记录没清完：${e.message}`));
       await talks.forget(res.ids);
       await marks?.take(res.ids).catch(() => null);
+      await wipe?.(res.ids, under.map(x => x.uid).filter(Boolean));
       if (home) {
         for (const cid of res.ids) {
           const safe = String(cid).replace(/[^\p{L}\p{N}_.-]+/gu, '_');
@@ -58,6 +72,8 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
       }
       return { ...res, purged: true };
     }
+    // 归档会记索引、留目录：下面有无痕对话的先不归档，不替用户彻底删
+    if ((await tree.nodes()).some(x => x.id.startsWith(`${id}.`) && x.hidden)) throw new Error('下面有无痕对话，先彻底删除它或移到别处，再归档这一段');
     await readIndex();   // 索引坏了先别动目录：挪走了又记不上，两边都看不到它
     const tid = `${now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const book = await talks.all();
@@ -73,6 +89,26 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
     await talks.forget(res.ids);
     return { ...res, tid };
   }
+  // 上级换了编号、挪了目录（map：旧编号 → 新编号；dirs：{ from, to }）：归档里它下级的编号、原处、清单位置跟着改，恢复时回到它现在的下面。
+  // 备份里还是老位置：第一次改之前的原处留在 was，从备份取回时用
+  async function remap(map, dirs = null) {
+    const keyOf = id => { for (let up = id; up.includes('.');) { up = up.slice(0, up.lastIndexOf('.')); if (map[up]) return up; } return ''; };
+    const hits = list => list.filter(e => keyOf(e.id) && !upArchived(list, e));
+    if (!hits(await readIndex()).length) return;
+    const at = p => { if (!dirs || typeof p !== 'string' || !path.isAbsolute(p)) return p; const rel = path.relative(dirs.from, p); return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? p : path.join(dirs.to, rel); };
+    await change(list => {
+      for (const e of hits(list)) {
+        const k = keyOf(e.id), to = id => (id === k || id.startsWith(`${k}.`) ? map[k] + id.slice(k.length) : id);
+        e.id = to(e.id);
+        e.ids = (e.ids || []).map(to);
+        if (e.talks) e.talks = Object.fromEntries(Object.entries(e.talks).map(([id, v]) => [to(id), v]));
+        if (e.marks?.pinned) e.marks.pinned = e.marks.pinned.map(to);
+        if (at(e.from) !== e.from) { e.was ||= e.from; e.from = at(e.from); }
+        if (e.undo?.file) e.undo.file = at(e.undo.file);
+        if (e.undo?.item?.dir) e.undo.item.dir = at(e.undo.item.dir);
+      }
+    });
+  }
   const restore = tid => withEntry(tid, async () => {
     const list = await readIndex(), e = list.find(x => x.tid === tid);
     if (!e) throw new Error('归档里没有这一条');
@@ -80,13 +116,18 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
     const ids = (await tree.nodes()).map(x => x.id);
     if (ids.includes(e.id)) throw new Error('原来的位置上已经有一段同名的新对话了，把那段归档后才能恢复这一段');
     // 上级也归档了：先放回下级会建出一个空的上级目录，下级挂不上列表、上级也再恢复不了
-    const upId = e.id.includes('.') ? e.id.slice(0, e.id.lastIndexOf('.')) : '';
+    const upId = upOf(e);
+    if (upId && upArchived(list, e)) throw new Error('上级对话也在归档里，先恢复上级');
     if (upId && !ids.includes(upId)) {
       throw new Error(list.some(x => !x.gone && (x.ids || [x.id]).includes(upId)) ? '上级对话也在归档里，先恢复上级' : '上级对话已经不在了');
     }
     // 会话记录先放：放不上时目录还没动，能再试
-    await talks.putBack(e.talks);
-    try { await tree.restore({ ...e, trashed: here(e) }); } catch (err) { await talks.forget(Object.keys(e.talks || {})).catch(() => {}); throw err; }
+    const addedTalks = await talks.putBack(e.talks);
+    try { await tree.restore({ ...e, trashed: here(e) }); } catch (err) {
+      const rollback = Array.isArray(addedTalks) ? addedTalks : Object.keys(e.talks || {});
+      if (rollback.length) await talks.forget(rollback).catch(() => {});
+      throw err;
+    }
     if (e.marks) await marks?.give(e.marks).catch(() => {});
     await change(l => { const i = l.findIndex(x => x.tid === tid); if (i >= 0) l.splice(i, 1); });
     if (e.trashed) await rm(path.join(dir, tid), { recursive: true, force: true }).catch(() => {});
@@ -108,7 +149,7 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
     const base = path.basename(e.trashed), dest = here(e);
     await rm(path.join(dir, tid), { recursive: true, force: true });
     const originalBefore = Number.parseInt(tid.split('-')[0], 36) || e.at;
-    await pull(dest, [dest, path.join(path.dirname(dir), 'trash', tid, base), e.trashed], { original: e.from, originalBefore });
+    await pull(dest, [dest, path.join(path.dirname(dir), 'trash', tid, base), e.trashed], { original: e.was || e.from, originalBefore });
     await change(l => { const x = l.find(y => y.tid === tid); if (x) { delete x.gone; x.at = now(); x.fetched = now(); } });
     return { ok: true };
   });
@@ -167,7 +208,7 @@ export function createRecycle({ home = '', dir = path.join(home, 'archived'), tr
     return false;
   }
   return {
-    put, restore, purge, sweep, items, handle, dir, fetchBack,
+    put, restore, remap, purge, sweep, items, handle, dir, fetchBack,
     start() { if (!timer) { const run = () => void sweep().catch(e => log(`归档清理出错：${e.message}`)); run(); timer = setInterval(run, every); timer.unref?.(); } },
     stop() { clearInterval(timer); timer = null; },
   };

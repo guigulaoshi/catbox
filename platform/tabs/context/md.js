@@ -1,5 +1,6 @@
 // Markdown 渲染：「技能」页的文档和「关于」页（README）共用，用 marked（web/vendor/marked.umd.js，MIT；对话页也用这一份），按 GitHub 的写法（表格、任务列表、列表里缩进的代码块……）。
 // 不放行原始 HTML（照字面显示）；img 把图片地址换成能打开的（相对项目目录的走 /raw）。链接带 data-href，页面自己决定怎么打开。
+import '../../web/tables.js';
 import '../../web/vendor/marked.umd.js';
 const { Marked } = globalThis.marked;
 
@@ -8,7 +9,7 @@ export const safeHref = h => {
   // 浏览器认网址时会去掉里面的 Tab、换行（java⇥script: 照样是 javascript:），判断前先照它的样子去掉
   const s = String(h || '').replace(/[\u0000-\u0020\u007f]+/g, c => (/^ +$/.test(c) ? c : '')).trim();
   if (!s) return '';
-  if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^(?:https?|mailto|file):/i.test(s)) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^(?:https?|mailto|tel|file):/i.test(s)) return '';
   return s;
 };
 function parseAttrs(raw) {
@@ -56,6 +57,7 @@ const plainText = html => html.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot
 const make = (img = src => src, { github = false } = {}) => { const used = new Map(); return new Marked({
   gfm: true,
   renderer: {
+    table(t) { return globalThis.catboxTables.html(this, t); },
     heading({ tokens, depth }) {
       const inner = this.parser.parseInline(tokens);
       if (!github) return `<h${depth}>${inner}</h${depth}>\n`;
@@ -78,6 +80,20 @@ const make = (img = src => src, { github = false } = {}) => { const used = new M
 const plain = make();
 export const md = (src, img, opts) => (img || opts?.github ? make(img || (x => x), opts) : plain).parse(String(src || ''));
 export const inline = src => plain.parseInline(String(src || ''));
+
+// 文档里点了链接：网址、邮件、电话开新窗口（外壳和安卓 App 接过去交给系统），页内目录滚到那个标题；别的（指着本机文件的）交给 open(地址, 链接)
+export function followLink(e, open) {
+  const a = e.target.closest?.('a[data-href]'), href = a?.dataset.href || '';
+  if (!a) return;
+  e.preventDefault();
+  if (/^(?:https?|mailto|tel):/i.test(href)) { window.open(href, '_blank', 'noopener'); return; }
+  if (href.startsWith('#')) { toHeading(href.slice(1)); return; }
+  open?.(href, a);
+}
+export function toHeading(hash) {
+  let h = hash; try { h = decodeURIComponent(hash); } catch { /* 原样 */ }
+  (document.getElementById(`md-${h}`) || document.getElementById(`md-${slug(h)}`))?.scrollIntoView({ block: 'start' });
+}
 
 // Markdown 里的链接、图片地址 → 本机绝对路径（相对的照这份文件所在的目录算）
 export function resolveRel(baseDir, href) {

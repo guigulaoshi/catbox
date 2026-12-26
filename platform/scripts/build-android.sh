@@ -36,17 +36,18 @@ fi
 out="$run/CatBox.apk"
 [[ "$mode" == "--apk-only" ]] && out="${2:?--apk-only 后面写 apk 放哪}"
 
-# 正式包源码指纹没变且本地已有现成 APK 时直接复用（不重复打包、不平白涨 versionCode）；加 --force 才强行重打
+# 正式包源码指纹没变、现成 APK 跟元数据的校验码对得上时直接复用（不重复打包、不平白涨 versionCode）；加 --force 才强行重打
 reuse_ok=0
 if [[ "$mode" != "--staging" && "$force_build" == "0" && -f "$out" && -f "${out}.json" ]]; then
   if node --input-type=module -e '
     import fs from "node:fs";
     import { pathToFileURL } from "node:url";
-    const [metaFile, repoDir] = process.argv.slice(1);
+    import { createHash } from "node:crypto";
+    const [apk, metaFile, repoDir] = process.argv.slice(1);
     const { androidSrcStamp } = await import(pathToFileURL(`${repoDir}/core/android-update.mjs`).href);
     const m = JSON.parse(fs.readFileSync(metaFile, "utf8"));
-    process.exit(m && m.packageName === "local.catbox.workbench" && m.srcStamp && m.srcStamp === androidSrcStamp(repoDir) ? 0 : 1);
-  ' "${out}.json" "$repo" 2>/dev/null; then
+    process.exit(m && m.packageName === "local.catbox.workbench" && m.srcStamp && m.srcStamp === androidSrcStamp(repoDir) && m.sha256 === createHash("sha256").update(fs.readFileSync(apk)).digest("hex") ? 0 : 1);
+  ' "$out" "${out}.json" "$repo" 2>/dev/null; then
     reuse_ok=1
     echo "源码未变，复用现成安装包：$out"
   fi
@@ -101,8 +102,6 @@ elif [[ -z "$ks_pass" ]]; then
   print -r -- "缺少安卓签名钥匙口令（$ks）：请设置环境变量 CATBOX_ANDROID_KEYSTORE_PASS，或将口令写入 $ks_pass_file（chmod 600）" >&2
   exit 1
 fi
-out="$run/CatBox.apk"
-[[ "$mode" == "--apk-only" ]] && out="${2:?--apk-only 后面写 apk 放哪}"
 rm -f "$out" "${out}.idsig"
 CATBOX_KS_PASS="$ks_pass" "$bt/apksigner" sign --ks "$ks" --ks-pass env:CATBOX_KS_PASS --key-pass env:CATBOX_KS_PASS --out "$out" "$tmp/aligned.apk"
 if [[ "$mode" != "--staging" ]]; then

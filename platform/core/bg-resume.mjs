@@ -56,11 +56,12 @@ export function createBgResume({ file, gen, waitingAll, send, pendingWakes = nul
       for (const [id, info] of Object.entries(pw || {})) {
         const at = Number(info?.at) || 0;
         if (!at || tNow - at < wakeGraceMs || tNow - at >= MAX_AGE) continue;
-        if (wakes[id] === at) continue;
+        if (wakes[id] === at || sent.includes(id)) continue;
         if (await busy(id).catch(() => true)) continue;
         if (!(await send(id, '后台任务已完成，结果已送达，请查看并继续处理。').catch(() => false))) continue;
         wakes[id] = at;
         sent.push(id);
+        await save({ gen: g, at: now(), chats: saved?.chats || {}, ...(Object.keys(left).length ? { owed: left, owedAt } : {}), wakes });
       }
     }
     const chats = {};

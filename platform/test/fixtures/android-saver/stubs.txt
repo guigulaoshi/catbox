@@ -1,0 +1,122 @@
+// file: android/database/Cursor.java
+package android.database;
+import java.util.*;
+public class Cursor implements AutoCloseable {
+  final List<Object[]> rows; int at = -1;
+  public Cursor(List<Object[]> r) { rows = r; }
+  public boolean moveToNext() { return ++at < rows.size(); }
+  public long getLong(int c) { return (Long) rows.get(at)[c]; }
+  public String getString(int c) { return (String) rows.get(at)[c]; }
+  public boolean isNull(int c) { return rows.get(at)[c] == null; }
+  public void close() { }
+}
+// file: android/webkit/URLUtil.java
+package android.webkit;
+import java.util.regex.*;
+public class URLUtil {
+  // 照系统的：响应头只认 attachment; filename="…"
+  public static String guessFileName(String url, String cd, String mime) {
+    String f = null;
+    if (cd != null) { Matcher m = Pattern.compile("attachment;\\s*filename\\s*=\\s*(\"?)([^\"]*)\\1\\s*$", 2).matcher(cd); if (m.find()) f = m.group(2); }
+    if (f == null) { String d = android.net.Uri.decode(url); int q = d.indexOf('?'); if (q > 0) d = d.substring(0, q); int i = d.lastIndexOf('/') + 1; if (i > 0 && i < d.length()) f = d.substring(i); }
+    if (f == null) f = "downloadfile";
+    if (f.indexOf('.') < 0) { String e = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime); f += e != null ? "." + e : ".bin"; }
+    return f;
+  }
+}
+// file: android/webkit/CookieManager.java
+package android.webkit;
+public class CookieManager { public static CookieManager getInstance() { return new CookieManager(); } public String getCookie(String u) { return null; } }
+// file: android/webkit/MimeTypeMap.java
+package android.webkit;
+public class MimeTypeMap { public static MimeTypeMap getSingleton() { return new MimeTypeMap(); } public String getExtensionFromMimeType(String m) { return m.equals("image/png") ? "png" : m.equals("video/mp4") ? "mp4" : null; } }
+// file: android/net/Uri.java
+package android.net;
+public class Uri {
+  public final String s; public Uri(String x) { s = x; } public String toString() { return s; }
+  public static String decode(String x) { return java.net.URLDecoder.decode(x.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8); }
+}
+// file: android/net/http/X509TrustManagerExtensions.java
+package android.net.http;
+public class X509TrustManagerExtensions { public X509TrustManagerExtensions(javax.net.ssl.X509TrustManager t) { } public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a, String h) throws java.security.cert.CertificateException { } }
+// file: android/util/Base64.java
+package android.util;
+public class Base64 { public static final int DEFAULT = 0; public static byte[] decode(String s, int f) { return java.util.Base64.getDecoder().decode(s); } }
+// file: android/os/Environment.java
+package android.os;
+public class Environment { public static String DIRECTORY_PICTURES = "Pictures", DIRECTORY_MOVIES = "Movies", DIRECTORY_DOWNLOADS = "Download"; }
+// file: android/provider/MediaStore.java
+package android.provider;
+import android.net.Uri;
+public class MediaStore {
+  public static final String VOLUME_EXTERNAL_PRIMARY = "p";
+  public static class MediaColumns { public static final String _ID = "_id", SIZE = "_size", DISPLAY_NAME = "_display_name", RELATIVE_PATH = "relative_path", IS_PENDING = "is_pending", DATE_MODIFIED = "date_modified", MIME_TYPE = "mime_type"; }
+  public static class Images { public static class Media { public static Uri getContentUri(String v) { return new Uri("content://media/images"); } } }
+  public static class Video { public static class Media { public static Uri getContentUri(String v) { return new Uri("content://media/video"); } } }
+  public static class Downloads { public static Uri getContentUri(String v) { return new Uri("content://media/downloads"); } }
+}
+// file: android/content/ContentUris.java
+package android.content;
+import android.net.Uri;
+public class ContentUris { public static Uri withAppendedId(Uri u, long id) { return new Uri(u.s + "/" + id); } public static long parseId(Uri u) { return Long.parseLong(u.s.substring(u.s.lastIndexOf('/') + 1)); } }
+// file: android/content/ContentValues.java
+package android.content;
+public class ContentValues { public final java.util.HashMap<String, Object> m = new java.util.HashMap<>(); public void put(String k, String v) { m.put(k, v); } public void put(String k, Integer v) { m.put(k, v); } }
+// file: android/content/SharedPreferences.java
+package android.content;
+public class SharedPreferences {
+  final java.util.HashMap<String, String> m = new java.util.HashMap<>();
+  public String getString(String k, String d) { return m.getOrDefault(k, d); }
+  public Editor edit() { return new Editor(); }
+  public class Editor { public Editor putString(String k, String v) { m.put(k, v); return this; } public void apply() { } }
+}
+// file: android/content/Context.java
+package android.content;
+public class Context {
+  public static final int MODE_PRIVATE = 0;
+  public final ContentResolver r = new ContentResolver(); final SharedPreferences p = new SharedPreferences();
+  public ContentResolver getContentResolver() { return r; }
+  public SharedPreferences getSharedPreferences(String n, int mode) { return p; }
+}
+// file: android/content/ContentResolver.java
+package android.content;
+import android.database.Cursor;
+import android.net.Uri;
+import java.io.*;
+import java.util.*;
+// 假的媒体库：重名照系统的规矩编「 (1)」，没存完的（pending）按条件查不出来
+public class ContentResolver {
+  static class Row { long id; String name, rel; boolean pending; ByteArrayOutputStream b = new ByteArrayOutputStream(); }
+  public final List<Row> rows = new ArrayList<>(); long n = 0; public final List<String> log = new ArrayList<>();
+  Row of(Uri u) { long id = ContentUris.parseId(u); for (Row r : rows) if (r.id == id) return r; return null; }
+  String free(String rel, String name, Row me) {
+    int dot = name.lastIndexOf('.'); String base = dot < 0 ? name : name.substring(0, dot), ext = dot < 0 ? "" : name.substring(dot);
+    for (int i = 0; ; i++) { String t = i == 0 ? name : base + " (" + i + ")" + ext; boolean used = false; for (Row r : rows) if (r != me && r.rel.equals(rel) && r.name.equals(t)) used = true; if (!used) return t; }
+  }
+  public Cursor query(Uri w, String[] cols, String sel, String[] args, String order) {
+    List<Object[]> out = new ArrayList<>();
+    if (sel == null) { Row r = of(w); if (r != null) out.add(new Object[] { r.name }); return new Cursor(out); }
+    for (int i = rows.size() - 1; i >= 0; i--) { Row r = rows.get(i); if (!r.pending && (r.rel + "/").equals(args[0])) out.add(new Object[] { r.id, (long) r.b.size(), r.name }); }
+    return new Cursor(out);
+  }
+  public Uri insert(Uri w, ContentValues v) { Row r = new Row(); r.id = ++n; r.rel = (String) v.m.get("relative_path"); r.name = free(r.rel, (String) v.m.get("_display_name"), r); r.pending = true; rows.add(r); return new Uri(w.s + "/" + r.id); }
+  public int delete(Uri u, String s, String[] a) { Row r = of(u); if (r == null) return 0; if (!r.pending) log.add("删 " + r.name + (rows.stream().noneMatch(x -> x != r && !x.pending) ? "（新的还没存完）" : "")); rows.remove(r); return 1; }
+  public int update(Uri u, ContentValues v, String s, String[] a) { Row r = of(u); if (v.m.containsKey("is_pending")) r.pending = false; if (v.m.containsKey("_display_name")) r.name = free(r.rel, (String) v.m.get("_display_name"), r); return 1; }
+  public OutputStream openOutputStream(Uri u) { return of(u).b; }
+  public InputStream openInputStream(Uri u) { return new ByteArrayInputStream(of(u).b.toByteArray()); }
+  public String show() { StringBuilder o = new StringBuilder(); for (Row r : rows) o.append(o.length() > 0 ? " | " : "").append(r.name).append('=').append(r.b.toString()).append(r.pending ? "（没存完）" : ""); return o.toString(); }
+}
+// file: local/catbox/workbench/Run.java
+package local.catbox.workbench;
+// 每个参数一个地址，挨个存；一行一个结果：存成什么样了、媒体库里现在有什么、删过什么
+public class Run {
+  public static void main(String[] a) throws Exception {
+    java.io.PrintStream out = new java.io.PrintStream(System.out, true, "UTF-8");
+    android.content.Context c = new android.content.Context();
+    for (String u : a) {
+      String got;
+      try { Saver.Saved s = Saver.save(c, u, "", "", false, ""); got = (s.existed ? "已有 " : "存了 ") + s.name; } catch (Exception e) { got = "没存上"; }
+      out.println(got + " → " + c.r.show() + (c.r.log.isEmpty() ? "" : " ；" + String.join("、", c.r.log)));
+    }
+  }
+}

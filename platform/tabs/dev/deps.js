@@ -1,6 +1,6 @@
 // 「开发 › 依赖」：把工具（platform/tools.json）和技能（/api/skills/about）合在一页管理。
 // 猫窝列全部外部工具与共享技能（含删闲置工具/共享技能）；其余对话只列本模板声明的工具依赖与本对话用到的技能。
-import { md } from '../context/md.js';
+import { followLink, md } from '../context/md.js';
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).then(async r => { const j = await r.json().catch(() => null); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: j?.error || '没连上，稍后再试' }; }, e => { if (!(e instanceof TypeError)) throw e; return { ok: false, error: '没连上，稍后再试' }; });
@@ -182,16 +182,10 @@ export function createDeps({ scopeId, container }) {
     head.append(back, title);
     const body = el('div', 'dep-md'); body.translate = false;
     body.innerHTML = md(j.text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, ''));
-    body.onclick = e => {
-      const a = e.target.closest('a[data-href]');
-      if (!a) return;
-      e.preventDefault();
-      if (/^https?:\/\//.test(a.dataset.href)) window.open(a.dataset.href, '_blank');
-      else {
-        const target = new URL(a.dataset.href.split('#')[0], `file:///x/${j.rel}`).pathname.replace(/^\/x\//, '');
-        if (s?.files?.includes(decodeURIComponent(target))) void showFile(src, decodeURIComponent(target));
-      }
-    };
+    body.onclick = e => followLink(e, href => {
+      const target = new URL(href.split('#')[0], `file:///x/${j.rel}`).pathname.replace(/^\/x\//, '');
+      if (s?.files?.includes(decodeURIComponent(target))) void showFile(src, decodeURIComponent(target));
+    });
     wrap.append(head, body);
     const box = container();
     if (!box) return;

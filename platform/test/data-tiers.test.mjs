@@ -1,11 +1,11 @@
 // 数据分层：个人数据从 runtime/ 搬到对话目录的 .catbox/；快照不带 runtime/ 和 .local/，.local 里声明要留的拷进 .catbox/keep/ 一起备。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { movePersonal } from '../core/personal.mjs';
-import { excludeArgs, keepCopies, restoreKeeps, snapshotPaths } from '../core/snapshot-plan.mjs';
+import { excludeArgs, externalRootDirs, keepCopies, resticLiteral, restoreKeeps, snapshotPaths } from '../core/snapshot-plan.mjs';
 
 const put = (f, text = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); };
 
@@ -143,5 +143,126 @@ test('根外对话（roots.json 里落在 CatBox 根目录外的）一并进快�
     assert.deepEqual(done.map(x => `${path.basename(x.dir)}:${x.rel}`).sort(), ['outside-proj:.local/state.json', 'sub:.local/c.json']);
     assert.equal(readFileSync(path.join(ext, '.catbox', 'keep', 'local', 'state.json'), 'utf8'), '{"ok":1}');
     assert.equal(readFileSync(path.join(extChild, '.catbox', 'keep', 'local', 'c.json'), 'utf8'), '{"c":2}');
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('backup.keep：坏的库原样拷一份并记警告，不挡别的对话；声明的是目录时里面的 SQLite 也带上还在 WAL 里的写入', async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-bad-'));
+  let db;
+  try {
+    const chats = path.join(top, 'chats'), a = path.join(chats, 'a'), b = path.join(chats, 'b');
+    put(path.join(a, '.catbox', 'chat.json'), JSON.stringify({ id: 'a', name: '甲', backup: { keep: ['.local/bad.sqlite3', '.local/ok.txt'] } }));
+    put(path.join(a, '.local', 'bad.sqlite3'), '坏掉的库'); put(path.join(a, '.local', 'ok.txt'), 'ok');
+    put(path.join(b, '.catbox', 'chat.json'), JSON.stringify({ id: 'b', backup: { keep: ['.local/data'] } }));
+    put(path.join(b, '.local', 'data', 'deep', 'n.txt'), 'n'); put(path.join(b, '.local', 'data', 'other.db'), '别的程序的 .db，不是 SQLite');
+    const { DatabaseSync } = await import('node:sqlite');
+    db = new DatabaseSync(path.join(b, '.local', 'data', 'deep', 's.sqlite3'));
+    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('还在 WAL 里')");
+    const warnings = [];
+    await keepCopies({ chatsDir: chats, templatesDir: path.join(top, 'templates'), onWarn: w => warnings.push(w) });
+    assert.equal(warnings.length, 1, warnings.join('\n'));
+    assert.match(warnings[0], /^甲\/\.local\/bad\.sqlite3：/);
+    const ka = path.join(a, '.catbox', 'keep', 'local'), kb = path.join(b, '.catbox', 'keep', 'local', 'data');
+    assert.equal(readFileSync(path.join(ka, 'bad.sqlite3'), 'utf8'), '坏掉的库', '坏的也原样留一份');
+    assert.equal(readFileSync(path.join(ka, 'ok.txt'), 'utf8'), 'ok');
+    assert.equal(readFileSync(path.join(kb, 'other.db'), 'utf8'), '别的程序的 .db，不是 SQLite');
+    assert.ok(existsSync(path.join(kb, 'deep', 'n.txt')) && !existsSync(path.join(kb, 'deep', 's.sqlite3-wal')));
+    const copy = new DatabaseSync(path.join(kb, 'deep', 's.sqlite3'), { readOnly: true });
+    assert.equal(copy.prepare('SELECT v FROM t').get().v, '还在 WAL 里');
+    copy.close();
+  } finally { db?.close(); rmSync(top, { recursive: true, force: true }); }
+});
+
+test('交给 restic 的字面路径：通配符包成 [x]，两种系统都认；Windows 的反斜杠是分隔符不动，Mac 的反斜杠转义', () => {
+  assert.equal(resticLiteral('C:\\猫\\甲[1]', true), 'C:\\猫\\甲[[]1]');
+  assert.equal(resticLiteral('/x/甲[1]*?', false), '/x/甲[[]1][*][?]');
+  assert.equal(resticLiteral('/x/a\\b', false), '/x/a\\\\b');
+  const root = path.resolve('/x/[CatBox]');
+  assert.ok(excludeArgs(root).includes(resticLiteral(path.join(root, 'runtime'))), '根目录名带括号也排得掉');
+});
+
+// 两种布局：源码仓库（对话、个人数据都在根目录里）和自包含发行版（根目录是应用包，对话在 ~/CatBox/chats，个人数据和钥匙一起在 ~/.catbox）
+test('快照的路径：发行版把对话总目录整个带上、个人数据只带认得的几样，钥匙和运行态一样不带；源码仓库还是只有根目录', async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-bundle-'));
+  try {
+    const app = path.join(top, 'App', 'catbox'), home = path.join(top, 'user', '.catbox'), chats = path.join(top, 'user', 'CatBox', 'chats'), ext = path.join(top, 'proj');
+    put(path.join(app, 'chats', 'README.md'));
+    put(path.join(chats, '猫窝', 'AGENTS.md'));
+    put(path.join(ext, 'a.md'));
+    const gone = path.join(home, 'archived', 't1', '旧对话');
+    put(path.join(gone, '.catbox', 'chat.json'), JSON.stringify({ id: 'old', backup: { keep: ['.local/x.txt'] } })); put(path.join(gone, '.local', 'x.txt'), '归档里的');
+    put(path.join(home, 'history', 'gone', '2026-01', 'talk.jsonl'));
+    put(path.join(home, 'backup.json'), '{}');
+    put(path.join(app, '内置', 'a.md'));
+    put(path.join(home, 'roots.json'), JSON.stringify([{ id: 'a', dir: path.join(chats, 'a') }, { id: 'ext', dir: ext }, { id: 'in', dir: '内置' }]));
+    const secrets = ['devices.json', 'web-password.json', 'tls/key.pem', 'connections/google/token.json', 'secrets/x', 'android.keystore', 'android-keystore.pass', 'chats.json', 'catbox.sqlite3', 'logs/main.log', 'cache/x', 'uploads/x', 'run/x'];
+    for (const f of secrets) put(path.join(home, f));
+    const got = snapshotPaths({ root: app, home: path.join(top, 'user'), chatsDir: chats, dataDir: home });
+    assert.deepEqual([...got].sort(), [app, chats, ext, ...['archived', 'backup.json', 'history', 'roots.json'].map(f => path.join(home, f))].sort());
+    for (const f of secrets) assert.ok(!got.some(p => path.join(home, f) === p || path.join(home, f).startsWith(p + path.sep)), `${f} 不备`);
+    await keepCopies({ chatsDir: chats, templatesDir: path.join(app, 'templates'), root: app, dataDir: home });
+    assert.equal(readFileSync(path.join(gone, '.catbox', 'keep', 'local', 'x.txt'), 'utf8'), '归档里的', '归档的对话声明要留的也拷');
+
+    const repo = path.join(top, 'repo'), own = path.join(repo, 'chats');
+    put(path.join(own, '.catbox', 'roots.json'), JSON.stringify([{ id: 'a', dir: 'chats/a' }, { id: 'ext', dir: ext }]));
+    assert.deepEqual(snapshotPaths({ root: repo, home: path.join(top, 'user'), chatsDir: own }), [repo, ext]);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('清单里写 ~/ 的对话按用户主目录找，和左栏一个算法', () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-tilde-'));
+  try {
+    put(path.join(top, 'data', 'roots.json'), JSON.stringify([{ id: 'a', dir: '~/某个对话' }]));
+    assert.deepEqual(externalRootDirs(path.join(top, 'root'), path.join(top, 'data'), p => !p.endsWith('.catbox-nobackup')), [path.join(homedir(), '某个对话')]);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('挂在别的对话下面的外部目录也进快照（一层层找、相对路径、绕成环都行）；无痕的和无痕下面的不带', async () => {
+  const top = realpathSync(mkdtempSync(path.join(tmpdir(), 'tiers-kids-')));
+  try {
+    const root = path.join(top, 'CatBox'), chats = path.join(root, 'chats'), data = path.join(chats, '.catbox'), out = n => path.join(top, 'out', n);
+    const chat = (dir, more = {}, kids = null) => { put(path.join(dir, '.catbox', 'chat.json'), JSON.stringify({ id: path.basename(dir), ...more })); if (kids) put(path.join(dir, 'catbox.json'), `\uFEFF${JSON.stringify({ children: kids })}`); };
+    const keep = { backup: { keep: ['.local/s.json'] } };
+    put(path.join(data, 'roots.json'), JSON.stringify([{ id: 'a', dir: 'chats/a' }, { id: 'top', dir: out('top') }]));
+    chat(path.join(chats, 'a'), {}, [{ id: 'one', dir: out('one') }, { id: 'secret', dir: out('secret') }, { id: 'box', dir: 'box', children: [{ id: 'inline', dir: out('inline') }] }]);
+    chat(out('one'), keep, [{ id: 'two', dir: '../two' }]);
+    chat(out('two'), keep, [{ id: 'one', dir: out('one') }, { id: 'gone', dir: out('gone') }]);
+    chat(out('inline')); put(path.join(out('one'), '.local', 's.json'), '1'); put(path.join(out('two'), '.local', 's.json'), '2');
+    chat(out('secret'), { hidden: true }, [{ id: 'under', dir: out('under') }]); put(path.join(out('secret'), '.catbox-nobackup')); chat(out('under'));
+    chat(out('top'), {}, [{ id: 'mark', dir: out('mark') }]); chat(out('mark')); put(path.join(out('mark'), '.catbox-nobackup'));
+    // 住在外部目录里面的下级，自己又挂着别处的
+    chat(path.join(out('top'), 'in'), {}, [{ id: 'far', dir: out('far') }]); chat(out('far'));
+    const want = ['far', 'inline', 'one', 'top', 'two'].map(out);
+    assert.deepEqual(externalRootDirs(root).sort(), want);
+    const home = path.join(top, 'home'), mem = d => path.join(home, '.claude', 'projects', d.replace(/[^a-zA-Z0-9-]/g, '-'), 'memory');
+    for (const d of ['one', 'secret', 'under', 'mark']) put(path.join(mem(out(d)), 'MEMORY.md'));
+    assert.deepEqual(snapshotPaths({ root, home }).sort(), [root, ...want, mem(out('one'))].sort(), '无痕对话的 Claude 记忆也不带');
+    const done = await keepCopies({ chatsDir: chats, templatesDir: path.join(root, 'templates') });
+    assert.deepEqual(done.map(x => path.basename(x.dir)).sort(), ['one', 'two']);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('backup.keep 里的软链：指在对话里的照拷链接、恢复时原样回去；指到外面的跳过并报；隔着链接声明的不会写回原件', { skip: process.platform === 'win32' && 'Windows 建软链要特权' }, async () => {
+  const top = realpathSync(mkdtempSync(path.join(tmpdir(), 'tiers-link-')));
+  try {
+    const chats = path.join(top, 'chats'), a = path.join(chats, 'a'), at = f => path.join(a, '.local', f);
+    put(path.join(a, '.catbox', 'chat.json'), JSON.stringify({ id: 'a', backup: { keep: ['.local/data', '.local/now', '.local/abs', '.local/abs/x.sqlite3', '.local/away', '.local/away/f.txt'] } }));
+    put(at('data/v1/f.txt'), 'v1'); put(path.join(top, 'else', 'f.txt'), '外面的');
+    symlinkSync('v1', at('data/cur')); symlinkSync('没了', at('data/dangling')); symlinkSync(path.join(top, 'else'), at('data/out'));
+    symlinkSync('data/v1', at('now')); symlinkSync(at('data/v1'), at('abs')); symlinkSync(path.join(top, 'else'), at('away'));
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(at('data/v1/x.sqlite3')); db.exec('CREATE TABLE t(v)'); db.close();
+    const warnings = [];
+    await keepCopies({ chatsDir: chats, templatesDir: path.join(top, 'none'), onWarn: w => warnings.push(w) });
+    const k = path.join(a, '.catbox', 'keep', 'local');
+    assert.deepEqual(['data/cur', 'data/dangling', 'now', 'abs'].map(f => readlinkSync(path.join(k, f))), ['v1', '没了', 'data/v1', at('data/v1')]);
+    assert.ok(existsSync(at('data/v1/x.sqlite3')), '原件还在');
+    assert.deepEqual(warnings.map(w => w.split('：')[0]), ['a/.local/data/out', 'a/.local/away', 'a/.local/away/f.txt'], warnings.join('\n'));
+    assert.ok(!existsSync(path.join(k, 'data', 'out')) && !existsSync(path.join(k, 'away')));
+    // 恢复：链接原样回去，原处已经有的不动
+    rmSync(at('now')); put(at('now'), '新的'); rmSync(at('data/cur'));
+    restoreKeeps(chats);
+    assert.equal(readFileSync(at('now'), 'utf8'), '新的');
+    assert.equal(readlinkSync(at('data/cur')), 'v1');
   } finally { rmSync(top, { recursive: true, force: true }); }
 });

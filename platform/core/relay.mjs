@@ -14,6 +14,8 @@ import { notify as osNotify } from '../lib/os.mjs';
 const MAX_HOPS = 3;
 const MAX_TEXT = 20000;
 const KEEP_HISTORY = 30;
+// 结果没送成的隔一会儿再送：间隔翻倍，最长半小时，一天还送不进就作罢
+const RETRY_MAX = 30 * 60e3, GIVE_UP_MS = 24 * 3600e3;
 const safeId = id => String(id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_');
 const firstLine = s => String(s || '').replace(/\r/g, '').split('\n').map(l => l.trim()).find(Boolean)?.slice(0, 160) || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -23,14 +25,14 @@ const macNotify = (title, text) => {
   osNotify(String(title || '').slice(0, 180), String(text || '').slice(0, 180));
 };
 
-export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs = 600000, bgMaxMs = 90 * 60e3, now = Date.now, notify = macNotify }) {
+export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs = 600000, bgMaxMs = 90 * 60e3, retryMs = 60e3, giveUpMs = GIVE_UP_MS, now = Date.now, notify = macNotify }) {
   const talkArchive = createArchive({ dir: path.join(home, 'relay-history-unused') });   // 只按对话目录读（recent 带 home），不往这里写
   const history = [];
-  const timers = new Set();
-  // 持久化待回传的任务。发起方可休眠，主服务换进程后继续处理回传。
+  // 持久化待回传的任务。发起方可休眠，主服务换进程后继续处理回传；带 result 的是对方已经做完（或不再等）、还没送到发起方的。
   const openFile = path.join(home, 'relays-open.json'), openJobs = new Map();
   let saving = Promise.resolve();
   const saveOpen = () => (saving = saving.then(() => writeJson(openFile, [...openJobs.values()])).catch(e => console.error(`等回传的没记上：${e.message}`)));
+  const resend = new Map();   // tag → 隔一会儿再送的定时器
   const waking = new Set();
   let stopped = false;
 
@@ -51,11 +53,12 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const nodes = await tree.nodes();
     const byId = nodes.find(n => n.id === q);
     if (byId) return byId;
-    const byName = nodes.filter(n => n.name === q);
+    // 按名字、路径找时当无痕对话不存在（只认准确编号）
+    const open = nodes.filter(n => !n.hidden), byName = open.filter(n => n.name === q);
     if (byName.length === 1) return byName[0];
     if (byName.length > 1) throw Object.assign(new Error(`有多个叫「${q}」的对话，请改用编号：${byName.map(x => x.id).join('、')}`), { status: 400 });
     const byMap = new Map(nodes.map(n => [n.id, n]));
-    const byPath = nodes.filter(n => {
+    const byPath = open.filter(n => {
       const p = byMap.get(n.parent);
       return p && (`${p.name}/${n.name}` === q || `${p.name} › ${n.name}` === q);
     });
@@ -65,7 +68,8 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
 
   async function list() {
     const [nodes, live, book] = await Promise.all([tree.nodes(), liveSessions(), talks.all()]);
-    return nodes.filter(n => !n.missing).map(n => ({
+    // 无痕对话不列：别的对话的 Agent 不该顺手看到它；知道准确编号的照样能读、能发
+    return nodes.filter(n => !n.missing && !n.hidden).map(n => ({
       id: n.id,
       name: n.name,
       parent: n.parent,
@@ -127,7 +131,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
   async function waitDone(targetId, mark, startedAt, maxMs) {
     let lastPhase = 'run', lastReply = '';
     const graceMs = Math.min(10000, Math.max(pollMs * 4, 200));
-    while (!stopped && now() - startedAt <= maxMs) {
+    while (!stopped) {   // 重启后接着等的可能早就超时了，也至少看一眼做完没有
       const [live, r] = await Promise.all([liveSessions(), chat.term('agent/snapshot', { id: targetId }).catch(() => null)]);
       const phase = live.get(targetId)?.phase || '';
       if (phase) lastPhase = phase;
@@ -144,64 +148,110 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     return { done: false, ok: true, pending: true, phase: lastPhase, reply: lastReply };
   }
 
-  async function deliverReply(fromNode, targetNode, tag, result) {
-    const body = result.reply
-      ? result.reply
-      : (result.error ? `（未能顺利完成：${result.error}）` : '（对方已完成，详细内容可在对方对话中查看）');
+  // 把结果送回发起方；送到了回 true
+  async function deliverReply({ tag, from, to, toName, startedAt, result }) {
+    const head = `【跨对话回复 #${tag} 来自「${toName}」（id: ${to}）】`;
+    const body = result.reply || (result.error ? `（未能顺利完成：${result.error}）` : '（对方已完成，详细内容可在对方对话中查看）');
     const msg = [
-      `【跨对话回复 #${tag} 来自「${targetNode.name}」（id: ${targetNode.id}）】`,
+      head,
       '（这是此前跨对话派发任务的回传结果；除非用户另行要求，无需再反向回复对方）',
       '',
-      body,
+      result.timeout ? ['（还没做完，不再等了，结果看对方对话）', ...(result.reply ? ['对方目前说到：', result.reply] : [])].join('\n') : body,
     ].join('\n');
+    // 发起方不在了（归档了还能恢复）：先不送
+    if (!(await tree.nodes()).some(n => n.id === from && !n.missing)) return false;
     // 若发起方正在忙，稍微等它空闲再送入，不打断当前对话
     const deadline = now() + 60000;
     while (!stopped && now() < deadline) {
       const live = await liveSessions();
-      const ph = live.get(fromNode.id)?.phase || '';
+      const ph = live.get(from)?.phase || '';
       if (ph !== 'run' && ph !== 'ask') break;
       await sleep(Math.min(2000, pollMs * 2));
     }
     if (stopped) return false;
-    const ens = await chat.ensure(fromNode.id).catch(() => ({ ok: false }));
+    const ens = await chat.ensure(from).catch(() => ({ ok: false }));
     if (!ens?.ok || ens.kind !== 'chat') return false;
-    const sent = await chat.term('agent/send', { method: 'POST', id: fromNode.id, body: { text: msg } }).catch(() => null);
+    // 上回其实送进去了、只是没来得及记（主服务正好停了、回话丢了）：不再送一遍
+    if ((await snapshotOf(from)).items.some(x => x?.k === 'me' && String(x.text || '').startsWith(head) && !(x.at < startedAt))) return true;
+    const sent = await chat.term('agent/send', { method: 'POST', id: from, body: { text: msg } }).catch(() => null);
     return !!sent?.ok;
   }
 
-  function watchBackground({ rec, fromNode, targetNode, tag, mark, startedAt }) {
-    rec.callback = true;
-    if (fromNode) { openJobs.set(tag, { tag, from: fromNode.id, to: targetNode.id, mark, startedAt, hops: rec.hops, agent: rec.agent }); void saveOpen(); }
-    const job = (async () => {
-      try {
-        const res = await waitDone(targetNode.id, mark, startedAt, bgMaxMs);
-        rec.doneAt = now();
-        rec.status = res.done ? (res.ok ? 'done' : 'error') : 'timeout';
-        rec.firstLine = firstLine(res.reply || res.error || '');
-        if (fromNode && res.done) {
-          rec.delivered = await deliverReply(fromNode, targetNode, tag, res).catch(() => false);
-        }
-        if (res.done) notify(`${targetNode.name} → ${fromNode ? fromNode.name : '完成'}`, rec.firstLine || '跨对话任务已完成');
-      } finally {
-        timers.delete(job);
-        // 主服务正在退出的留着，起来接着等
-        if (!stopped && openJobs.delete(tag)) void saveOpen();
-      }
-    })();
-    timers.add(job);
+  // 送一次；没送成的留着，隔一会儿再送，太久了才作罢
+  async function handBack(job, rec) {
+    resend.delete(job.tag);
+    const ok = await deliverReply(job).catch(() => false);
+    if (!openJobs.has(job.tag) || (stopped && !ok)) return;
+    if (ok || now() - job.doneAt >= giveUpMs) {
+      rec.delivered = ok;
+      openJobs.delete(job.tag);
+      await saveOpen();
+      if (!ok) notify(`${job.toName} → ${job.from}`, '跨对话任务的结果一直没送回去，结果看对方对话');
+      return;
+    }
+    const wait = Math.min(RETRY_MAX, retryMs * 2 ** (job.tries || 0));
+    job.tries = (job.tries || 0) + 1;
+    const t = setTimeout(() => void handBack(job, rec), wait);
+    t.unref?.();
+    resend.set(job.tag, t);
+    await saveOpen();
   }
 
-  // 主服务起来时：接着等上次派出去、还没回传的
+  function watchBackground({ rec, fromNode, targetNode, tag, mark, startedAt, maxMs = bgMaxMs }) {
+    rec.callback = true;
+    const job = fromNode ? { tag, from: fromNode.id, to: targetNode.id, toName: targetNode.name, mark, startedAt, hops: rec.hops, agent: rec.agent } : null;
+    if (job) { openJobs.set(tag, job); void saveOpen(); }
+    void (async () => {
+      const res = await waitDone(targetNode.id, mark, startedAt, maxMs).catch(e => ({ done: true, ok: false, reply: '', error: String(e?.message || e) }));
+      // 主服务正在退出：没等到结果的留着，起来接着等
+      if (stopped && !res.done) return;
+      rec.doneAt = now();
+      rec.status = res.done ? (res.ok ? 'done' : 'error') : 'timeout';
+      rec.firstLine = firstLine(res.reply || res.error || '');
+      // 结果先记下再送：送到一半主服务停了，起来接着送
+      if (job) {
+        job.result = { reply: res.reply || '', error: res.error || '', ...(res.done ? {} : { timeout: true }) };
+        job.doneAt = rec.doneAt;
+        await saveOpen();
+        await handBack(job, rec);
+      }
+      if (res.done && !stopped) notify(`${targetNode.name} → ${fromNode ? fromNode.name : '完成'}`, rec.firstLine || '跨对话任务已完成');
+    })();
+  }
+
+  // 主服务起来时：上次派出去、还没回传的接着等，做完了没送到的接着送
   async function resume() {
+    const nodes = await tree.nodes().catch(() => null);
     for (const x of (await readJson(openFile, [])) || []) {
-      if (!x?.tag || openJobs.has(x.tag)) continue;
-      const [fromNode, targetNode] = await Promise.all([x.from, x.to].map(id => resolveNode(id).catch(() => null)));
-      if (!fromNode || !targetNode) continue;
-      const rec = { tag: x.tag, from: x.from, to: x.to, toName: targetNode.name, agent: x.agent || '', hops: x.hops || 1, status: 'run', at: x.startedAt, doneAt: 0, firstLine: '', callback: true };
+      if (!x?.tag || !x.from || openJobs.has(x.tag)) continue;
+      const target = nodes?.find(n => n.id === x.to), toName = target?.name || x.toName || x.to;
+      const rec = { tag: x.tag, from: x.from, to: x.to, toName, agent: x.agent || '', hops: x.hops || 1, status: 'run', at: x.startedAt, doneAt: 0, firstLine: '', callback: true };
       remember(rec);
-      watchBackground({ rec, fromNode, targetNode, tag: x.tag, mark: x.mark, startedAt: x.startedAt });
+      // 停着的时候对方被归档、删掉了：等不到了，照实说一声
+      if (!x.result && nodes && !target) Object.assign(x, { toName, result: { reply: '', error: '对方对话已经不在了' }, doneAt: now() });
+      if (x.result) {
+        Object.assign(rec, { status: x.result.timeout ? 'timeout' : x.result.error ? 'error' : 'done', doneAt: x.doneAt || now(), firstLine: firstLine(x.result.reply || x.result.error) });
+        const job = { ...x, doneAt: x.doneAt || now() };
+        openJobs.set(x.tag, job);
+        void handBack(job, rec);
+        continue;
+      }
+      // 停着的这段也算进了等的时间：至少再等两分钟，对话服务可能还在起
+      watchBackground({ rec, fromNode: { id: x.from, name: nodes?.find(n => n.id === x.from)?.name || x.from }, targetNode: { id: x.to, name: toName }, tag: x.tag, mark: x.mark, startedAt: x.startedAt, maxMs: Math.max(bgMaxMs, now() - x.startedAt + Math.min(bgMaxMs, 120e3)) });
     }
     await saveOpen();
+  }
+  // 对话换了编号：还没送到的跟着走（还在等结果的不让移动，见 isOpen）
+  async function remap(map) {
+    let hit = false;
+    for (const j of openJobs.values()) for (const k of ['from', 'to']) if (map[j[k]]) { j[k] = map[j[k]]; hit = true; }
+    if (hit) await saveOpen();
+  }
+  // 彻底删掉的对话：它的结果不留在本机
+  async function forget(ids) {
+    let hit = false;
+    for (const [tag, j] of openJobs) if (ids.includes(j.from) || ids.includes(j.to)) { clearTimeout(resend.get(tag)); resend.delete(tag); openJobs.delete(tag); hit = true; }
+    if (hit) await saveOpen();
   }
 
   async function send({ from = '', to = '', text = '', wait = false, callback, timeoutSec = 180, force = false, hops = 0 } = {}) {
@@ -318,5 +368,5 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     return false;
   }
 
-  return { list, read, send, resume, handle, relays: () => history.slice(), isBusy: id => waking.has(id), stopAll: () => { stopped = true; } };
+  return { list, read, send, resume, remap, forget, handle, relays: () => history.slice(), isBusy: id => waking.has(id), isOpen: id => [...openJobs.values()].some(j => !j.result && (j.from === id || j.to === id)), stopAll: () => { stopped = true; for (const t of resend.values()) clearTimeout(t); resend.clear(); } };
 }

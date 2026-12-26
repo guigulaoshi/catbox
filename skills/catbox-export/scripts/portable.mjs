@@ -2,8 +2,10 @@
 // 跨系统兼容层（macOS / Linux / Windows）：各系统真不一样、平台和模板都会碰到的几件事只写在这里，别处不直接判断 win32。
 // 不 import 任何本仓库的文件：模板和技能拷一份进自己目录（node platform/bin/portable-sync.mjs，清单在同目录 portable.json），
 // 导成独立仓库也能用；拷贝跟这份不一样，平台测试（test/portable.test.mjs）会拦下。平台自己经 lib/os.mjs 用它。
-// 收的几件事：是不是 Windows、PATH 叫什么、找命令、起命令（npm 这类 .cmd 要经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪。
-import { lstatSync, statSync } from 'node:fs';
+// 收的几件事：几个进程写同一个文件时排队（withFileLock）、是不是 Windows、PATH 叫什么、找命令、起命令（npm 这类 .cmd 要经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪、收一整棵进程（killTree）、改名盖过去被占着时重试（renameRetrySync）。
+import { execFileSync } from 'node:child_process';
+import { lstatSync, renameSync, statSync } from 'node:fs';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 export const IS_WIN = process.platform === 'win32';
@@ -65,3 +67,42 @@ export const ps1File = script => {
   const head = /^\s*param\((?:[^()]|\([^()]*\))*\)[^\n]*\n/.exec(script)?.[0] || '';
   return `\uFEFF${head}${PS_UTF8}\n${script.slice(head.length)}`.replace(/\r?\n/g, '\r\n');
 };
+
+// 几个进程（主服务、模板的服务）写同一个文件时排队：旁边建一个 <文件>.lock 目录当锁，做完删掉；
+// 拿着锁的进程没了（目录超过 10 秒没动）就当没人拿，等 5 秒还拿不到就报错。锁里只做读一遍、写一遍这样的短活
+export async function withFileLock(file, fn, { waitMs = 5000, staleMs = 10000 } = {}) {
+  const lock = `${file}.lock`, until = Date.now() + waitMs;
+  await mkdir(path.dirname(file), { recursive: true });
+  for (;;) {
+    try { await mkdir(lock); break; } catch (e) {
+      // Windows 上刚删掉的目录还在收尾时报 EPERM，跟有人拿着一样等
+      if (e.code !== 'EEXIST' && !(IS_WIN && e.code === 'EPERM')) throw e;
+      const at = (await stat(lock).catch(() => null))?.mtimeMs;
+      if (at && Date.now() - at > staleMs) { await rm(lock, { recursive: true, force: true }); continue; }
+      if (Date.now() > until) throw Object.assign(new Error('文件正被占着，稍后再试'), { code: 'ELOCKED' });
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+  try { return await fn(); } finally { await rm(lock, { recursive: true, force: true }); }
+}
+
+// 连同它开的子进程一起收：mac / Linux 收整个进程组（起的时候要 detached: true），Windows 用 taskkill /T（命令行程序收不到「请关闭」，只能 /F）
+export function killTree(pid, signal = 'SIGTERM') {
+  pid = Number(pid);
+  if (!(pid > 1)) return false;
+  if (IS_WIN) {
+    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); return true; } catch { /* 已经没了，或收不动：再直接收它自己 */ }
+  } else {
+    try { process.kill(-pid, signal); return true; } catch { /* 不是一组的头 */ }
+  }
+  try { process.kill(pid, signal); return true; } catch { return false; }
+}
+
+// 改名盖过去：Windows 上目标文件正被别的程序（杀毒、索引、另一个进程在读）短暂占着时会报 EPERM / EACCES / EBUSY，隔一会儿再试，最多等两秒左右；
+// 别的错和试完还不行的照样抛出去。别的系统上这几个错是真没权限，不等
+export function renameRetrySync(from, to, { tries = IS_WIN ? 10 : 1, doRename = renameSync, wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+  for (let i = 0; ; i++) {
+    try { return doRename(from, to); }
+    catch (e) { if (!['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) || i >= tries - 1) throw e; wait(Math.min(300, 30 * 2 ** i)); }
+  }
+}

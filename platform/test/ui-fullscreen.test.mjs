@@ -185,10 +185,35 @@ test('页面里的视频自己按全屏：外壳不把它退掉，它退了也�
   } finally { await page.close(); await s.close(); }
 });
 
+test('全屏避让挖孔区：外壳把安全区发给全屏的那一页，转屏跟着变，退出归零；外壳自己带页签的由外壳让开', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const s = await setup(), ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }), page = await ctx.newPage();
+  await ctx.addInitScript(() => { if (window !== top) { window.__safe = []; addEventListener('message', e => { if (e.data?.catbox === 'safe') window.__safe.push([e.data.top, e.data.right, e.data.bottom, e.data.left, e.data.exit].join()); }); } });
+  const game = () => page.frames().find(f => f.parentFrame() && f.url().includes('/svc/') || /:\d+\/\?/.test(f.url()) && f.parentFrame()), last = async v => { for (let i = 0; i < 100; i++) { if (await game()?.evaluate(() => window.__safe.at(-1)) === v) return; await new Promise(r => setTimeout(r, 30)); } assert.fail(`没等到 ${v}：${await game()?.evaluate(() => window.__safe.join(' | '))}`); };
+  try {
+    const cdp = await ctx.newCDPSession(page), insets = i => cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, right: 0, bottom: 0, left: 0, ...i } });
+    await page.goto(s.base);
+    await page.click('.node[data-id="game"] .name');
+    await page.evaluate(() => [...document.querySelectorAll('#mtop .mtop-tabs button')].at(-1).click());
+    await page.waitForFunction(() => [...document.querySelectorAll('#views iframe')].some(f => f.checkVisibility() && !f.dataset.loading));
+    await insets({ top: 42 });
+    await page.click('#mtop-full');
+    await last('42,0,0,0,42');
+    await insets({ left: 42 });
+    await last('0,0,0,42,42');
+    await page.click('#full-exit');
+    await last('0,0,0,0,0');
+    const css = await readFile(path.join(plat, 'web', 'shell.css'), 'utf8');
+    assert.match(css, /\.stack > \.full:not\(iframe\) \{[^}]*padding: env\(safe-area-inset-top\)/);
+  } finally { await ctx.close(); await s.close(); }
+});
+
 test('安卓壳方向：手机平时锁定竖屏、平板不锁，进全屏自由转向、退全屏还原', async () => {
   const src = await readFile(path.join(plat, 'android', 'src', 'local', 'catbox', 'workbench', 'MainActivity.java'), 'utf8');
   assert.match(src, /smallestScreenWidthDp\s*>=\s*600[\s\S]*SCREEN_ORIENTATION_UNSPECIFIED[\s\S]*SCREEN_ORIENTATION_PORTRAIT/);
   assert.match(src, /onCreate\([^)]*\)[\s\S]{0,200}setRequestedOrientation\(defaultOrientation\(\)\)/);
+  // 铺进挖孔区要带 LAYOUT_FULLSCREEN；退出后网页的安全区要明确归零，不然留双倍空白
+  assert.match(src, /FULL_FLAGS = [^;]*SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN/);
+  assert.match(src, /if \(!on && web != null\)[^\n]*dispatchApplyWindowInsets\(/);
   assert.match(src, /setFull\(boolean on\)[\s\S]{0,200}SCREEN_ORIENTATION_FULL_SENSOR\s*:\s*defaultOrientation\(\)/);
 });
 

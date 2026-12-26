@@ -25,9 +25,10 @@ The work is done by the agent CLIs you already use (Claude Code, Codex, Antigrav
 |---|---|---|---|
 | Code | Programs and general methods, without personal preferences or personal information | `platform/`, `templates/`, `skills/` | A Git repository |
 | Personal data | Irreplaceable: context, docs, todos, schedules, chat history, generated pages and drafts; the chat list and archived chats | `chats/` (CatBox's own in `chats/.catbox/`) | Hourly incremental snapshots (`platform/bin/snapshot.mjs`, stored on Google Drive or a folder you pick in Settings › Connections › Backup & Repository; or pick your own whole-computer backup such as Time Machine) |
-| Replaceable | Keys and sign-ins, paired devices, logs, caches, dependencies, models, build output, media that already lives elsewhere | `runtime/`, `tools/`, each chat's `.local/` | Not backed up |
+| Replaceable | Keys and sign-ins, paired devices, logs, caches, dependencies, models, build output, media that already lives elsewhere; every video file (matched by extension, finished cuts included, so keep your own copy) | `runtime/`, `tools/`, each chat's `.local/` | Not backed up |
 
 - A chat's `.local/` holds replaceable things; a template lists anything irreplaceable in there under `backup.keep` in `template.json`, and snapshots include it.
+- **Incognito exception**: chats created in incognito mode (`hidden: true` + `.catbox-nobackup`, inherited by child chats) are excluded from snapshots and the archive bin; deleting them permanently erases local files and caches immediately.
 - Keys live only in `runtime/`: never in Git or snapshots, and never served by the file viewer. If lost, re-authorize in Settings › Connections.
 
 ## 4. Rule boundaries and prompts

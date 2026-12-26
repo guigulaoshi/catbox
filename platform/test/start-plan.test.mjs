@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { goneScript, holdsBack, mustLeaveTree, stale, underAny } from '../lib/start-plan.mjs';
+import { busySessions, goneScript, holdsBack, NO_ANSWER, mustLeaveTree, stale, underAny } from '../lib/start-plan.mjs';
 import { createServer } from 'node:http';
 import { waitingProbe } from '../chat-server.mjs';
 
@@ -55,7 +55,9 @@ test('Windows 上在对话里重启、停对话服务：起停脚本先挪出对
   // 每处收对话服务、或在树里干等这一轮之前都先挪
   const src = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'start.mjs'), 'utf8');
   const body = src.slice(src.indexOf('let cmd = process.argv[2]'));
-  for (const m of body.matchAll(/await stop\(cport\)|for \(let i = 0; i < 300 && busy\.length/g)) {
+  const spots = [...body.matchAll(/await stop\(cport\)|for \(const until = [^;]+; busy\.length/g)];
+  assert.ok(spots.some(m => m[0].startsWith('for')) && spots.some(m => m[0].startsWith('await')), '收对话服务和等空下来的地方都认得出');
+  for (const m of spots) {
     const before = body.slice(Math.max(0, body.lastIndexOf('\n}', m.index)), m.index);
     assert.match(before, /leaveTree\(\)/, `「${m[0]}」之前没先挪出进程树`);
   }
@@ -108,4 +110,62 @@ test('收闲着的对话：后台命令在等的不收，只等别的对话回�
     assert.equal(await probe('c'), false);
     assert.equal(await waitingProbe('http://127.0.0.1:1')('a'), true);
   } finally { srv.close(); }
+});
+
+test('busySessions：服务没在跑才算没人忙；卡住、出错、问不到在不在等，都当在忙不打断', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-busy-'));
+  let mode = 'ok', wait = 'ok';
+  const chat = createServer((req, res) => { if (mode === 'hang') return; res.writeHead(mode === 'ok' ? 200 : 500); res.end(JSON.stringify({ sessions: [{ id: 'a', phase: 'run' }, { id: 'b', phase: 'done' }, { id: 'me', phase: 'run' }] })); });
+  const main = createServer((req, res) => { res.writeHead(wait === 'ok' ? 200 : 500); res.end('{"items":[]}'); });
+  await Promise.all([chat, main].map(s => new Promise(r => s.listen(0, '127.0.0.1', r))));
+  const ask = () => busySessions({ home, port: main.address().port, self: 'me', tries: 2, waitMs: 80 });
+  try {
+    assert.deepEqual(await ask(), [], '没登记：没在跑');
+    await mkdir(path.join(home, 'run'));
+    await writeFile(path.join(home, 'run', 'term.json'), JSON.stringify({ port: chat.address().port, token: 't' }));
+    assert.deepEqual(await ask(), ['a']);
+    wait = 'bad'; assert.deepEqual(await ask(), ['a', 'b']);
+    for (mode of ['hang', 'bad']) assert.deepEqual(await ask(), [NO_ANSWER], mode);
+    chat.closeAllConnections(); await new Promise(r => chat.close(r));
+    assert.deepEqual(await ask(), [], '连接被拒：服务真没了');
+    // 对话服务在、主服务没在跑：问不到 b 在不在后台等，当在忙
+    mode = 'ok'; wait = 'ok';
+    await new Promise(r => chat.listen(0, '127.0.0.1', r));
+    await writeFile(path.join(home, 'run', 'term.json'), JSON.stringify({ port: chat.address().port, token: 't' }));
+    const gone = main.address().port; main.closeAllConnections(); await new Promise(r => main.close(r));
+    assert.deepEqual(await busySessions({ home, port: gone, self: 'me', tries: 2, waitMs: 80 }), ['a', 'b']);
+  } finally { for (const s of [chat, main]) { s.closeAllConnections(); s.close(); } await rm(home, { recursive: true, force: true }); }
+});
+
+test('应用包里的那套：外壳给的数据目录记下来，对话里重启时补回；别的代码、已经有的不动', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-inst-'));
+  const { readInstanceEnv, writeInstanceEnv } = await import('../lib/instance-env.mjs');
+  try {
+    writeInstanceEnv({ home, plat: '/app/platform', env: { CATBOX_CHATS: '/u/chats', CATBOX_BUNDLED: '1', PATH: 'x' } });
+    assert.deepEqual(readInstanceEnv({ home, plat: '/app/platform', env: {} }), { CATBOX_CHATS: '/u/chats', CATBOX_BUNDLED: '1' });
+    assert.deepEqual(readInstanceEnv({ home, plat: '/别处/platform', env: {} }), {});
+    assert.deepEqual(readInstanceEnv({ home, plat: '/app/platform', env: { CATBOX_CHATS: '/x' } }), {});
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('重启对话服务先请它自己退；对话服务发现端口上已经有一份就不起、不收别人的 Agent；关机不算崩溃', async () => {
+  const plat = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const [start, chat, main] = await Promise.all(['bin/start.mjs', 'chat-server.mjs', 'app/main.mjs'].map(f => readFile(path.join(plat, f), 'utf8')));
+  assert.match(start, /askChatQuit\([^\n]*await stop\(cport\)/);
+  assert.ok(chat.indexOf('if (taken)') > 0 && chat.indexOf('if (taken)') < chat.indexOf('reapStale(pids)'));
+  assert.match(main, /'session-end', \(\) => \{[^\n]*markCleanExit/);
+});
+
+test('重开外壳的脚本：旧的没退出就报错，不接着打开', { skip: process.platform !== 'darwin' && '只有 Mac 用' }, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-reopen-')), { chmod } = await import('node:fs/promises'), { spawnSync } = await import('node:child_process');
+  const fake = async (name, body) => { await writeFile(path.join(dir, name), `#!/bin/sh\n${body}\n`); await chmod(path.join(dir, name), 0o755); };
+  try {
+    await fake('osascript', 'exit 0'); await fake('curl', 'echo "{}"'); await fake('sleep', 'exit 0'); await fake('pgrep', 'exit 0'); await fake('open', `touch ${dir}/opened`);
+    const run = () => spawnSync('/bin/zsh', ['-f', path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'reopen-app.sh'), '/x/CatBox.app'], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert.equal(run().status, 1);
+    await assert.rejects(readFile(path.join(dir, 'opened')));
+    await fake('pgrep', 'exit 1');
+    assert.equal(run().status, 0);
+    await readFile(path.join(dir, 'opened'));
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

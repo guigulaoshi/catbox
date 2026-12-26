@@ -6,7 +6,10 @@
     '配对码不对或过期了': 'Wrong or expired code', '密码不对': 'Wrong password',
     '密码错太多次，请稍后再试': 'Too many attempts, try again later', '连不上猫窝': "Can't reach CatBox",
   };
-  const en = /^en/i.test(new URLSearchParams(location.search).get('lang') || navigator.language || '');
+  const qLang = new URLSearchParams(location.search).get('lang');
+  const sLang = (() => { try { return localStorage.getItem('catbox.lang'); } catch { return ''; } })();
+  const pickLang = (qLang === 'zh' || qLang === 'en') ? qLang : ((sLang === 'zh' || sLang === 'en') ? sLang : (/^zh\b/i.test(navigator.language || '') ? 'zh' : 'en'));
+  const en = pickLang === 'en';
   const t = s => (en ? EN[s] || s : s);
   if (en) { document.documentElement.lang = 'en'; document.title = 'CatBox'; }
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = t(e.dataset.t);
@@ -22,10 +25,28 @@
   const pin = document.getElementById('pin'), pw = document.getElementById('pw'), pwWrap = document.getElementById('pw-wrap');
   const tabs = document.getElementById('tabs'), tabPw = document.getElementById('tab-pw'), tabPin = document.getElementById('tab-pin');
   const eye = document.getElementById('eye'), go = document.getElementById('go'), err = document.getElementById('err');
-  let mode = 'pin';
+  let mode = 'pin', lockUntil = 0, lockTimer = 0;
 
   const syncGo = () => {
-    go.disabled = mode === 'pw' ? !pw.value.trim() : pin.value.length !== 6;
+    const locked = mode === 'pw' && lockUntil > Date.now();
+    go.disabled = locked || (mode === 'pw' ? !pw.value.trim() : pin.value.length !== 6);
+  };
+  const showLock = () => {
+    const left = Math.ceil((lockUntil - Date.now()) / 1000);
+    if (left <= 0) {
+      clearInterval(lockTimer); lockTimer = 0; lockUntil = 0;
+      if (mode === 'pw') err.textContent = '';
+      syncGo();
+      return;
+    }
+    if (mode === 'pw') err.textContent = en ? `Too many attempts, try again in ${left}s` : `密码错太多次，请 ${left} 秒后再试`;
+    syncGo();
+  };
+  const startLock = sec => {
+    clearInterval(lockTimer);
+    lockUntil = Date.now() + Math.max(1, Math.min(300, Number(sec) || 60)) * 1000;
+    showLock();
+    lockTimer = setInterval(showLock, 1000);
   };
   const setMode = next => {
     mode = next;
@@ -57,17 +78,18 @@
   });
 
   pin.addEventListener('input', () => { pin.value = pin.value.normalize('NFKC').replace(/\D/g, '').slice(0, 6); syncGo(); err.textContent = ''; });
-  pw.addEventListener('input', () => { syncGo(); err.textContent = ''; });
+  pw.addEventListener('input', () => { syncGo(); if (lockUntil <= Date.now()) err.textContent = ''; });
   document.getElementById('f').addEventListener('submit', async e => {
     e.preventDefault();
     if (mode === 'pw') {
-      if (!pw.value.trim()) return;
+      if (!pw.value.trim() || lockUntil > Date.now()) return;
       go.disabled = true;
       try {
         const r = await fetch('/api/devices/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ password: pw.value }) });
         const j = await r.json().catch(() => ({}));
         if (r.ok && j.ok) { location.replace(j.to || '/'); return; }
-        err.textContent = t(r.status === 429 ? '密码错太多次，请稍后再试' : (j.error || '密码不对'));
+        if (r.status === 429) { startLock(j.retryAfter); pw.value = ''; return; }
+        err.textContent = t(j.error || '密码不对');
       } catch { err.textContent = t('连不上猫窝'); }
       pw.value = ''; pw.focus(); syncGo();
       return;

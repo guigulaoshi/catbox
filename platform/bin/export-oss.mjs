@@ -8,12 +8,15 @@
 //
 // 用法：node bin/export-oss.mjs <目标根目录>                 全部清单各导一份到 <目标根目录>/<repo>/
 //       node bin/export-oss.mjs <repo 名> <目标目录>          只导一个
+//       node bin/export-oss.mjs --skill <技能名> <目标目录>   导出单个技能，只带 Git 跟踪的文件
 //       node bin/export-oss.mjs --list                         列出所有清单
-// 目标目录已存在时保留其中的 .git（方便在已克隆的公开仓库里看 diff），其余内容整体替换。
+// 目标目录已存在时保留其中的 .git（方便在已克隆的公开仓库里看 diff），其余内容整体替换；
+// 单个技能的目标目录可能是任何地方：里面有不是上次导出的东西就停下，不删。
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, readlinkSync, symlinkSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { homeDir } from '../lib/home.mjs';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
@@ -33,11 +36,12 @@ export function findManifests(base = root) {
   return out;
 }
 
-function tracked(base) {
+// others：没跟踪但没被忽略的也算（清单导出从独立工作树来，里面本来就没有）
+function tracked(base, { others = true } = {}) {
   try {
-    const out = execFileSync('git', ['-C', base, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
+    const out = execFileSync('git', ['-C', base, 'ls-files', '-z', '--cached', ...(others ? ['--others', '--exclude-standard'] : []), '--', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
     const files = out.split('\0').filter(Boolean);
-    if (files.length) return files.filter(f => existsSync(path.join(base, f)) || isLink(path.join(base, f)));
+    if (files.length || !others) return files.filter(f => existsSync(path.join(base, f)) || isLink(path.join(base, f)));
   } catch { /* 不在 Git 里 */ }
   const walk = (dir, rel = '') => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
     const r = rel ? `${rel}/${e.name}` : e.name;
@@ -47,6 +51,7 @@ function tracked(base) {
   return walk(base);
 }
 export const GITATTRIBUTES = '* text=auto eol=lf\n*.cmd text eol=crlf\n*.bat text eol=crlf\n';
+const place = (from, to) => { mkdirSync(path.dirname(to), { recursive: true }); if (isLink(from)) symlinkSync(readlinkSync(from), to); else cpSync(from, to); };
 const isLink = p => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 export function exportPack(m, dest, base = root) {
@@ -68,11 +73,7 @@ export function exportPack(m, dest, base = root) {
       // 在排除名单里的跳过；除非这条 include 本身就点名要排除区里的东西（如 platform/oss/root）
       const hit = excludes.find(x => srcRel === x || srcRel.startsWith(x + '/'));
       if (hit && !(fromRel === hit || fromRel.startsWith(hit + '/'))) continue;
-      const to = path.join(repoRoot, inc.to || fromRel, f);
-      mkdirSync(path.dirname(to), { recursive: true });
-      const from = path.join(base, srcRel);
-      if (isLink(from)) symlinkSync(readlinkSync(from), to);
-      else cpSync(from, to);
+      place(path.join(base, srcRel), path.join(repoRoot, inc.to || fromRel, f));
       count++;
     }
   }
@@ -81,6 +82,28 @@ export function exportPack(m, dest, base = root) {
   if (!existsSync(attrs)) { writeFileSync(attrs, GITATTRIBUTES); count++; }
   return { repo: m.repo, dest: repoRoot, files: count, findings: scan(repoRoot) };
 }
+
+// 导出单个技能到 dest。上次导出了哪些文件记在 book（{ 目标目录: [文件] }）：只换掉这些，目录里还有别的（.git 除外）就停下
+export function exportSkill(name, dest, { skillsDir = process.env.CATBOX_SKILLS || path.join(root, 'skills'), book = path.join(homeDir(platformDir), 'skill-exports.json') } = {}) {
+  const src = path.join(skillsDir, name), to = path.resolve(dest);
+  if (!name || /[\\/]|^\.+$/.test(name) || !existsSync(src)) throw new Error(`找不到技能目录：${src}`);
+  const real = realpathSync(src), files = tracked(real, { others: false }).filter(f => !SKIP.test(f));
+  if (!files.length) throw new Error(`${src} 里没有 Git 跟踪的文件：先提交再导出`);
+  const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep), at = existsSync(to) ? realpathSync(to) : to;
+  if (inside(at, real) || inside(real, at)) throw new Error('导出目录不能和技能目录套在一起');
+  let books = {}; try { books = JSON.parse(readFileSync(book, 'utf8')) || {}; } catch { /* 还没导出过 */ }
+  const last = new Set(books[at] || []), there = existsSync(at) ? listFiles(at) : [], foreign = there.filter(f => !last.has(f));
+  if (foreign.length) throw new Error(`${to} 里有不是上次导出的东西（${foreign.slice(0, 3).join('、')}${foreign.length > 3 ? ' 等' : ''}）：换一个空目录，或自己先挪开`);
+  for (const f of there) rmSync(path.join(at, f), { force: true });
+  for (const f of files) place(path.join(real, f), path.join(at, f));
+  mkdirSync(path.dirname(book), { recursive: true });
+  writeFileSync(book, JSON.stringify({ ...books, [realpathSync(at)]: files }));
+  return { dest: to, files: files.length, findings: scan(at) };
+}
+const listFiles = (dir, rel = '') => readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap(e => {
+  const r = rel ? `${rel}/${e.name}` : e.name;
+  return r === '.git' || e.name === '.DS_Store' ? [] : e.isDirectory() ? listFiles(dir, r) : [r];
+});
 
 // 导出后的体检：私钥、常见令牌格式、本机用户目录绝对路径、个人邮箱
 // files：只查这几个（相对 dir，导出测试只查会发出去的）；ignore：含其中一段的行不报（看过确认没问题的，如测试里的假凭据）
@@ -120,10 +143,19 @@ export function scan(dir, { files = null, ignore = [] } = {}) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
+  if (args[0] === '--skill') {
+    if (!args[1] || !args[2]) { console.error('用法：export-oss --skill <技能名> <目标目录>'); process.exit(1); }
+    try {
+      const r = exportSkill(args[1], args[2]);
+      console.log(`已导出技能 ${args[1]}：${r.files} 个文件 → ${r.dest}`);
+      for (const f of r.findings) console.log(`  需要看一眼 ${f}`);
+    } catch (e) { console.error(e.message); process.exit(1); }
+    process.exit(0);
+  }
   const all = findManifests();
   if (args[0] === '--list' || !args.length) {
     for (const m of all) console.log(`${m.repo}\t${path.relative(root, m.file)}`);
-    if (!args.length) console.error('用法：export-oss <目标根目录> | <repo 名> <目标目录> | --list');
+    if (!args.length) console.error('用法：export-oss <目标根目录> | <repo 名> <目标目录> | --skill <技能名> <目标目录> | --list');
     process.exit(args.length ? 0 : 1);
   }
   const [a, b] = args;

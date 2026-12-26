@@ -312,7 +312,9 @@ export function createWaiting({ cluster, liveTests = () => ({}), term = null, ex
     if (url.pathname === '/api/chat/waiting') {
       const id = url.searchParams.get('id') || '';
       if (!id) { send(400, { error: '缺对话编号' }); return true; }
-      const snap = await cluster.snapshot(id).catch(() => ({ nodes: [] }));
+      // 进程表没拿到：说不知道，不说成没活（问的一方据此决定收不收对话）
+      const snap = await cluster.snapshot(id).catch(() => null);
+      if (!snap) { send(503, { error: '暂时查不到后台在做什么' }); return true; }
       send(200, { items: waitingOf(snap.nodes, id, liveTests(), locks(), extra()) });
       return true;
     }
@@ -320,9 +322,10 @@ export function createWaiting({ cluster, liveTests = () => ({}), term = null, ex
       const id = url.searchParams.get('id') || '';
       if (!id) { send(400, { error: '缺对话编号' }); return true; }
       const [snap, fg] = await Promise.all([
-        cluster.snapshot(id).catch(() => ({ nodes: [] })),
+        cluster.snapshot(id).catch(() => null),
         term ? term('agent/snapshot', { id, wait: 3000 }).then(r => (r?.ok ? r.json().catch(() => null) : null)).catch(() => null) : null,
       ]);
+      if (!snap) { send(503, { error: '暂时查不到后台在做什么' }); return true; }
       const items = await waitingDetail({ nodes: snap.nodes, id, liveTests: liveTests(), fg, expect, brief: url.searchParams.get('brief') === '1', locks: locks(), extra: extra() });
       send(200, { items, at: Date.now() });
       return true;

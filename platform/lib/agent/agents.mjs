@@ -80,6 +80,7 @@ export async function findModels({ agyWait = 8000, agyHold = agyHeld, codexCache
     const settle = v => { if (done) return; done = true; clearTimeout(timer); resolve(v); };
     const child = spawnCommand(agy, ['models'], { stdio: ['ignore', 'pipe', 'ignore'], env: withPath(process.env) });
     const timer = setTimeout(() => { child.kill(); agyHold.until = Date.now() + 30 * 60000; settle(''); }, agyWait);
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', d => { got += d; });
     child.on('error', () => settle(''));
     child.on('exit', code => { if (code !== 0) settle(''); else setTimeout(() => settle(got), 300); });
@@ -222,6 +223,7 @@ export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpd
     const timer = setTimeout(() => { job.kill(); finish(reject, new Error(`${Math.round(timeoutMs / 60e3)} 分钟没答`)); }, timeoutMs);
     job.stdout.setEncoding('utf8');
     job.stderr.setEncoding('utf8');
+    job.stdout.setEncoding('utf8'); job.stderr.setEncoding('utf8');
     job.stdout.on('data', d => { if (out.length < MAX_OUTPUT) out += d; });
     job.stderr.on('data', d => { err = (err + d).slice(-2000); });
     job.on('error', e => finish(reject, new Error(e.code === 'ENOENT' ? `找不到命令 ${argv[0]}` : e.message)));
@@ -292,7 +294,10 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
     const found = await finding;
     return Object.fromEntries(Object.entries(TUNES).map(([id, t]) => { const models = t.models || found[id]; return [id, models ? { ...t, models: byPrice(models) } : t]; }));
   };
-  const read = async () => (await store.read(null)) || { current: 'claude', overrides: {}, custom: [] };
+  const orNew = cfg => cfg || { current: 'claude', overrides: {}, custom: [] };
+  const read = async () => orNew(await store.read(null));
+  // 要写回的读法：存的地方分得出「没有」和「读不了、坏了」的，后者停下，不拿默认的盖掉
+  const readToWrite = async () => orNew(await (store.readStrict || store.read)(null));
   const listOf = cfg => [...BUILTIN_AGENTS.filter(a => has(a)).map(a => ({ ...a, builtin: true, defaultCommand: withTune(a.command, a.id, cfg.tune?.[a.id]), command: withTune(cfg.overrides?.[a.id] || a.command, a.id, cfg.tune?.[a.id]) })), ...(cfg.custom || []).map(a => ({ ...a, builtin: false }))];
   const current = async () => { const cfg = await read(), list = listOf(cfg); return list.find(a => a.id === cfg.current) || list[0]; };
   const ask = async (prompt, opts) => { const cur = await current(); if (!cur) throw new Error('没有可用的 Agent'); return runner(cur.command, prompt, opts); };
@@ -383,7 +388,7 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
   let saveQ = Promise.resolve();
   function save(value) {
     const next = saveQ.catch(() => {}).then(async () => {
-      const cfg = merge(await read(), value || {});
+      const cfg = merge(await readToWrite(), value || {});
       await store.write(cfg);
       return await view(cfg);
     });

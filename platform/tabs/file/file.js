@@ -133,14 +133,17 @@ async function openFile(filePath) {
   box.replaceChildren(...nodes);
 }
 
+let copied = 0;
 $('copy').onclick = async () => {
   const txt = $('path').textContent || curPath;
   if (!txt) return;
   try {
     await navigator.clipboard.writeText(txt);
-    const btn = $('copy'), old = btn.textContent;
+    const btn = $('copy');
+    btn.dataset.was ??= btn.textContent;   // 连点时不把「已复制」当成原来的字
     btn.textContent = window.catboxT ? window.catboxT('已复制') : '已复制';
-    setTimeout(() => { btn.textContent = old; }, 1200);
+    clearTimeout(copied);
+    copied = setTimeout(() => { btn.textContent = btn.dataset.was; }, 1200);
   } catch { /* ignore */ }
 };
 

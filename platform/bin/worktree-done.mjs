@@ -28,6 +28,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 1. 合回 main
 const merge = !flags.includes('--no-merge');
+let changed = [];
 if (merge) {
   if (git('rev-parse', '--abbrev-ref', 'HEAD') !== 'main') { console.error(`${main} 现在不在 main 上，先切回去`); process.exit(1); }
   const checkWorktree = expected => {
@@ -43,6 +44,7 @@ if (merge) {
   const touched = git('diff', '--name-only', `main...${name}`).split('\n').filter(Boolean);
   const toPromote = [];
   let testHomeDir = '';
+  changed = touched;
   if (!flags.includes('--no-test') && existsSync(path.join(wt, 'platform', 'bin', 'test.mjs'))) {
     const wplat = path.join(wt, 'platform'), home = testHome(wplat);
     testHomeDir = home;
@@ -142,3 +144,7 @@ if (merge && existsSync(path.join(main, 'platform', 'core', 'android-update.mjs'
     if (r?.built) console.log(`已本地刷新安卓正式包（versionCode=${r.versionCode}）`);
   } catch (e) { console.error(`本地刷新安卓正式包未完成：${e.message}`); }
 }
+// 6. 网页一合回就生效，服务要重启才换：改到服务端的写明要跑哪条，不然新网页配旧服务，新接口都是 404
+const chatSide = changed.some(f => /^platform\/(?:chat-server\.mjs|lib\/(?:agent|term)\/.*\.mjs)$/.test(f));
+const mainSide = changed.some(f => /^platform\/(?:server\.mjs|core\/.*|lib\/[^/]+\.mjs)$/.test(f));
+if (merge && (chatSide || mainSide)) console.log(`⚠️ 改到了服务端，正式版还在跑旧代码，现在就重启：platform/scripts/start.sh ${chatSide ? 'all --wait' : 'main'}`);

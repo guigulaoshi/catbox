@@ -110,12 +110,9 @@ test('技能管理与模板挂载：区分模板与工具技能、继承模板�
     await mkdir(path.join(skillsDir, 'tripcat', '.catbox'), { recursive: true });
     await writeFile(path.join(skillsDir, 'tripcat', '.catbox', 'secret.txt'), 'private');
     const outDir = path.join(top, 'oss-tripcat');
-    // 导出脚本是 zsh 写的，只在 Mac / Linux 上跑
-    if (process.platform !== 'win32') {
-      await new Promise((resolve, reject) => execFile('/bin/zsh', [path.join(platRoot, 'scripts/export-oss.sh'), '--skill', 'tripcat', outDir], { env: { ...process.env, CATBOX_SKILLS: skillsDir } }, err => (err ? reject(err) : resolve())));
-      assert.equal(await readFile(path.join(outDir, 'SKILL.md'), 'utf8').then(s => s.includes('Tripcat'), () => false), true);
-      assert.equal(await stat(path.join(outDir, '.catbox')).then(() => true, () => false), false, '导出产物不应包含私有 .catbox 目录');
-    }
+    await new Promise((resolve, reject) => execFile(process.execPath, [path.join(platRoot, 'bin/export-oss.mjs'), '--skill', 'tripcat', outDir], { env: { ...process.env, CATBOX_SKILLS: skillsDir, CATBOX_HOME: home } }, err => (err ? reject(err) : resolve())));
+    assert.equal(await readFile(path.join(outDir, 'SKILL.md'), 'utf8').then(s => s.includes('Tripcat'), () => false), true);
+    assert.equal(await stat(path.join(outDir, '.catbox')).then(() => true, () => false), false, '导出产物不应包含私有 .catbox 目录');
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

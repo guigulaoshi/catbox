@@ -14,15 +14,21 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IS_WIN, killTree, portPids, processRows, spawnAway, withPath } from '../lib/os.mjs';
+import { alive, IS_MAC, IS_WIN, killTree, portPids, processRows, spawnAway, withPath } from '../lib/os.mjs';
 import { homeTag } from '../lib/home-tag.mjs';
 import { foreign } from '../lib/own-port.mjs';
-import { busySessions, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
+import { busySessions, otherInstance, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
 import { homeDir } from '../lib/home.mjs';
+import { askDesk } from '../lib/start-desk.mjs';
+import { askChatQuit } from '../core/down-plan.mjs';
+import { readInstanceEnv, writeInstanceEnv } from '../lib/instance-env.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(plat);
 const home = homeDir(plat);
+// 应用包里的那套：数据目录是外壳给的，对话里的 Agent 环境里没有，从外壳记下的补回来，不然新服务会把对话目录认到应用包里
+if (process.env.CATBOX_FROM_SHELL === '1' && process.env.CATBOX_CHATS) try { writeInstanceEnv({ home, plat, env: process.env }); } catch { /* 记不下：照旧起 */ }
+for (const [k, v] of Object.entries(readInstanceEnv({ home, plat }))) process.env[k] ||= v;
 const port = Number(process.env.CATBOX_PORT || 4500), cport = Number(process.env.CATBOX_CHAT_PORT || 4501);
 const up = p => new Promise(r => { const s = net.connect({ host: '127.0.0.1', port: p }); const done = ok => { s.destroy(); r(ok); }; s.setTimeout(800, () => done(false)); s.once('connect', () => done(true)); s.once('error', () => done(false)); });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -55,6 +61,13 @@ async function leaveTree() {
 
 const downAll = own => { try { execFileSync(process.execPath, [path.join(plat, 'bin', 'down.mjs'), ...(own ? ['--own'] : [])], { stdio: 'inherit', env: { ...process.env, CATBOX_HOME: home }, windowsHide: true }); } catch { /* 收不干净的下面再按端口收一遍 */ } };
 
+{
+  const mine = otherInstance(process.env, port);
+  if (mine && !['--help', '-h'].includes(process.argv[2])) {
+    console.error(`这段对话属于端口 ${mine} 上的那套猫窝，这条命令会动到端口 ${port} 上的另一套，没有执行。要重启它自己那套，带上它的 CATBOX_HOME、CATBOX_PORT=${mine}、CATBOX_CHAT_PORT 再跑`);
+    process.exit(2);
+  }
+}
 let cmd = process.argv[2] || '';
 const flag = process.argv[3] || '';
 const VALID_CMDS = new Set(['', 'stop', 'restart', 'down', 'boot', 'fresh', 'main', 'all']);
@@ -97,14 +110,15 @@ if (cmd === 'all') {
     if (busy.length && (flag === '--wait' || process.argv[2] === 'fresh')) {
       await leaveTree();   // 等的就是调这条命令的这一轮干完：在树里等会互相等死
       console.error(`等待运行中的对话结束：${busy.join('、')}`);
-      for (let i = 0; i < 300 && busy.length; i++) { await sleep(2000); busy = await busySessions({ home, port, self }); }
+      for (const until = Date.now() + 600e3; busy.length && Date.now() < until;) { await sleep(2000); busy = await busySessions({ home, port, self }); }
     }
     if (busy.length) { console.error(`以下对话正在运行或在后台等着，暂不重启对话服务（加 --wait 等待空闲再重启，或 --force 强制重启）：${busy.join('、')}`); process.exit(1); }
   }
   await leaveTree();
   markRestarting();
   markCaller();
-  await stop(port); await stop(cport);
+  // 先请对话服务自己退：Windows 上从外面只能硬杀，记不下正在干活的是哪几段，重启后就接不上
+  await stop(port); await askChatQuit({ home, port: cport, isUp: up }); await stop(cport);
 }
 // 端口上还是目录挪走前（或删掉的工作树里）的旧进程：收掉，换成这一份
 for (const [p, name] of [[cport, 'chat-server.mjs'], [port, 'server.mjs']]) {
@@ -122,10 +136,15 @@ if (takenBefore) {
   console.error(`端口 ${port} 被${takenBefore.otherCatbox ? '另一套猫窝' : '别的程序'}占着，这一套没起来。先停掉它，或设环境变量 CATBOX_PORT（还有 CATBOX_CHAT_PORT、CATBOX_SITE_PORT）换几个没人用的端口再跑。`);
   process.exit(1);
 }
-let startedChat = false;
-if (!await up(cport)) { run('chat-server.mjs', 'chat'); startedChat = true; }
-if (!await up(port)) run('server.mjs', 'main');
-for (let i = 0; i < 75 && !(await up(port) && await up(cport)); i++) await sleep(200);
+let startedChat = !await up(cport);
+const bothUp = async () => await up(port) && await up(cport);
+const startOwn = async () => { if (!await up(cport)) run('chat-server.mjs', 'chat'); if (!await up(port)) run('server.mjs', 'main'); };
+const waitUp = async () => { for (let i = 0; i < 75 && !(await bothUp()); i++) await sleep(200); };
+// Mac 上外壳开着就由它来起，权限才归 CatBox（lib/start-desk.mjs）；外壳自己调的（CATBOX_FROM_SHELL）直接起
+const byShell = IS_MAC && process.env.CATBOX_FROM_SHELL !== '1' && !await bothUp() && await askDesk({ home, alive });
+if (!byShell) await startOwn();
+await waitUp();
+if (byShell && !await bothUp()) { await startOwn(); await waitUp(); }   // 外壳接了却没起来：自己补上，服务不能没有
 // 端口通了还要看是不是自己这一套：被别的程序或另一套猫窝占着时说清楚，别把别人的网址当成装好了
 const takenAfter = await portTaken();
 if (takenAfter) {

@@ -42,14 +42,25 @@ IF EXIST "%dp0%\node.exe" (
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\x\cli.js" %*
 `.replace(/\n/g, '\r\n');
 
-test('npm 的 .cmd：node 加 js 的、转给 exe 的都直接起，多行参数和它后面的一个不少', ONLY_WIN, async t => {
+// 老版 npm / yarn v1 生成的双分支 IF EXIST ... ELSE ... .cmd
+const LEGACY_SHIM = String.raw`@IF EXIST "%~dp0\node.exe" (
+  "%~dp0\node.exe"  "%~dp0\node_modules\x\cli.js" %*
+) ELSE (
+  @SETLOCAL
+  @SET PATHEXT=%PATHEXT:;.JS;=;%
+  node  "%~dp0\node_modules\x\cli.js" %*
+)
+`.replace(/\n/g, '\r\n');
+
+test('npm 的 .cmd：node 加 js 的、转给 exe 的和老版双分支都直接起，多行参数和它后面的一个不少', ONLY_WIN, async t => {
   const dir = tempDir(t), cli = path.join(dir, 'node_modules', 'x', 'cli.js');
   mkdirSync(path.dirname(cli), { recursive: true });
   writeFileSync(cli, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
   writeFileSync(path.join(dir, 'viajs.cmd'), JS_SHIM);
+  writeFileSync(path.join(dir, 'legacy.cmd'), LEGACY_SHIM);
   writeFileSync(path.join(dir, 'viaexe.cmd'), `@ECHO off\r\n"${process.execPath}"   %*\r\n`);
   writeFileSync(path.join(dir, 'bare.cmd'), '@node "%~dp0node_modules\\x\\cli.js" %*\r\n');
-  for (const name of ['viajs.cmd', 'bare.cmd']) assert.deepEqual(JSON.parse(await output(spawnCommand(path.join(dir, name), ARGS, { stdio }))), ARGS, name);
+  for (const name of ['viajs.cmd', 'legacy.cmd', 'bare.cmd']) assert.deepEqual(JSON.parse(await output(spawnCommand(path.join(dir, name), ARGS, { stdio }))), ARGS, name);
   assert.deepEqual(JSON.parse(await output(spawnCommand(path.join(dir, 'viaexe.cmd'), [cli, ...ARGS], { stdio }))), ARGS);
 });
 

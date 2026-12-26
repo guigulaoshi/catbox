@@ -19,6 +19,12 @@
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+  <!-- 要问系统有没有相机，得先声明 -->
+  <queries>
+    <intent>
+      <action android:name="android.media.action.IMAGE_CAPTURE" />
+    </intent>
+  </queries>
   <application android:label="@string/app" android:icon="@mipmap/ic_launcher" android:theme="@style/App" android:allowBackup="false" android:hardwareAccelerated="true" android:networkSecurityConfig="@xml/net">
     <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden|uiMode|screenLayout|smallestScreenSize">
       <intent-filter>
@@ -39,6 +45,8 @@
     <provider android:name=".ShareFiles" android:authorities="local.catbox.workbench.files" android:exported="false" android:grantUriPermissions="true" />
     <!-- 带配对地址、本机地址进来的只走这个入口：要 DUMP 权限，adb 有、手机上别的 App 拿不到，塞不进假电脑 -->
     <activity-alias android:name=".Pair" android:targetActivity="local.catbox.workbench.MainActivity" android:exported="true" android:permission="android.permission.DUMP" />
+    <!-- 更新安装的结果：只有系统和自己发得进来 -->
+    <receiver android:name=".InstallResult" android:exported="false" />
     <service android:name=".Prompter" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Floating teleprompter shown over the camera app while recording" />
     </service>

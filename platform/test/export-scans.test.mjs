@@ -145,3 +145,55 @@ test('私人词紧挨着转义（\\n、\\u0020）或 URL 编码（%20）也扫�
     assert.doesNotMatch(r.stdout, /ok\.css/);
   } finally { await rm(top, { recursive: true, force: true }); }
 });
+
+test('私人词：构建产物、点开头的文件、文件名里的都扫得到；二进制内容不扫，仓库里 Git 忽略的不算', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-leakscope-'));
+  try {
+    const dir = path.join(top, 'repo'), words = path.join(top, 'words.txt');
+    await mkdir(path.join(dir, 'app', 'dist'), { recursive: true });
+    await writeFile(words, '王小明\n');
+    await writeFile(path.join(dir, 'app', 'dist', 'index.html'), `${'x'.repeat(5000)}王小明\n`);
+    await writeFile(path.join(dir, '.npmrc'), '王小明\n');
+    await writeFile(path.join(dir, '王小明.png'), Buffer.from([0x89, 0, 1]));
+    await writeFile(path.join(dir, 'logo.png'), Buffer.concat([Buffer.from([0x89, 0, 1]), Buffer.from('王小明')]));
+    await writeFile(path.join(dir, 'local.txt'), '王小明\n');
+    await writeFile(path.join(dir, '.gitignore'), 'local.txt\n');
+    const plain = run('leak-scan.mjs', [dir, '--words', words]);
+    assert.equal(plain.status, 1);
+    for (const f of ['app/dist/index.html:1', '.npmrc:1', '王小明.png', 'local.txt:1']) assert.ok(plain.stdout.replaceAll('\\', '/').includes(` ${f}`), `${f}：${plain.stdout}`);
+    assert.doesNotMatch(plain.stdout, /logo\.png/);
+    execFileSync('git', ['init', '-q', dir]);
+    const repo = run('leak-scan.mjs', [dir, '--words', words]);
+    assert.match(repo.stdout, /\.npmrc:1/);
+    assert.doesNotMatch(repo.stdout, /local\.txt/, '不会发出去的不算');
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('逐文件 Agent 扫描：漏答的文件只重问它，还漏就算没扫成、不进缓存；很长的行拆开整行都问到', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-agentscan-miss-'));
+  try {
+    const dir = path.join(top, 'repo'), cache = path.join(top, 'cache.json'), log = path.join(top, 'log'), fake = path.join(top, 'fake.cjs');
+    await mkdir(dir);
+    await writeFile(path.join(dir, 'a.js'), 'ok\n');
+    await writeFile(path.join(dir, 'b.js'), 'ok\n');
+    await writeFile(fake, `
+const fs = require('fs');
+let s = ''; process.stdin.on('data', d => s += d); process.stdin.on('end', () => {
+  const blocks = s.split('=== 文件 ').slice(1), names = blocks.map(b => b.split(' 第 ')[0]);
+  fs.appendFileSync(${JSON.stringify(log)}, names.filter(n => n !== '<路径>').join(',') + '\\n');
+  console.log(JSON.stringify({ files: blocks.filter(b => !b.startsWith('b.js')).map(b => ({ file: b.split(' 第 ')[0], issues: b.split('\\n').filter(l => l.includes('王小明')).map(l => ({ line: Number(l.split('\\t')[0]), kind: '个人信息', text: '王小明', why: '真人' })) })) }));
+});`);
+    const cmd = `"${process.execPath}" "${fake}"`;
+    const r = run('agent-scan.mjs', [dir, '--cmd', cmd, '--cache', cache]);
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stdout, /没扫成 b\.js/);
+    assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['a.js,b.js', 'b.js']);
+    assert.deepEqual(Object.values(JSON.parse(await readFile(cache, 'utf8'))).map(x => x.file), ['a.js']);
+
+    await rm(path.join(dir, 'b.js'));
+    await writeFile(path.join(dir, 'min.js'), `// 头\n${'x'.repeat(70000)}王小明${'y'.repeat(3000)}\n尾\n`);
+    const long = run('agent-scan.mjs', [dir, '--cmd', cmd, '--cache', cache]);
+    assert.equal(long.status, 1, long.stdout + long.stderr);
+    assert.match(long.stdout, /min\.js:2 \[个人信息\]/);
+  } finally { await rm(top, { recursive: true, force: true }); }
+});

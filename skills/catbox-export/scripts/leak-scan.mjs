@@ -3,8 +3,10 @@
 // 用法：node leak-scan.mjs <导出目录> --words <私人词.txt> [--corpus <目录或文件>]... [--dict <文件>]... [--ignore <文件>] [--min 4]
 //   --corpus 私人资料：对话目录（只读文档、文稿、字幕、生成的页面和目录名；聊天记录、代码、依赖不读）。
 //   --dict 界面词典等公开文字：里面有的词组不算。--ignore 看过确认没问题的：一行一个词组或一段文字（如公开仓库地址），含它的行不报。
+//   导出目录是 Git 仓库的只查会发出去的（忽略的不算），不是的全查；文件名和路径也查，带 NUL 字节的当二进制、只查名字。
 // 退出码：私人词有命中 1，否则 0（对照出来的候选只列出，不算失败）。
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
@@ -19,15 +21,16 @@ for (let i = 0; i < args.length; i++) {
 if (!target) { console.error('用法：node leak-scan.mjs <导出目录> --words <私人词.txt> [--corpus <目录>]... [--dict <文件>]... [--ignore <文件>]'); process.exit(2); }
 
 const SKIP = new Set(['.git', 'node_modules', '.cache', 'dist', 'build', '.next', '.venv', '__pycache__']);
-const TEXT = /\.(md|txt|json|jsonl|mjs|cjs|js|ts|tsx|jsx|css|html?|svg|sh|ps1|py|ya?ml|toml|srt|vtt|csv|xml|kt|java|swift|gradle|properties|plist)$|^[^.]+$/i;
 const DOC = /\.(md|txt|srt|vtt|html?|csv|json)$/i, CORPUS_SKIP = new Set([...SKIP, 'history', '.local', 'logs', 'tmp']);
 const MAX = 4 << 20;
-function* walk(p, test = TEXT, skip = SKIP) {
+function* walk(p, test, skip) {
   let st; try { st = statSync(p); } catch { return; }
   if (st.isFile()) { if (test.test(path.basename(p)) && st.size <= MAX) yield p; return; }
   if (!st.isDirectory()) return;
   for (const n of readdirSync(p)) if (!skip.has(n)) yield* walk(path.join(p, n), test, skip);
 }
+// 要公开的目录：构建产物、点开头的文件都在内，只略过 Git 自己的和装的依赖
+function* walkAll(p) { for (const d of readdirSync(p, { withFileTypes: true })) { const f = path.join(p, d.name); if (d.isDirectory()) { if (!['.git', 'node_modules'].includes(d.name)) yield* walkAll(f); } else if (d.isFile()) yield f; } }
 function* dirs(p) { let l; try { l = readdirSync(p, { withFileTypes: true }); } catch { return; } for (const d of l) if (d.isDirectory() && !CORPUS_SKIP.has(d.name)) { yield d.name; yield* dirs(path.join(p, d.name)); } }
 const read = f => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
 const lines = f => read(f).split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#'));
@@ -38,7 +41,17 @@ const ignore = new Set(opt.ignore.flatMap(lines)), allowed = line => [...ignore]
 const esc = w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const pats = words.map(w => [w, new RegExp(/^[\x00-\x7f]+$/.test(w) ? `(?<=^|[^A-Za-z0-9]|\\\\[ntrfvb0]|\\\\x[0-9A-Fa-f]{2}|\\\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2})${esc(w)}(?![A-Za-z0-9])` : esc(w), 'i')]);
 let hits = 0;
-const files = [...walk(path.resolve(target))];
+const top = path.resolve(target);
+const published = existsSync(path.join(top, '.git'))
+  ? execFileSync('git', ['-C', top, 'ls-files', '-coz', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 256 << 20 }).split('\0').filter(Boolean).map(f => path.join(top, f))
+  : [...walkAll(top)];
+const files = [];
+for (const f of published) {
+  if (!existsSync(f)) continue;
+  const rel = path.relative(top, f);
+  if (!allowed(rel)) for (const [w, re] of pats) if (re.test(rel)) { hits++; console.log(`私人词「${w}」 ${rel}（文件名）`); }
+  if (!read(f).includes('\0')) files.push(f);
+}
 for (const f of files) read(f).split('\n').forEach((line, i) => {
   if (allowed(line)) return;
   for (const [w, re] of pats) if (re.test(line)) { hits++; console.log(`私人词「${w}」 ${path.relative(target, f)}:${i + 1}: ${line.trim().slice(0, 160)}`); }

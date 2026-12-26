@@ -34,6 +34,11 @@ test('背景任务：后台 codex exec 和未完成的子 Agent 挂在派它的�
     '413 200 00:40 "/opt/Agent Tools/node_repl" --stdio',
     '414 200 00:40 node scripts/doctor.mjs /opt/agent/bin/node_repl',
     '415 200 00:40 npm ls @playwright/mcp',
+    // git 自带的文件监视进程，外面包着 shell：不算；命令里提到它、后面还接着别的活的照算
+    `416 200 00:40 /bin/sh -c exec 3<&0; "$@" & watcher=$!; wait $watcher sh /usr/bin/git -c core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref; }; f -c core.fsmonitor= fsmonitor--daemon run`,
+    '417 416 00:40 /usr/bin/git -c core.fsmonitor= fsmonitor--daemon run',
+    '418 200 00:40 /bin/zsh -c git fsmonitor--daemon run && npm test',
+    '419 200 00:40 (node)',   // 正在退出、只剩名字的：不当成后台命令
     '500 1 00:30 codex exec 不归猫窝管的',
   ].join('\n');
   const cwdOf = async () => `p200\nfcwd\nn${projA}\n`;
@@ -48,7 +53,7 @@ test('背景任务：后台 codex exec 和未完成的子 Agent 挂在派它的�
     assert.equal(sub.parent, 'a'); assert.equal(sub.task, '读两篇文章'); assert.match(sub.step, /读网页/);
     const cx = agents.find(n => n.id === 'p301');
     assert.equal(cx.parent, 'a'); assert.equal(cx.agent, 'codex'); assert.equal(cx.task, '用 demo 技能打开页面');
-    assert.deepEqual(nodes.filter(n => n.kind === 'job').map(n => n.id), ['pj300', 'pj414', 'pj415']);
+    assert.deepEqual(nodes.filter(n => n.kind === 'job').map(n => n.id), ['pj300', 'pj414', 'pj415', 'pj418']);
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 

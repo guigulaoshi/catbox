@@ -10,8 +10,9 @@ import { linkDir } from '../lib/os.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson } from '../lib/agent/jsonfile.mjs';
+import { etagOf, sameTag } from '../lib/slim.mjs';
 
-const ID_OK = /^[A-Za-z0-9._-]{1,80}$/;
+const ID_OK = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,80}$/;   // . 和 .. 不是编号：拼进路径就跑到技能目录外面
 const ICON_TYPES = { '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon' };
 const AGENTS = [
   ['claude', '.claude/skills'],
@@ -77,6 +78,8 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     return (await stat(real).then(s => s.isFile(), () => false)) ? real : '';
   }
 
+  // 图标地址带上版本号：没换图标，设备上存着的就一直能用
+  const iconUrl = async (file, url) => (file ? `${url}?v=${Math.round((await stat(file).catch(() => null))?.mtimeMs || 0)}` : '');
   async function readTemplateAt(dir, id, urlPrefix = '/api/templates/icon') {
     const isDir = await stat(dir).then(s => s.isDirectory(), () => false);
     if (!isDir) return null;
@@ -85,7 +88,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     const cfg = await readJson(path.join(dir, 'template.json'), null);
     const config = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : null;
     const iconFile = await resolveIcon(dir, config?.icon);
-    const icon = iconFile ? `${urlPrefix}/${encodeURIComponent(id)}` : '';
+    const icon = await iconUrl(iconFile, `${urlPrefix}/${encodeURIComponent(id)}`);
     const privRoot = path.join(dir, 'skills');
     const privEntries = await readdir(privRoot, { withFileTypes: true }).catch(() => []);
     const privateSkills = [];
@@ -117,7 +120,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     const skillMd = path.join(dir, 'SKILL.md');
     const hasMd = await stat(skillMd).then(s => s.isFile(), () => false);
     const iconFile = await resolveIcon(dir);
-    const icon = iconFile ? `/api/skills/icon/${encodeURIComponent(id)}` : '';
+    const icon = await iconUrl(iconFile, `/api/skills/icon/${encodeURIComponent(id)}`);
     return { id, kind: 'tool', dir, skillMd: hasMd ? skillMd : '', config: null, icon, iconFile, privateSkills: [], requiresSkills: [] };
   }
 
@@ -161,7 +164,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
           const lst = await lstat(dst).catch(() => null);
           if (lst) {
             if (!lst.isSymbolicLink()) continue;
-            const cur = await realpath(dst).catch(() => '');
+            const cur = await realpath(dst).catch(e => (e.code === 'ENOENT' ? '' : '读不了'));
             const want = await realpath(sdir).catch(() => sdir);
             if (cur === want) continue;
             await unlink(dst).catch(() => {});
@@ -202,6 +205,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
           limit: Number(cfg.limit) > 0 ? Number(cfg.limit) : 0,
           childrenIn: typeof cfg.childrenIn === 'string' ? cfg.childrenIn : '',
           dirs: Array.isArray(cfg.dirs) ? cfg.dirs.map(String) : [],
+          offlineDocs: (Array.isArray(cfg.offline?.docs) ? cfg.offline.docs : []).filter(d => typeof d?.path === 'string').map(d => ({ path: d.path, name: String(d.name || d.path) })),
           privateSkills: (info.privateSkills || []).map(x => x.id),
           requiresSkills: info.requiresSkills || [],
           size,
@@ -235,7 +239,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const name = String(fm.name || id);
       const description = String(fm.description || '');
       const iconFile = await resolveIcon(dir);
-      const icon = iconFile ? `/api/skills/icon/${encodeURIComponent(id)}` : '';
+      const icon = await iconUrl(iconFile, `/api/skills/icon/${encodeURIComponent(id)}`);
       const size = await dirSize(dir);
       const linked = {};
       for (const [aid, aroot] of roots) {
@@ -263,7 +267,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
         const p = path.join(aroot, e.name);
         const rawTarget = await readlink(p).catch(() => '');
         const resolved = rawTarget ? path.resolve(aroot, rawTarget) : '';
-        const exists = await stat(p).then(() => true, () => false);
+        const exists = await stat(p).then(() => true, e => e.code !== 'ENOENT');   // 别的读不了（Windows 上跟不过去的链接）不算断
         if (!exists && (resolved.startsWith(realSkillsRoot + path.sep) || resolved.startsWith(path.resolve(skillsDir) + path.sep))) {
           await unlink(p).catch(() => {});
           cleanedCount++;
@@ -274,7 +278,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
         const lst = await lstat(dst).catch(() => null);
         if (lst) {
           if (!lst.isSymbolicLink()) continue;
-          const cur = await realpath(dst).catch(() => '');
+          const cur = await realpath(dst).catch(e => (e.code === 'ENOENT' ? '' : '读不了'));
           const want = await realpath(s.dir).catch(() => s.dir);
           if (cur === want) { linkedCount++; continue; }
           if (cur) continue;
@@ -331,7 +335,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
   // src 写法：skill:<id>（skills/）、template:<id>（模板本身）、template:<模板>/<私有技能>、local:<对话>/<技能>
   async function srcDir(src) {
     const m = /^(skill|template|app|base|local):(.+)$/.exec(String(src || ''));
-    if (!m) return '';
+    if (!m || /[\\\x00-\x1f]/.test(m[2])) return '';
     const parts = m[2].split('/');
     const ok = m[1] === 'local' ? parts.every(x => x && x !== '.' && x !== '..') : parts.every(x => ID_OK.test(x));
     if (parts.length > 2 || !ok) return '';
@@ -407,7 +411,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
   }
   async function readmeDirsForRepo(repo) {
     const want = String(repo || '').trim();
-    if (!want || !/^[A-Za-z0-9._-]{1,80}$/.test(want)) return [];
+    if (!want || !ID_OK.test(want)) return [];
     const bases = [selfDir];
     for (const parent of [tplDir, skillsDir]) {
       if (!parent) continue;
@@ -476,8 +480,10 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       .filter(i => i.from && (!i.to || rel === i.to || rel.startsWith(`${i.to}/`)))
       .sort((a, b) => b.to.length - a.to.length);
     for (const i of hits) {
-      const real = await realpath(path.join(top, i.from, i.to ? rel.slice(i.to.length + 1) : rel)).catch(() => '');
-      if (real && real.startsWith(top + path.sep) && await stat(real).then(st => st.isFile(), () => false)) return real;
+      const fromReal = await realpath(path.join(top, i.from)).catch(() => '');
+      if (!fromReal || (fromReal !== top && !fromReal.startsWith(top + path.sep))) continue;
+      const real = await realpath(path.join(fromReal, i.to ? rel.slice(i.to.length + 1) : rel)).catch(() => '');
+      if (real && (real === fromReal || real.startsWith(fromReal + path.sep)) && await stat(real).then(st => st.isFile(), () => false)) return real;
     }
     return '';
   }
@@ -494,7 +500,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
   // README 里的图：按对话（id）找，或按导出仓库名（repo，发布页预览各仓库 README 用）找
   async function resolveAboutAsset(id, rel, repo = '') {
     const clean = String(rel || '').replace(/^\/+/, '');
-    if (!clean || clean.split('/').some(s => !s || s === '.' || s === '..')) return '';
+    if (!clean || /[\\\x00-\x1f]/.test(clean) || clean.split('/').some(s => !s || s === '.' || s === '..')) return '';
     if (!ICON_TYPES[path.extname(clean).toLowerCase()]) return '';
     if (repo) {
       const dirs = await readmeDirsForRepo(repo);
@@ -631,7 +637,9 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const buf = await readFile(file).catch(() => null);
       if (!buf) { send(404, { error: '没有这份图片' }); return true; }
       const ext = path.extname(file).toLowerCase();
-      const headers = { 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
+      const tag = etagOf(buf);
+      if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
+      const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
       if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
       res.writeHead(200, headers);
       res.end(buf);
@@ -652,13 +660,15 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     if (im) {
       let sid, rel = ''; try { sid = decodeURIComponent(im[2]); rel = im[3] ? im[3].split('/').map(decodeURIComponent).join('/') : ''; } catch { send(400, { error: '地址不对' }); return true; }
       const info = im[1] === 'skills' ? await manifest(sid) : await templateManifest(sid);
-      if (rel && (rel.split('/').some(s => !s || s === '.' || s === '..') || !ICON_TYPES[path.extname(rel).toLowerCase()])) { send(404, { error: '没有图标' }); return true; }
+      if (rel && (/[\\\x00-\x1f]/.test(rel) || rel.split('/').some(s => !s || s === '.' || s === '..') || !ICON_TYPES[path.extname(rel).toLowerCase()])) { send(404, { error: '没有图标' }); return true; }
       const file = rel ? (info?.dir ? await resolveIcon(info.dir, rel) : '') : info?.iconFile;
       if (!file) { send(404, { error: '没有图标' }); return true; }
       const buf = await readFile(file).catch(() => null);
       if (!buf) { send(404, { error: '没有图标' }); return true; }
       const ext = path.extname(file).toLowerCase();
-      const headers = { 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
+      const tag = etagOf(buf);
+      if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
+      const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
       if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
       res.writeHead(200, headers);
       res.end(buf);

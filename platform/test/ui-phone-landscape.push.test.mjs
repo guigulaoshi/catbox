@@ -45,7 +45,19 @@ test('手机横过来（844×390）还是手机布局：顶上三个主页签，
     const laptop = await look({ width: 1280, height: 480 }, false);
     assert.ok(!laptop.tabs, '电脑窗口拉矮了也还是三栏');
 
-    // 桌面端折叠（.cols.wide）后进入 <= 760px 窄屏：列表与对话栏依然可见，不被 visibility: hidden 盖成白屏
+    // 手机布局的上限和三栏的下限挨着：爪印不越出左栏
+    for (const [width, phoneLike] of [[790, true], [821, false]]) {
+      const ctx = await browser.newContext({ viewport: { width, height: 900 } }), page = await ctx.newPage();
+      try {
+        await page.goto(base);
+        await page.waitForSelector('.node[data-id="aa"] button.name', { state: 'attached' });
+        const got = await page.evaluate(() => { const r = q => document.querySelector(q).getBoundingClientRect(); return { tabs: r('.mtop-tabs').height > 0, over: Math.round(r('.paws').right - r('#left').right), wave: getComputedStyle(document.querySelector('.grip'), '::after').content }; });
+        assert.equal(got.tabs, phoneLike, `${width}px`);
+        if (phoneLike) assert.ok(got.over <= 0 && got.wave === 'none', `${width}px 爪印越出左栏：${JSON.stringify(got)}`);
+      } finally { await ctx.close(); }
+    }
+
+    // 桌面端折叠（.cols.wide）后进入窄屏：列表与对话栏依然可见，不被 visibility: hidden 盖成白屏
     const narrowCtx = await browser.newContext({ viewport: { width: 759, height: 900 } });
     const narrowPage = await narrowCtx.newPage();
     try {

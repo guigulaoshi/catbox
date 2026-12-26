@@ -9,7 +9,7 @@ import { agentPath, lockEnv } from '../agent/proc.mjs';
 import http from 'node:http';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createWriteStream, existsSync } from 'node:fs';
 import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
@@ -19,9 +19,18 @@ import path from 'node:path';
 import { readJson, writeJson } from '../agent/jsonfile.mjs';
 import { hasPty, interactiveShell, toJpeg, withPath } from '../os.mjs';
 import { createAgentHost } from '../agent/host.mjs';
+import { etagOf, sameTag } from '../slim.mjs';
+import { createVoiceTranscriber } from './voice.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FILES = { '/term': ['term.html', 'text/html; charset=utf-8'], '/chat': ['../agent/chat.html', 'text/html; charset=utf-8'], '/chat.js': ['../agent/chat.js', 'text/javascript; charset=utf-8'], '/chat.css': ['../agent/chat.css', 'text/css; charset=utf-8'], '/term.js': ['term.js', 'text/javascript; charset=utf-8'], '/term.css': ['term.css', 'text/css; charset=utf-8'], '/vendor/xterm.js': ['vendor/xterm.js', 'text/javascript; charset=utf-8'], '/vendor/xterm.css': ['vendor/xterm.css', 'text/css; charset=utf-8'] };
+// 清单里没写的脚本、样式：页面目录里有就照发。程序更新了、对话服务还没重启时，新页面引用新文件不能回 404
+async function looseFile(at) {
+  const m = /^\/([\w-]+(?:\.[\w-]+)*\.(js|css))$/.exec(at);
+  if (!m) return [];
+  for (const dir of ['../agent', '.']) if (await stat(path.join(here, dir, m[1])).then(s => s.isFile(), () => false)) return [`${dir}/${m[1]}`, `text/${m[2] === 'js' ? 'javascript' : 'css'}; charset=utf-8`];
+  return [];
+}
 // 每个会话留最近这么多输出，窗口重新接上时补屏
 const KEEP = 400000;
 // 会话是点开才开的，开了就一直留着它的命令行进程（每次重新接都要把几百兆的对话重读一遍，慢）。
@@ -39,44 +48,6 @@ export const UPLOAD_MAX = 2 * 1024 ** 3;
 const VOICE_MAX = 15 << 20;
 const IMAGE_MIME = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
 const MIME_EXT = { ...IMAGE_MIME, 'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'text/csv': '.csv', 'application/json': '.json', 'text/html': '.html', 'application/zip': '.zip', 'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/wav': '.wav', 'audio/webm': '.webm', 'video/mp4': '.mp4', 'video/quicktime': '.mov' };
-
-function findWhisperModel() {
-  const dirs = [path.resolve(here, '../../../tools/whisper-ggml'), path.join(homedir(), 'CatBox/tools/whisper-ggml'), path.join(homedir(), '.catbox/tools/whisper-ggml')];
-  for (const d of dirs) {
-    const pref = path.join(d, 'ggml-large-v3-turbo-q5_0.bin');
-    if (existsSync(pref)) return pref;
-  }
-  return '';
-}
-function runFile(cmd, args, opts = {}) {
-  return new Promise((resolve, reject) => execFile(cmd, args, { env: sessionEnv(process.env), timeout: 60000, maxBuffer: 8 << 20, windowsHide: true, ...opts }, (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message || '').trim() || err.message)) : resolve(String(stdout || '')))));
-}
-async function defaultTranscribe(bytes, mime = '') {
-  const model = findWhisperModel();
-  if (!model) throw Object.assign(new Error('没找到本机语音模型（whisper-ggml）'), { userMessage: true });
-  const tag = randomBytes(6).toString('hex');
-  const ext = /mp4|m4a/.test(mime) ? '.m4a' : /ogg/.test(mime) ? '.ogg' : /wav/.test(mime) ? '.wav' : '.webm';
-  const raw = path.join(tmpdir(), `catbox-voice-${tag}${ext}`), wav = path.join(tmpdir(), `catbox-voice-${tag}-16k.wav`);
-  await writeFile(raw, bytes);
-  try {
-    try {
-      await runFile('ffmpeg', ['-y', '-i', raw, '-ar', '16000', '-ac', '1', '-f', 'wav', wav]);
-    } catch (e) {
-      console.error(`语音转码失败：${e?.message || e}`);
-      throw Object.assign(new Error(/ENOENT/i.test(String(e?.message || '')) ? '没装 ffmpeg，转不了语音' : '音频格式不对，转不了文字'), { userMessage: true });
-    }
-    try {
-      const out = await runFile('whisper-cli', ['-m', model, '-l', 'zh', '-nt', '-np', '--prompt', '以下是中文和英文混合的日常工作对话。', '-f', wav]);
-      return out.split('\n').map(s => s.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    } catch (e) {
-      console.error(`语音识别失败：${e?.message || e}`);
-      throw Object.assign(new Error(/ENOENT/i.test(String(e?.message || '')) ? '没装 whisper-cli，转不了语音' : '语音识别失败，请重试'), { userMessage: true });
-    }
-  } finally {
-    await rm(raw, { force: true }).catch(() => {});
-    await rm(wav, { force: true }).catch(() => {});
-  }
-}
 
 // 会话里的环境：别把起这个服务的那个 Agent 的会话变量带进去；PATH 补上常见位置（从图形程序里起来时没有 Homebrew）。
 const INSTANCE_ENV = /^CATBOX_(HOME|DATA|CHATS|SKILLS|TEMPLATES|TOOLS|PORT|CHAT_PORT|SITE_PORT|STAGING|PROCS|SITE|START_OUT|API|LOCK_API|FAKE_BIN)$/;
@@ -98,7 +69,9 @@ async function alive({ port, token }) {
     return r.ok;
   } catch { return false; }
 }
-export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, drivers, agentTune, transcribe = defaultTranscribe, onQuit = null } = {}) {
+export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
+  const voice = transcribe ? null : createVoiceTranscriber({ env: () => sessionEnv(process.env) });
+  const doTranscribe = transcribe || voice.transcribe;
   await mkdir(runtimeDir, { recursive: true });
   // 口令重启也不换（网页里记着的还能用）；文件只有本人读得到
   const file = path.join(runtimeDir, 'term.json');
@@ -111,8 +84,8 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
   // 替人打的话命令一结束就露出 shell 提示符，页面上的鼠标位置码还会混进命令里。命令结束会话就结束，页面自己再接（见 /api/open）。
-  function open(id, cwd, command, cols = 100, rows = 30) {
-    const child = spawn(python, [bridge, String(cols), String(rows), ...shell, '-c', command], { cwd, env: sessionEnv(process.env, { CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: cwd }), stdio: ['pipe', 'pipe', 'ignore', 'pipe'] });
+  function open(id, cwd, command, cols = 100, rows = 30, more = {}) {
+    const child = spawn(python, [bridge, String(cols), String(rows), ...shell, '-c', command], { cwd, env: sessionEnv(process.env, { ...more, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: cwd }), stdio: ['pipe', 'pipe', 'ignore', 'pipe'] });
     const s = { id, cwd, child, chunks: [], size: 0, clients: new Set(), cols, rows, exited: false, startedAt: Date.now(), activeAt: Date.now(), outAt: 0, quiet: Date.now() + 20000, calm: 0 };
     // outAt：最近一次“有新东西”的时间，剪辑页左栏的黄点按它亮（黄点表示有新东西，不是会话开着）。
     // 刚开会话（接上对话时整段重画）、窗口改大小（程序整屏重画）、终端只报了焦点或鼠标（切到这一页、点一下、滚一下，程序跟着重画）之后几秒的输出不算新东西。
@@ -244,12 +217,12 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
   }
 
   const server = http.createServer(async (req, res) => {
-    const send = (status, value, type = 'application/json; charset=utf-8') => {
+    const send = (status, value, type = 'application/json; charset=utf-8', cache = 'no-store') => {
       const body = Buffer.isBuffer(value) ? value : Buffer.from(typeof value === 'string' ? value : JSON.stringify(value));
       // 只让同源（含配对后的手机 HTTPS）或本机页面把它放进框里
       // 请求还没收完就回了（太大的当场拒）：回完断开这条连接，不留着等对方传完
       const early = !req.readableEnded && Number(req.headers['content-length'] || 0) > 0;
-      res.writeHead(status, { 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*", 'X-Content-Type-Options': 'nosniff', ...(early ? { Connection: 'close' } : {}) });
+      res.writeHead(status, { 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': cache, 'Content-Security-Policy': "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*", 'X-Content-Type-Options': 'nosniff', ...(early ? { Connection: 'close' } : {}) });
       if (early) res.once('finish', () => req.socket?.destroySoon?.());
       res.end(body);
     };
@@ -277,7 +250,16 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         const want = await agents.modeOf(url.searchParams.get('id'), ptyOpen(url.searchParams.get('id')));
         if (`/${want === 'chat' ? 'chat' : 'term'}` !== url.pathname) { res.writeHead(302, { Location: `${want === 'chat' ? 'chat' : 'term'}${url.search}`, 'Cache-Control': 'no-store' }); return res.end(); }
       }
-      if (req.method === 'GET' && FILES[url.pathname]) { const [name, type] = FILES[url.pathname]; return send(200, await readFile(path.join(here, name)), type); }
+      if (req.method === 'GET') {
+        const [name, type] = FILES[url.pathname] || await looseFile(url.pathname);
+        if (name) {
+          const data = await readFile(path.join(here, name)), tag = /html/.test(type) ? '' : etagOf(data);
+          // 脚本、样式带版本号：没变就回 304 不重发（手机在慢网上每开一段对话都要取一遍）
+          if (tag && sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); return res.end(); }
+          if (tag) res.setHeader('ETag', tag);
+          return send(200, data, type, tag ? 'no-cache' : 'no-store');
+        }
+      }
       // 收工时先请它自己退（记下正在干活的对话、收掉 Agent）：Windows 上从外面只能硬杀，它自己的收尾就跑不到。只认口令，不认网页 Cookie
       if (req.method === 'POST' && url.pathname === '/api/quit') {
         if (!tokenOk(bearer) || !onQuit) return send(403, { error: '不行' });
@@ -337,7 +319,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         // 等着查目录、换方式的时候别的窗口先开好了：接那一个，不起第二个
         const other = sessions.get(id);
         if (other && !other.exited) return send(200, { id, kind: 'term', startedAt: other.startedAt });
-        const s = open(id, where.cwd, command, cols, rows);
+        const s = open(id, where.cwd, command, cols, rows, where.env);
         return send(200, { id: s.id, kind: 'term', startedAt: s.startedAt });
       }
       if (req.method === 'POST' && url.pathname === '/api/mode') {
@@ -359,8 +341,12 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         return send(200, {});
       }
       if (req.method === 'POST' && url.pathname === '/api/voice') {
-        try { const bytes = await readBody(req, VOICE_MAX); const text = await transcribe(bytes, String(req.headers['content-type'] || '')); return send(200, { text }); }
+        // 对方断开（关页、等太久）就停下，不占着后面的
+        const gone = new AbortController(), came = Date.now();
+        res.once('close', () => { if (!res.writableEnded) gone.abort(); });
+        try { const bytes = await readBody(req, VOICE_MAX), since = Date.now(); /* 时限从收完算起：在外面传得慢，不占识别的时间 */ const text = await doTranscribe(bytes, String(req.headers['content-type'] || ''), { signal: gone.signal, since }); console.log(`语音转文字：收 ${Math.round(bytes.length / 1024)} KB 用 ${((since - came) / 1000).toFixed(1)} 秒，识别 ${((Date.now() - since) / 1000).toFixed(1)} 秒`); return send(200, { text }); }
         catch (e) {
+          if (gone.signal.aborted) return;
           if (e?.status === 413) return send(413, { error: '请求太大' });
           if (e?.userMessage) return send(500, { error: String(e.message).slice(0, 200) });
           console.error(`语音转文字失败：${e?.message || e}`);
@@ -415,6 +401,6 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
   if (cur?.port && cur.port !== mine && cur.token && await alive(cur)) console.error(`${new Date().toISOString()} 运行目录 ${runtimeDir} 已有对话服务在 127.0.0.1:${cur.port}，这一份（${mine}）不登记`);
   // boot：每次启动都换，主服务靠它知道对话服务重启过（口令不换）
   else await writeJson(file, { port: mine, token, boot: randomBytes(8).toString('hex') });
-  return { server, token, port: server.address().port, sessions, agents, close: () => { clearInterval(sweep); for (const k of [...sessions.keys()]) close(k); agents.closeAll(); const done = new Promise(r => server.close(r)); server.closeAllConnections?.(); return done; } };
+  return { server, token, port: server.address().port, sessions, agents, close: () => { clearInterval(sweep); voice?.close(); for (const k of [...sessions.keys()]) close(k); agents.closeAll(); const done = new Promise(r => server.close(r)); server.closeAllConnections?.(); return done; } };
 }
 

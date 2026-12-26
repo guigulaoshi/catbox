@@ -172,3 +172,16 @@ test('额度用完、不知道几点恢复：去试一下不说「恢复了」�
     limits.stop();
   } finally { globalThis.setTimeout = realSet; }
 });
+
+test('额度用完换同一家的备用模型：当场换不了、收掉重开的，那句由换的一边带着，不先发给旧模型', async () => {
+  for (const got of [{ held: true }, { said: true }, {}]) {
+    const sent = [], said = [];
+    const ok = body => ({ ok: true, json: async () => body });
+    const chat = { ensure: async () => ({ ok: true }), term: async (api, o = {}) => { if (api === 'sessions') return ok({ sessions: [{ id: 'p', phase: 'error', limit: { at: 1 } }] }); if (api === 'agent/retune') return { ok: false }; sent.push(o.body.text); return ok({}); } };
+    const switcher = { usage: { forModel: async () => [] }, current: async () => ({ agent: 'claude', model: 'a' }), catalog: async () => ['a', 'b'].map(m => ({ agent: 'claude', group: 'Claude', model: m, name: m })), retune: async (id, want, o) => { said.push(o?.say); return got; } };
+    const l = createLimits({ chat, switcher, agents: { onLimit: async () => ({ mode: 'switch', fallbacks: ['claude:b'] }) }, store: { setTune: async () => {} }, log: () => {} });
+    await l.check(); l.stop();
+    assert.match(said[0] || '', /换成 Claude b 接着做/);
+    assert.equal(sent.length, got.held || got.said ? 0 : 1);
+  }
+});

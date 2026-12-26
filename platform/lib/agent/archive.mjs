@@ -102,15 +102,18 @@ export function createArchive({ dir, homes = null }) {
         if (await exists(packFile(id, m))) return 0; // 封了的月份不再动
         const map = await seenOf(id, m);
         let lines = '';
+        const wrote = [];
         for (const { s, key, h } of rows) {
           if (map.get(key) === h) continue;
           const files = s.k === 'me' ? await keepFiles(id, m, s.text) : [];
           lines += `${JSON.stringify({ key, h, seg: `${agent}:${native}`, agent, ...s, ...(files.length ? { files } : {}) })}\n`;
-          map.set(key, h);
+          wrote.push([key, h]);
         }
         if (!lines) return 0;
         await mkdir(monthDir(id, m), { recursive: true });
         await appendFile(path.join(monthDir(id, m), 'talk.jsonl'), lines);
+        // 写成了才算记过：没写成的下次接着写
+        for (const [key, h] of wrote) map.set(key, h);
         return lines.split('\n').length - 1;
       });
     }
@@ -122,7 +125,7 @@ export function createArchive({ dir, homes = null }) {
     const ms = (await readdir(projectDir(id)).catch(() => [])).filter(n => /^\d{4}-\d{2}$/.test(n)).sort().reverse();
     let out = [];
     for (const m of ms) {
-      if (out.length >= limit || `${m}-31` < new Date(since).toISOString().slice(0, 10)) break;
+      if (out.length >= limit || (since && m < monthOf(since))) break;
       if (Number.isFinite(before) && m > monthOf(before)) continue;
       const text = await readFile(path.join(monthDir(id, m), 'talk.jsonl'), 'utf8').catch(() => '');
       // 条目变了（提问答了、工具多了几步）是按同一个 key 再记一行：同一个 key 只要最后记的那版，不然重开后一条变好几条

@@ -182,3 +182,57 @@ test('左栏 UI 拖拽：上边缘排序、中部放进下级，以及不合法�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('左栏 UI：移走换了编号，草稿、离线记录、停在哪页跟着新编号走，正看着的还是它；框里有没弄完的先不移', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-move-keep-'));
+  const home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  await mkdir(home, { recursive: true });
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());
+  const a = (await post('/api/tree/add', { name: '甲' })).id, b = (await post('/api/tree/add', { name: '乙' })).id;
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.route('**/term/**', r => r.fulfill({ contentType: 'text/html', body: '<script>window.catboxCanReload = () => !parent.__busy</script>' }));
+  await page.route('**/api/tree', async r => { const res = await r.fetch(), j = await res.json(); await r.fulfill({ response: res, json: { ...j, renamed: { 旧的旧的: b, [b]: `${a}.${b}` } } }); });
+  const drag = () => page.evaluate(({ fromId, toId }) => {
+    const src = document.querySelector(`.node[data-id="${fromId}"]`), dst = document.querySelector(`.node[data-id="${toId}"]`), rect = dst.getBoundingClientRect(), dataTransfer = new DataTransfer();
+    const at = { bubbles: true, cancelable: true, clientX: rect.left + 20, clientY: rect.top + rect.height * 0.5, dataTransfer };
+    src.dispatchEvent(new DragEvent('dragstart', at)); dst.dispatchEvent(new DragEvent('dragover', at)); dst.dispatchEvent(new DragEvent('drop', at)); src.dispatchEvent(new DragEvent('dragend', at));
+  }, { fromId: b, toId: a });
+  try {
+    await page.goto(base);
+    await page.click(`.node[data-id="${b}"] .name`);
+    await page.waitForSelector('#talks iframe[data-ready]:not([data-off])');
+    await page.evaluate(b => {
+      localStorage.setItem(`catbox-draft:${b}`, '{"text":"没发的话"}');
+      localStorage.setItem(`catbox-said:${b}`, '["旧的"]');
+      localStorage.setItem(`catbox-items:${b}`, '[]'); localStorage.setItem('catbox-items', JSON.stringify([`catbox-items:${b}`]));
+      localStorage.setItem(`catbox.tab.${b}`, '"settings"');
+      window.__busy = true;
+    }, b);
+    await page.evaluate(id => localStorage.setItem(`catbox-said:${id}`, '["新的"]'), `${a}.${b}`);
+    await drag();
+    await page.waitForSelector('#notice[open]');
+    assert.match(await page.textContent('#notice-msg'), /「乙」里有正在录的音/);
+    await page.click('#notice-yes');
+    assert.ok(await box.tree.find(b), '没移');
+    await page.evaluate(() => { window.__busy = false; });
+    await drag();
+    await page.waitForSelector(`.node[data-id="${a}.${b}"][aria-current="true"]`);
+    await page.waitForFunction(b => !localStorage.getItem(`catbox-draft:${b}`), b);
+    const got = await page.evaluate(id => ['catbox-draft:', 'catbox-said:', 'catbox.tab.'].map(k => localStorage.getItem(k + id)).concat(localStorage.getItem('catbox-items'), JSON.parse(localStorage.getItem('catbox.pick'))), `${a}.${b}`);
+    assert.equal(got[0], '{"text":"没发的话"}');
+    assert.equal(got[1], '["新的"]', '新编号已经有的不盖');
+    assert.equal(got[2], '"settings"');
+    assert.deepEqual(JSON.parse(got[3]), [`catbox-items:${a}.${b}`]);
+    assert.equal(got[4], `${a}.${b}`);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

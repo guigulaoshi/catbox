@@ -23,7 +23,7 @@ test('设置、重新数：没连上时说一声，设置留着原来的值，�
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const page = await browser.newPage({ viewport: { width: 900, height: 900 } });
   const said = [];
-  page.on('dialog', d => { said.push(d.message()); void d.dismiss(); });
+  page.on('dialog', d => { said.push(d.message()); void d.dismiss().catch(() => {}); });
   const waitSaid = async () => { for (let i = 0; i < 60 && !said.length; i++) await page.waitForTimeout(50); return said.splice(0); };
   try {
     await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh`);

@@ -2,7 +2,7 @@
 // 零额外 API 请求、零子进程：直接按 (mtime, size, byte_offset) 增量追读各家 CLI 落盘的全部历史与当前本地日志，按真实时间戳拆入每日/每周/每月统计。
 // 历史数据永久留在库里（即使日后清理各家 CLI 原始日志也不会清零），并随统一备份打包进 Google Drive。
 import { renameRetrySync } from '../lib/agent/jsonfile.mjs';
-import { IS_WIN } from '../lib/os.mjs';
+import { inTest, IS_WIN } from '../lib/os.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { mkdir, open, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -169,7 +169,7 @@ async function walkJsonl(root, maxDepth, skipSymlinks, out, depth = 0) {
 }
 
 const defaultGooseDb = () => {
-  if (process.env.CATBOX_TEST === '1') return '';
+  if (inTest()) return '';
   const candidates = [];
   if (process.env.XDG_DATA_HOME) candidates.push(path.join(process.env.XDG_DATA_HOME, 'goose', 'sessions', 'sessions.db'));
   candidates.push(path.join(homedir(), '.local', 'share', 'goose', 'sessions', 'sessions.db'));
@@ -205,10 +205,10 @@ export function createTokens({
   tree,
   talks,
   dbFile = path.join(home, 'catbox.sqlite3'),
-  claudeRoot = process.env.CATBOX_TEST === '1' ? '' : path.join(homedir(), '.claude', 'projects'),
-  codexRoot = process.env.CATBOX_TEST === '1' ? '' : path.join(homedir(), '.codex', 'sessions'),
-  agyRoot = process.env.CATBOX_TEST === '1' ? '' : path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'),
-  codebuddyRoot = process.env.CATBOX_TEST === '1' ? '' : path.join(homedir(), '.codebuddy', 'projects'),
+  claudeRoot = inTest() ? '' : path.join(homedir(), '.claude', 'projects'),
+  codexRoot = inTest() ? '' : path.join(homedir(), '.codex', 'sessions'),
+  agyRoot = inTest() ? '' : path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'),
+  codebuddyRoot = inTest() ? '' : path.join(homedir(), '.codebuddy', 'projects'),
   gooseDb = defaultGooseDb(),
   refreshMs = 8000,
   now = Date.now,
@@ -552,8 +552,9 @@ export function createTokens({
 
   function queryPeriods(conn, scopeId = '') {
     const all = !scopeId || scopeId === 'catbox';
-    const where = all ? '' : 'WHERE talk_id = ? OR talk_id LIKE ?';
-    const args = all ? [] : [scopeId, `${scopeId}.%`];
+    // 参数只用 ?：老一点的 Node 自带的 SQLite 按位置传不认 ?1、?2 这种编号
+    const where = all ? '' : 'WHERE talk_id = ? OR substr(talk_id, 1, length(?)) = ?';
+    const args = all ? [] : [scopeId, `${scopeId}.`, `${scopeId}.`];
     const raw = conn.prepare(`
       SELECT day, talk_id, agent, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, total_tokens, turns
       FROM token_daily ${where}
@@ -1035,8 +1036,34 @@ export function createTokens({
     return true;
   }
 
+  // 对话换了编号：用量跟着走，不当成新来源再数一遍。彻底删掉的对话映射到 _other，总量不变、编号不留
+  async function remap(map) {
+    while (scanning) await scanning.catch(() => {});
+    const pairs = Object.entries(map || {}).filter(([a, b]) => a && b && a !== b);
+    if (!pairs.length || !existsSync(dbFile)) return;
+    const conn = openDb(), ts = now();
+    conn.exec('BEGIN IMMEDIATE');
+    try {
+      // 先都挪到临时编号再落到新编号：几段互换编号时不串
+      const step = (from, to) => {
+        for (const table of ['token_sources', 'token_claude_msgs']) {
+          conn.prepare(`UPDATE OR REPLACE ${table} SET source_key = ? || substr(source_key, ?) WHERE talk_id = ?`).run(to, [...from].length + 1, from);
+          conn.prepare(`UPDATE ${table} SET talk_id = ? WHERE talk_id = ?`).run(to, from);
+        }
+        const days = conn.prepare('SELECT * FROM token_daily WHERE talk_id = ?').all(from);
+        conn.prepare('DELETE FROM token_daily WHERE talk_id = ?').run(from);
+        for (const d of days) addDailyDelta(conn, d.day, to, d.agent, { input: d.input_tokens, cacheRead: d.cache_read_tokens, cacheWrite: d.cache_write_tokens, output: d.output_tokens, total: d.total_tokens, turns: d.turns }, ts);
+      };
+      pairs.forEach(([from], i) => step(from, `\u0001${i}`));
+      pairs.forEach(([, to], i) => step(`\u0001${i}`, to));
+      conn.exec('COMMIT');
+    } catch (e) { conn.exec('ROLLBACK'); throw e; }
+    cachedSummary = null; lastScan = 0;
+  }
+
   return {
     scan,
+    remap,
     async summary() {
       if (cachedSummary) {
         if (now() - lastScan >= refreshMs && !scanning) void scan(false).catch(() => {});

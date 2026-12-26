@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createAndroidUpdate } from '../core/android-update.mjs';
+import { canBuildAndroid, createAndroidUpdate } from '../core/android-update.mjs';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
 
@@ -163,6 +163,14 @@ test('设置页手机应用区块：只认本地现成正式包、有新版才�
     await page.click('#app-update button.ag-update:has-text("更新")');
     assert.equal((await page.evaluate(() => window.__calls)).at(-1).fn, 'allowInstall');
 
+    // 等系统确认框时也给「重试」：确认框被系统收掉就没有结果回来
+    await page.evaluate(() => {
+      window.__state = { state: 'confirming', progress: 100, error: '', canInstall: true };
+      window.dispatchEvent(new Event('catbox-update'));
+    });
+    await page.click('#app-update button:has-text("重试")', { timeout: 5000 });
+    assert.equal((await page.evaluate(() => window.__calls)).at(-1).fn, 'installUpdate');
+
     // 2. 版本已与现成包一致（即使 stale 为 true）：仍显示「已是最新」，绝不误报
     const pageLatest = await browser.newPage({ viewport: { width: 420, height: 800 } });
     try {
@@ -211,7 +219,14 @@ test('安卓原生、SSE 转发与打包脚本守卫', async () => {
   assert.match(updSrc, /wantHash\.equals\(gotHash\)/, '必须校验 SHA-256');
   assert.match(updSrc, /ctx\.getPackageName\(\)\.equals\(info\.packageName\)/, '必须校验包名匹配');
   assert.match(updSrc, /getPackageInstaller\(\)/, '必须走系统 PackageInstaller');
-  assert.match(updSrc, /new Intent\(ctx, MainActivity\.class\)/, 'FLAG_MUTABLE PendingIntent 必须使用显式 Intent');
+  // 安装结果只从系统手里收：导出的主界面谁都能发 Intent 进来，收了就能借猫窝的身份打开 .Pair 配上假电脑
+  assert.match(updSrc, /new Intent\(ctx, InstallResult\.class\)/, 'FLAG_MUTABLE PendingIntent 必须使用显式 Intent');
+  assert.match(updSrc, /PendingIntent\.getBroadcast\(/);
+  assert.match(manifest, /<receiver android:name="\.InstallResult" android:exported="false" \/>/);
+  assert.doesNotMatch(mainSrc, /onInstallResult|INSTALL_RESULT/, '主界面不收安装结果');
+  assert.match(updSrc, /void onInstallResult\(Intent intent\) \{\s*if \([^\n]*EXTRA_SESSION_ID[^\n]*!= session\) return;/, '只认自己这次的安装会话');
+  assert.match(updSrc, /getSessionInfo\(session\) == null/, '回到前台时会话没了要复位');
+  assert.match(updSrc, /if \(busy && !"confirming"\.equals\(state\)\) return;/, '等确认时能重试');
 
   const srvSrc = await readFile(path.join(plat, 'server.mjs'), 'utf8');
   const shellSrc = await readFile(path.join(plat, 'web/shell.js'), 'utf8');
@@ -225,4 +240,18 @@ test('安卓原生、SSE 转发与打包脚本守卫', async () => {
   const shSrc = await readFile(path.join(plat, 'scripts/build-android.sh'), 'utf8');
   assert.match(shSrc, /androidSrcStamp\(/, 'build-android.sh 应写入并比对 srcStamp');
   assert.match(shSrc, /reuse_ok/, '源码未变时复用现成 APK，不重复打包');
+});
+
+test('没有签名钥匙的电脑不自动打包：每次临时钥匙签出来的手机装不上', { skip: process.platform === 'win32' ? 'Windows 不打安卓包' : false }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-and-key-'));
+  try {
+    const selfDir = path.join(top, 'platform'), home = path.join(top, 'home'), sdk = path.join(top, 'sdk'), env = { ANDROID_HOME: sdk };
+    for (const d of [path.join(selfDir, 'scripts'), home, path.join(sdk, 'build-tools'), path.join(sdk, 'platforms')]) await mkdir(d, { recursive: true });
+    await writeFile(path.join(selfDir, 'scripts/build-android.sh'), '');
+    assert.equal(canBuildAndroid({ selfDir, home, env }), false);
+    await writeFile(path.join(home, 'android.keystore'), 'k');
+    assert.equal(canBuildAndroid({ selfDir, home, env }), false, '有钥匙没口令');
+    await writeFile(path.join(home, 'android-keystore.pass'), 'x');
+    assert.equal(canBuildAndroid({ selfDir, home, env }), true);
+  } finally { await rm(top, { recursive: true, force: true }); }
 });

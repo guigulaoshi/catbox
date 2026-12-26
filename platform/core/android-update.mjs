@@ -7,6 +7,7 @@ import { createReadStream, existsSync, readdirSync, readFileSync, statSync } fro
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { IS_WIN, killTree, shellArgv, withPath } from '../lib/os.mjs';
+import { sendFile } from '../lib/send-file.mjs';
 
 const PKG = 'local.catbox.workbench';
 
@@ -33,7 +34,7 @@ export function androidSrcStamp(selfDir) {
   return h.digest('hex').slice(0, 16);
 }
 
-// 检查本机是否具备打包正式 APK 的条件（非 Windows、有 Android SDK 和构建脚本、有正式钥匙时已配口令）
+// 检查本机是否具备打包正式 APK 的条件（非 Windows、有 Android SDK 和构建脚本、有固定的签名钥匙和口令；没有钥匙时每次临时签的，手机装不上）
 export function canBuildAndroid({ selfDir, home, env = process.env }) {
   if (IS_WIN) return false;
   if (!existsSync(path.join(selfDir, 'scripts', 'build-android.sh'))) return false;
@@ -41,11 +42,7 @@ export function canBuildAndroid({ selfDir, home, env = process.env }) {
   if (!existsSync(path.join(sdk, 'build-tools')) || !existsSync(path.join(sdk, 'platforms'))) return false;
   const repoKs = path.basename(selfDir) === 'platform' && existsSync(path.join(path.dirname(selfDir), 'signing', 'android.keystore'));
   const homeKs = existsSync(path.join(home, 'android.keystore'));
-  if (repoKs || homeKs) {
-    const hasPass = !!(env.CATBOX_ANDROID_KEYSTORE_PASS || existsSync(path.join(home, 'android-keystore.pass')));
-    if (!hasPass) return false;
-  }
-  return true;
+  return (repoKs || homeKs) && !!(env.CATBOX_ANDROID_KEYSTORE_PASS || existsSync(path.join(home, 'android-keystore.pass')));
 }
 
 const fileSha256 = file => new Promise((resolve, reject) => {
@@ -155,17 +152,16 @@ export function createAndroidUpdate({ selfDir, home, onChange = null, runBuild =
   async function streamApk(req, res, send) {
     const meta = await readMeta();
     if (!meta || meta.packageName !== PKG) { send(404, { error: '还没有可下载的安卓安装包' }); return; }
-    res.writeHead(200, {
+    const headers = {
       'Content-Type': 'application/vnd.android.package-archive',
       'Content-Length': String(meta.size),
       'Content-Disposition': 'attachment; filename="CatBox.apk"',
       'X-Catbox-Sha256': meta.sha256,
       'Cache-Control': 'no-store',
-    });
-    if (req.method === 'HEAD' || req.isHead) { res.end(); return; }
-    const s = createReadStream(apkFile);
-    s.on('error', () => { if (!res.headersSent) send(500, { error: '服务出错了' }); else res.destroy(); });
-    s.pipe(res);
+    };
+    if (req.method === 'HEAD' || req.isHead) { res.writeHead(200, headers); res.end(); return; }
+    // 只发到说好的长度：下载途中换了新包也不多发
+    sendFile(res, apkFile, { headers, end: meta.size - 1, onMissing: () => send(500, { error: '服务出错了' }) });
   }
 
   return { status, ensureBuilt, streamApk, apkFile, metaFile };

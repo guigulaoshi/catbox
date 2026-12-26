@@ -21,6 +21,7 @@ Grab the latest build from [GitHub Releases](https://github.com/guigulaoshi/catb
 
 - **macOS (Apple Silicon)**: download `CatBox-macOS-arm64.dmg`, drag `CatBox.app` into `Applications`. Since the build is not notarized by Apple, on first launch right-click `CatBox.app` → **Open** (or run `xattr -cr /Applications/CatBox.app`).
 - **Windows (x64 portable)**: download `CatBox-Windows-x64.zip`, unzip anywhere and double-click `CatBox.exe` (no admin required). If Windows SmartScreen prompts on first run, click **More info → Run anyway**.
+- **Updates and data**: these two desktop packages don't announce new versions; to update, download the new package and replace the app. Chats live in `~/CatBox/chats/`, templates and skills you add in `~/CatBox/templates/` and `~/CatBox/skills/`, settings and runtime data in `~/.catbox/`; replacing the app leaves them all alone. See the [install guide](INSTALL.md#desktop-packages-dmg--zip).
 - **Android**: install `CatBox.apk` from Releases and pair with your computer over LAN or Tailscale.
 
 **Option 2 — Install from source via your CLI agent**

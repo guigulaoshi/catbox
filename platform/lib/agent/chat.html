@@ -47,6 +47,7 @@ html.booted #boot { display: none; }
 <body>
 <div id="boot" role="status" aria-label="正在打开"></div>
 <!-- Agent 对话（platform/agent/host.mjs）：一条一段对话；底下接哪家的命令行由CatBox管，这一页只管说话 -->
+<div id="syncbar" class="syncbar" role="progressbar" aria-label="正在更新" hidden></div>
 <main id="log" aria-label="对话" aria-live="polite"></main>
 <button id="tobottom" class="tobottom" type="button" aria-label="到底部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 <form id="say" class="say">
@@ -55,6 +56,7 @@ html.booted #boot { display: none; }
   <div class="workrow"><div id="working" class="runbar working" role="button" tabindex="0" aria-label="正在干"><i class="ring" aria-hidden="true"></i><span class="barlabel">前台</span><span id="workwhat" class="barwhat">思考中…</span><span id="worktime" class="bartime">0:00</span><span class="barmore" aria-hidden="true">›</span></div></div>
   <div id="bgwait" class="runbar bgwait" role="status" hidden></div>
   <div id="switching" class="runbar switching" role="status" hidden></div>
+  <div id="heldsay" class="heldsay" role="status" hidden></div>
   <div class="box">
     <div id="pics" class="pics" hidden></div>
     <textarea id="text" rows="1" aria-label="说" enterkeyhint="send" autocomplete="off"></textarea>
@@ -62,11 +64,11 @@ html.booted #boot { display: none; }
       <div class="tleft">
         <button id="addfile" class="tbtn add" type="button" aria-label="添加文件"></button>
         <input id="filein" type="file" multiple hidden>
-        <div class="under" hidden><select id="vendor" class="pick" aria-label="厂商"></select><select id="model" class="pick" aria-label="模型和强度"></select><span id="usage" class="usage" role="status"></span><select id="draw" class="pick tool" aria-label="生图"></select><span id="drawuse" class="usage" role="status"></span><button id="mmodel" class="mpick" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="模型和生图"><span class="mlabel"></span><span id="musage" class="usage"></span><span class="mchev" aria-hidden="true"></span></button></div>
+        <span id="tunewait" class="cb-loading inline" aria-hidden="true"></span><div class="under" hidden><select id="vendor" class="pick" aria-label="厂商"></select><select id="model" class="pick" aria-label="模型和强度"></select><span id="usage" class="usage" role="status"></span><select id="draw" class="pick tool" aria-label="生图"></select><span id="drawuse" class="usage" role="status"></span><button id="mmodel" class="mpick" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="模型和生图"><span class="mlabel"></span><span id="musage" class="usage"></span><span class="mchev" aria-hidden="true"></span></button></div>
       </div>
       <div class="tright">
         <canvas id="recwave" class="recwave" hidden aria-hidden="true"></canvas>
-        <span id="recbusy" class="recbusy" role="status" hidden><i></i><i></i><i></i><span>识别中</span></span>
+        <span id="recbusy" class="recbusy" role="status" hidden><i></i><i></i><i></i><span id="recsay">识别中</span><button id="recretry" type="button" hidden>重试</button><button id="recstop" type="button">取消</button></span>
         <span id="rectime" class="rectime" hidden>0:00</span>
         <button id="mic" class="tbtn mic" type="button" aria-label="语音输入"></button>
         <button id="go" type="submit" class="sendbtn" aria-label="发送"></button>
@@ -80,6 +82,7 @@ html.booted #boot { display: none; }
 <div id="cover" class="cover wait"><div class="cb-loading" aria-hidden="true"></div><p></p><button type="button" hidden></button></div>
 <script src="/raw/catbox/lib/agent/model-picker.js"></script>
 <script src="/raw/catbox/web/vendor/marked.umd.js"></script>
+<script src="/raw/catbox/web/tables.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

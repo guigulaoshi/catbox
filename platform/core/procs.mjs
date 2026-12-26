@@ -158,7 +158,13 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
     touch(port);
     const woke = await wakeOne(m, { byHand });
     let up = await isUp(port);
-    if (canStart) for (const end = Date.now() + Math.min(Number(wait) || 0, 30000); !up && Date.now() < end; up = await isUp(port)) await sleep(300);
+    if (canStart) for (const end = Date.now() + Math.min(Number(wait) || 0, 30000); !up && Date.now() < end; up = await isUp(port)) {
+      if (woke) {
+        const pids = await readJson(book, {});
+        if (!sameProc(pids[m.key])) break;
+      }
+      await sleep(300);
+    }
     // 叫醒后真听上了再报一次（起的那一刻端口还没开，左栏的醒着 / 睡着靠这一下更新）
     if (woke && up) onChange?.({});
     return { managed: true, up, woke };

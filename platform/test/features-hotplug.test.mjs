@@ -304,6 +304,12 @@ test('项目静态界面与图标自动刷新（ui-watch.mjs）：产物与图�
     assert.ok(n5.uiStamps['行程'] >= one.stamp, 'tab 写页编号只刷这一页');
     assert.ok(n5.uiStamps['动态页'] < one.stamp, '别的页不跟着刷');
 
+    // 全部重载（不带 id）：页面都换新，图标文件没变就还是原来的版本，设备上存着的图标不用重下
+    const all = await fetch(`${base}/api/ui/reload`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: '{}' }).then(r => r.json());
+    const n6 = await getNode();
+    assert.ok(n6.uiStamps['行程'] >= all.stamp && n6.uiStamps['动态页'] >= all.stamp, '全部重载：页面都换新');
+    assert.equal(n6.iconStamp, n5.iconStamp, '全部重载不算图标换了');
+
     // 4. 外壳契约检查：防抖刷新、跳过 busy 与 keep 页签
     const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
     assert.match(shellJs, /function syncUiStamps\(/);

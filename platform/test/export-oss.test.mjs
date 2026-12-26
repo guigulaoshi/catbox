@@ -2,9 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { exportPack, findManifests } from '../bin/export-oss.mjs';
 
 test('按清单导出并体检', async () => {
@@ -104,5 +106,41 @@ test('公开导出与本地版共用公开项目的欢迎词和标志', async t 
     const out = path.join(top, 'out');
     exportPack({ ...manifest, dir: path.join(src, 'platform') }, out, src);
     for (const file of files) assert.deepEqual(await readFile(path.join(out, file)), await readFile(path.join(src, file)));
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('导出单个技能：只带 Git 跟踪的文件；目标里有不是上次导出的东西就停下、一个都不删；再导一次清掉已经没有的', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-oss-skill-'));
+  const skills = path.join(top, 'skills'), out = path.join(top, 'out');
+  const put = async (f, s) => { await mkdir(path.dirname(f), { recursive: true }); await writeFile(f, s); };
+  const git = (...a) => execFileSync('git', ['-C', skills, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { stdio: 'ignore' });
+  const script = fileURLToPath(new URL('../bin/export-oss.mjs', import.meta.url)), sh = fileURLToPath(new URL('../scripts/export-oss.sh', import.meta.url));
+  const env = { ...process.env, CATBOX_SKILLS: skills, CATBOX_HOME: path.join(top, 'home'), LC_ALL: 'en_US.UTF-8' };
+  const run = (cmd, ...a) => { const r = spawnSync(cmd, [...a, '--skill', 'demo', out], { env, encoding: 'utf8' }); return { code: r.status, text: r.stdout + r.stderr }; };
+  try {
+    await put(path.join(skills, '.gitignore'), '.env\n');
+    await put(path.join(skills, 'demo/SKILL.md'), `# demo\nsk-${'a'.repeat(30)}\n`);
+    await put(path.join(skills, 'demo/old.md'), 'x');
+    await put(path.join(skills, 'demo/.catbox/a.md'), '私人');
+    git('init', '-q'); git('add', '-A', '-f'); git('commit', '-qm', 'x');
+    await put(path.join(skills, 'demo/.env'), 'TOKEN=1');
+    await put(path.join(skills, 'demo/草稿.txt'), '没跟踪');
+    await put(path.join(out, '我的.txt'), '用户自己的');
+    let r = run(process.execPath, script);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, /不是上次导出的/);
+    assert.equal(await readFile(path.join(out, '我的.txt'), 'utf8'), '用户自己的');
+    assert.ok(!existsSync(path.join(out, 'SKILL.md')), '停下时什么都没写');
+    await rm(out, { recursive: true });
+    r = run(process.execPath, script);
+    assert.equal(r.code, 0, r.text);
+    assert.match(r.text, /SKILL\.md:2 疑似令牌/, '导完一样体检');
+    assert.deepEqual((await readdir(out)).sort(), ['SKILL.md', 'old.md']);
+    git('rm', '-q', 'demo/old.md');
+    if (process.platform !== 'win32') { r = run('/bin/bash', sh); assert.equal(r.code, 0, r.text); } else r = run(process.execPath, script);
+    assert.deepEqual(await readdir(out), ['SKILL.md'], '上次导出的可以换成新的');
+    await put(path.join(out, 'LICENSE'), '后来加的');
+    assert.equal(run(process.execPath, script).code, 1);
+    assert.ok(existsSync(path.join(out, 'LICENSE')) && existsSync(path.join(out, 'SKILL.md')));
   } finally { await rm(top, { recursive: true, force: true }); }
 });

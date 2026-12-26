@@ -37,8 +37,10 @@ function stop({ wipe }) {
   if (wipe && was) rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });   // 有 instance.json 的才是自己建的
   return !!was;
 }
-async function ports() {
-  for (let p = 4510; p < 4600; p += 5) if (await free(p) && await free(p + 1) && await free(p + 2)) return { port: p, chatPort: p + 1, sitePort: p + 2 };
+// again：刚看中的那组被别的试用版抢先占了，从随机一组找起，免得几份又看中同一组
+async function ports(again = false) {
+  const all = Array.from({ length: 18 }, (_, i) => 4510 + i * 5), from = again ? Math.floor(Math.random() * all.length) : 0;
+  for (const p of [...all.slice(from), ...all.slice(0, from)]) if (await free(p) && await free(p + 1) && await free(p + 2)) return { port: p, chatPort: p + 1, sitePort: p + 2 };
   throw new Error('4510–4600 没有空端口');
 }
 function chat(dir, id, name, extra = {}) {
@@ -77,9 +79,11 @@ async function start() {
   const was = info(), keep = has('--keep') && was;
   stop({ wipe: !keep });
   // 接着用上次的端口；这会儿被别人占了就换一组
-  const p = keep && await free(was.port) && await free(was.chatPort) && await free(was.sitePort) ? was : await ports(), real = has('--real-agent') || (keep && was.real);
+  let p = keep && await free(was.port) && await free(was.chatPort) && await free(was.sitePort) ? was : await ports();
+  const real = has('--real-agent') || (keep && was.real);
   mkdirSync(home, { recursive: true }); mkdirSync(chats, { recursive: true });
-  writeFileSync(card, JSON.stringify({ name, tree, home, chats, port: p.port, chatPort: p.chatPort, sitePort: p.sitePort, real: !!real }));
+  const note = () => writeFileSync(card, JSON.stringify({ name, tree, home, chats, port: p.port, chatPort: p.chatPort, sitePort: p.sitePort, real: !!real }));
+  note();
   if (!keep) {
     const prod = defaultHome(plat), theme = path.join(prod, 'theme.json');
     if (existsSync(theme)) cpSync(theme, path.join(home, 'theme.json'));
@@ -88,7 +92,12 @@ async function start() {
     writeFileSync(path.join(home, 'roots.json'), JSON.stringify(seed()));
   }
   if (after('--copy')) { const r = JSON.parse(readFileSync(path.join(home, 'roots.json'), 'utf8')), c = await copyIn(after('--copy')); writeFileSync(path.join(home, 'roots.json'), JSON.stringify([c, ...r.filter(x => x.id !== c.id)])); }
-  const r = service([], env(p, { real }));
+  let r = service([], env(p, { real }));
+  for (let i = 0; i < 4 && r.status !== 0 && /占着/.test(`${r.stderr}${r.stdout}`); i++) {
+    service(['stop'], env(p));   // 起了一半的收掉（别人的不会动）
+    p = await ports(true); note();
+    r = service([], env(p, { real }));
+  }
   if (r.status !== 0) { console.error((r.stderr || r.stdout).trim()); stop({ wipe: !keep }); process.exit(1); }
   const url = `http://127.0.0.1:${p.port}`;
   const post = (u, b) => fetch(url + u, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal: AbortSignal.timeout(60000) });

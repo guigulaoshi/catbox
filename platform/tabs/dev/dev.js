@@ -318,7 +318,7 @@ function drawTests(j) {
 }
 
 function todoStatus(it) {
-  return ['todo', 'doing', 'done'].includes(it?.status) ? it.status : (it?.done ? 'done' : 'todo');
+  return ['todo', 'waiting', 'doing', 'done'].includes(it?.status) ? it.status : (it?.done ? 'done' : 'todo');
 }
 
 const todoKey = it => `${it.owner || scopeId}:${it.id}`;
@@ -336,15 +336,27 @@ function renderThumbs(images, owner = scopeId) {
   return wrap;
 }
 
+const dispRoot = s => (document.documentElement.lang === 'en' ? String(s || '').replace(/^猫窝(?=$| › )/, 'CatBox') : String(s || ''));
 // 这一层所有待办放一个框里（本级自己的和各级子项目的一起，方便一起执行）；子项目的在前面标层级。各条的增删改、执行都按它自己所在的项目走
 const whereOf = it => {
   const p = Array.isArray(it.ownerPath) ? it.ownerPath : [];
   if (!p.length) return null;
-  const w = el('span', 'todo-where', p.join(' › ')); w.translate = false;
+  const w = el('span', 'todo-where', dispRoot(p.join(' › '))); w.translate = false;
   return w;
 };
+let showHiddenChats = (() => { try { return JSON.parse(localStorage.getItem('catbox.showHidden')) !== false; } catch { return true; } })();
+// 藏起无痕对话时，这一页各处都不列它们：编号从对话树取，取回来之前各子页等着，不先画出来再收
+let hiddenIds = new Set(), hiddenReady = null;
+function syncHidden() {
+  if (showHiddenChats) { hiddenIds = new Set(); hiddenReady = null; return Promise.resolve(); }
+  hiddenReady = fetch('/api/tree').then(r => (r.ok ? r.json() : null)).catch(() => null)
+    .then(t => { if (showHiddenChats) hiddenIds = new Set(); else if (Array.isArray(t?.nodes)) hiddenIds = new Set(t.nodes.filter(n => n.hidden).map(n => n.id)); });
+  return hiddenReady;
+}
+const isHid = id => hiddenIds.has(id);
+void syncHidden();
 const targetOf = it => it.target || ownerOf(it);
-const chatChoicesOf = () => (Array.isArray(lastData?.chats) ? lastData.chats : []);
+const chatChoicesOf = () => (Array.isArray(lastData?.chats) ? lastData.chats.filter(c => showHiddenChats || !(c.hidden || isHid(c.id))) : []);
 const chatLabelOf = (cid, it) => {
   const hit = chatChoicesOf().find(c => c.id === cid);
   if (hit) return hit.label || hit.name || hit.id;
@@ -362,8 +374,7 @@ const targetPicker = (it, disabled = false) => {
   const choices = chatChoicesOf();
   const list = choices.some(c => c.id === cur) ? choices : [{ id: cur, label: chatLabelOf(cur, it) }, ...choices];
   for (const c of list) {
-    const rawLbl = c.label || c.name || c.id;
-    const lbl = isEn && c.id === 'catbox' && rawLbl === '猫窝' ? 'CatBox' : rawLbl;
+    const lbl = dispRoot(c.label || c.name || c.id);
     const opt = el('option', '', lbl);
     opt.value = c.id;
     if (c.id === cur) opt.selected = true;
@@ -411,9 +422,12 @@ const renderThread = (thread, { pendingText = '', thinking = null } = {}) => {
   return wrap;
 };
 
+// 到期自动转来的待议：平台写的那一行和选项跟着界面语言，用户的原话不翻
+const sysT = (it, s) => (it.overdue && window.catboxT ? window.catboxT(s) : s);
+const autoText = (it, s) => { if (!it.overdue) return s; const [head, ...rest] = String(s).split('\n'); return [sysT(it, head), ...rest].join('\n'); };
 const todoMain = (it, bodyText = null, { showWhere = true, picker = null } = {}) => {
   const main = el('div', 'todo-main');
-  const txt = el('div', 'todo-text', bodyText ?? it.text); txt.translate = false;
+  const txt = el('div', 'todo-text', autoText(it, bodyText ?? it.text)); txt.translate = false;
   if (picker) txt.prepend(picker);
   else if (showWhere) {
     const w = whereOf(it);
@@ -526,7 +540,7 @@ function openSwarm(picks) {
 // 「进行中」单独一栏（任务页三栏：进行中、待办 / 待议、定时），只建一次，待办重画时原样挂回去
 const liveGrp = el('section', 'group live-sec'), liveHead = el('div', 'gname'), liveBox = el('div', 'live-runs');
 liveGrp.append(liveHead, liveBox);
-let liveDoing = [], liveTalks = new Map(), liveDetail = new Map(), liveTimer = 0, liveBusy = false, liveLoaded = false;
+let liveDoing = [], liveTalks = new Map(), liveDetail = new Map(), liveTimer = 0, liveBusy = false, liveLoaded = false, liveOff = false;
 const clockOf = ms => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const minsOf = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分钟` : `${m} 分钟`; };
 const BG_KIND = { test: '测试', job: '后台命令', agent: '子 Agent', wake: '定时回来', monitor: '后台命令' };
@@ -537,11 +551,14 @@ async function tickLive() {
   liveBusy = true;
   try {
     const j = await fetch(`/api/cluster?id=${encodeURIComponent(scopeId)}&talks=1`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-    if (!j) return;
+    // 一次都没读到过：说没连上，不一直转圈；读到过的留着
+    if (!j) { if (!liveLoaded) { liveOff = true; drawLive(); } return; }
+    liveOff = false;
     liveTalks = new Map((j.nodes || []).filter(n => n.kind === 'talk').map(n => [n.id, n]));
     const ids = new Set([...liveTalks.keys(), ...liveDoing.map(runChatOf)]);
-    const got = await Promise.all([...ids].map(id => fetch(`/api/chat/waiting/detail?id=${encodeURIComponent(id)}&brief=1`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null).then(d => [id, d?.items || []])));
-    liveDetail = new Map(got);
+    const got = await Promise.all([...ids].map(id => fetch(`/api/chat/waiting/detail?id=${encodeURIComponent(id)}&brief=1`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null).then(d => [id, d ? d.items || [] : liveDetail.get(id)])));
+    // 没读到的那段留着上次的；一次没读到过的不记（写「准备中」，不当成停了）
+    liveDetail = new Map(got.filter(([, items]) => items));
     liveLoaded = true;
     drawLive();
   } finally { liveBusy = false; }
@@ -551,14 +568,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ac
 function drawLive() {
   // 自己这段排最上面，下级按层级往下排（同一层照原来的顺序）
   const depth = id => (id === scopeId ? -1 : id.split('.').length);
-  const ids = [...new Set([...liveTalks.keys(), ...liveDoing.map(runChatOf)])].map((id, i) => [id, i]).sort((a, b) => depth(a[0]) - depth(b[0]) || a[1] - b[1]).map(x => x[0]);
+  const ids = [...new Set([...liveTalks.keys(), ...liveDoing.map(runChatOf)])].filter(id => !isHid(id)).map((id, i) => [id, i]).sort((a, b) => depth(a[0]) - depth(b[0]) || a[1] - b[1]).map(x => x[0]);
   const left = el('span', 'gname-left');
   left.append(el('span', '', '进行中'));
   if (ids.length) { const db = el('span', 'doing-badge'); db.append(el('span', 'pulse-dot'), el('span', '', String(ids.length))); left.append(db); }
   liveHead.replaceChildren(left);
   liveBox.replaceChildren();
   // 第一次取回来之前转圈；取回来确实没有才写没有
-  if (!ids.length) liveBox.append(liveLoaded ? el('div', 'empty', '现在没有在跑的') : el('div', 'cb-loading inline'));
+  if (!ids.length) liveBox.append(liveLoaded ? el('div', 'empty', '现在没有在跑的') : liveOff ? el('div', 'empty', '没连上，稍后再试') : el('div', 'cb-loading inline'));
   for (const id of ids) liveBox.append(runCard(id));
 }
 function runCard(id) {
@@ -570,7 +587,7 @@ function runCard(id) {
   // 头一行：哪段对话 · 哪家 Agent · 跑了多久（停了的写「对话已停」）
   const head = el('div', 'run-head');
   head.append(el('span', running || !known ? 'pulse-dot' : 'stale-dot'));
-  const name = el('button', 'run-chat', node?.name || chatLabelOf(id, todos[0] || {}));
+  const name = el('button', 'run-chat', dispRoot(node?.name || chatLabelOf(id, todos[0] || {})));
   name.type = 'button'; name.translate = false; name.title = '去这段对话';
   name.onclick = () => pickTalk(id);
   head.append(name);
@@ -596,14 +613,14 @@ function runCard(id) {
     row.append(el('span', 'todo-mark run-mark', '▸'), todoMain(it), rstat);
     card.append(row);
   }
-  if (!todos.length && fg?.ask && !/^【执行待办/.test(fg.ask)) { const ask = el('div', 'run-ask', fg.ask); ask.translate = false; card.append(ask); }
+  if (!todos.length && fg?.ask && !/^【(?:执行待办|待议讨论)/.test(fg.ask)) { const ask = el('div', 'run-ask', fg.ask); ask.translate = false; card.append(ask); }
   if (!running && known && todos.length) card.append(el('div', 'run-hint', '这段对话已经停了，待办还挂着：做完了就勾完成，没做完就退回'));
   // 现在到哪了：第几步 · 在干什么
   if (fg) {
     const now = el('div', 'run-now');
     const step = fg.totalSteps ? `第 ${fg.totalSteps} 步` : '';
     if (step) now.append(el('span', 'run-step', step));
-    const what = el('span', 'run-what', fg.task || ''); what.translate = !fg.totalSteps; now.append(what);
+    const what = el('span', 'run-what', fg.task || ''); what.translate = !fg.totalSteps || /^(?:思考中…|正在回复|等你回答)$/.test(fg.task || ''); now.append(what);
     card.append(now);
   }
   // 后台在跑的：测试带进度条和还要多久，别的写跑了多久
@@ -628,10 +645,11 @@ function runCard(id) {
 
 function drawTodoPanel(body, items) {
   const doing = items.filter(x => todoStatus(x) === 'doing');
-  // 没开始的分两个列表：待办在前，待议的（要用户拍板，支持选项点击和行内小讨论）在后
+  // 没开始的分三类：待办（我还没处理）、待议（等我拍板）、等别人处理（我已处理、等对方回应）
   const openAll = items.filter(x => todoStatus(x) === 'todo');
   const triage = openAll.filter(x => x.kind === 'triage');
   const open = openAll.filter(x => x.kind !== 'triage');
+  const waiting = items.filter(x => todoStatus(x) === 'waiting');
   const done = items.filter(x => todoStatus(x) === 'done');
   const runSelected = open.filter(x => selectedIds.has(todoKey(x)));
 
@@ -641,7 +659,8 @@ function drawTodoPanel(body, items) {
   left.append(el('span', '', '待办 / 待议'));
   if (open.length) left.append(el('small', '', `待办 ${open.length}`));
   if (triage.length) left.append(el('small', '', `待议 ${triage.length}`));
-  if (!openAll.length && done.length) left.append(el('small', '', `已完成 ${done.length}`));
+  if (waiting.length) left.append(el('small', '', `等别人 ${waiting.length}`));
+  if (!openAll.length && !waiting.length && done.length) left.append(el('small', '', `已完成 ${done.length}`));
 
   const right = el('span', 'gname-right');
   if (done.length) {
@@ -725,12 +744,12 @@ function drawTodoPanel(body, items) {
   body.append(liveGrp);
   drawLive();
   startLive();
-  if (!openAll.length && !done.length) {
+  if (!openAll.length && !waiting.length && !done.length) {
     grp.append(el('div', 'empty todo-empty', '还没有待办'));
     body.append(grp);
     return;
   }
-  const sections = (open.length ? 1 : 0) + (triage.length ? 1 : 0) + (done.length ? 1 : 0);
+  const sections = (open.length ? 1 : 0) + (triage.length ? 1 : 0) + (waiting.length ? 1 : 0) + (done.length ? 1 : 0);
 
   // 待办的一行：能勾选执行，右边是多久前、转待议、删除；带过小讨论记录的折成一行可展开
   const openRow = it => {
@@ -767,6 +786,15 @@ function drawTodoPanel(body, items) {
       if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(key, it);
       await refreshDevPartial('todos');
     };
+    const wt = el('button', 'gact todo-wait', '等别人');
+    wt.type = 'button';
+    wt.onclick = async e => {
+      e.stopPropagation();
+      wt.disabled = true;
+      selectedIds.delete(key);
+      await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'waiting' });
+      await refreshDevPartial('todos');
+    };
     const mv = el('button', 'gact todo-move', '转待议');
     mv.type = 'button';
     mv.onclick = async e => {
@@ -776,7 +804,7 @@ function drawTodoPanel(body, items) {
       await todoPost({ id: ownerOf(it), action: 'kind', itemId: it.id, kind: 'triage' });
       await refreshDevPartial('todos');
     };
-    rstat.append(mv, del);
+    rstat.append(wt, mv, del);
     row.append(cb, main, rstat);
     return row;
   };
@@ -830,12 +858,12 @@ function drawTodoPanel(body, items) {
         const k = el('span', 'triage-key', opt.key); k.translate = false;
         const bodyWrap = el('div', 'triage-opt-body');
         const headLine = el('div', 'triage-opt-head');
-        const lbl = el('span', 'triage-opt-label', opt.label); lbl.translate = false;
+        const lbl = el('span', 'triage-opt-label', sysT(it, opt.label)); lbl.translate = false;
         headLine.append(lbl);
         if (opt.rec) headLine.append(el('span', 'triage-rec', '推荐'));
         bodyWrap.append(headLine);
         if (opt.reason) {
-          const rs = el('div', 'triage-opt-reason', opt.reason); rs.translate = false;
+          const rs = el('div', 'triage-opt-reason', sysT(it, opt.reason)); rs.translate = false;
           bodyWrap.append(rs);
         }
         cardBtn.append(k, bodyWrap);
@@ -899,6 +927,44 @@ function drawTodoPanel(body, items) {
   for (const it of open) grp.append(openRow(it));
   if (triage.length) grp.append(el('div', 'todo-subhead triage', `待议 (${triage.length})`));
   for (const it of triage) grp.append(triageRow(it));
+  if (waiting.length) {
+    grp.append(el('div', 'todo-subhead waiting', `等别人处理 (${waiting.length})`));
+    for (const it of waiting) {
+      const key = todoKey(it);
+      const row = el('div', 'todo-row waiting');
+      const mark = el('span', 'todo-mark waiting', '◷');
+      const rstat = el('div', 'stat');
+      // 有期限：到期自动转成待议，让人了断
+      const left = Math.ceil(((it.waitUntil || 0) - Date.now()) / 86400e3);
+      rstat.append(el('span', left <= 1 ? 'warn' : 'mute', left > 0 ? `还等 ${left} 天` : '到期了'));
+      const back = el('button', 'gact todo-move', '转待办');
+      back.type = 'button';
+      back.onclick = async () => {
+        back.disabled = true;
+        await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'todo' });
+        await refreshDevPartial('todos');
+      };
+      const fin = el('button', 'gact todo-move', '完成');
+      fin.type = 'button';
+      fin.onclick = async () => {
+        fin.disabled = true;
+        await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'done' });
+        await refreshDevPartial('todos');
+      };
+      const del = el('button', 'todo-del', '×');
+      del.type = 'button';
+      del.title = '删除';
+      del.onclick = async () => {
+        if (del.disabled) return;
+        del.disabled = true;
+        if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(key, it);
+        await refreshDevPartial('todos');
+      };
+      rstat.append(back, fin, del);
+      row.append(mark, todoMain(it), rstat);
+      grp.append(row);
+    }
+  }
 
   if (done.length && sections > 1) grp.append(el('div', 'todo-subhead', `已完成 (${done.length})`));
   for (const it of done) {
@@ -975,7 +1041,14 @@ function appendCommitsSection(body, j) {
   body.append(cg);
 }
 
+// 输入法正在拼字时不重画（输入框换了新的，拼到一半的字就没了）：拼完、离开输入框再补画
+let spelling = false, drawLater = false;
+const spelled = () => { spelling = false; if (drawLater) { drawLater = false; if (activeTab === 'todo' && lastData) drawTodo(lastData); } };
+$('body').addEventListener('compositionstart', () => { spelling = true; });
+$('body').addEventListener('compositionend', spelled);
+$('body').addEventListener('focusout', () => { if (spelling) queueMicrotask(spelled); });
 function drawTodo(j) {
+  if (spelling) { drawLater = true; return; }
   const actEl = document.activeElement;
   const focusKey = actEl?.dataset?.triageInput || '';
   const selStart = focusKey ? actEl.selectionStart : null;
@@ -983,7 +1056,7 @@ function drawTodo(j) {
 
   const cards = $('cards'); cards.textContent = ''; cards.hidden = true;
   const body = $('body'); body.textContent = '';
-  const items = Array.isArray(j.todos) ? j.todos : [];
+  const items = (Array.isArray(j.todos) ? j.todos : []).filter(x => !isHid(ownerOf(x)));
 
   // 清理已不在待办队列中的勾选
   const openKeySet = new Set(items.filter(x => todoStatus(x) === 'todo' && x.kind !== 'triage').map(todoKey));
@@ -992,7 +1065,7 @@ function drawTodo(j) {
   if (runErr) body.append(el('div', 'todo-err', runErr));
   drawTodoPanel(body, items);
   // 定时任务接在待办清单下面；只建一次，待办重画时原样挂回去
-  if (!schedHost) { schedHost = el('section', 'group sched-sec'); redrawSched = mountSched(schedHost, scopeId); }
+  if (!schedHost) { schedHost = el('section', 'group sched-sec'); redrawSched = mountSched(schedHost, scopeId, isHid); }
   body.append(schedHost);
 
   if (focusKey) {
@@ -1222,7 +1295,13 @@ async function tickCluster() {
   if (activeTab !== 'procs') { clearInterval(clusterTimer); clusterTimer = 0; return; }
   if (document.hidden) return;
   const j = await fetch(`/api/cluster?id=${encodeURIComponent(scopeId)}&talks=1`).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  if (!j || activeTab !== 'procs') return;
+  if (activeTab !== 'procs') return;
+  if (!j) { if (clusterJobs.querySelector('.cb-loading')) { clusterJobs.translate = true; clusterJobs.replaceChildren(el('div', 'empty', '没连上，稍后再试')); } return; }
+  await hiddenReady;
+  // 藏起的对话连同它派出的一起不列
+  const off = new Set((j.nodes || []).filter(x => x.kind === 'talk' && isHid(x.id)).map(x => x.id));
+  for (let grew = true; grew;) { grew = false; for (const x of j.nodes || []) if (!off.has(x.id) && off.has(x.parent)) { off.add(x.id); grew = true; } }
+  if (off.size) j.nodes = j.nodes.filter(x => !off.has(x.id));
   const n = (j.nodes || []).filter(x => x.kind !== 'talk' || x.busy).length;
   const left = clusterHead.firstChild; left.replaceChildren(el('span', '', 'Agent'));
   if (n) left.append(el('small', '', `在跑 ${n}`));
@@ -1266,7 +1345,7 @@ function drawRuns(box, j) {
       g.append(runRow({
         title: r.name, up: r.up,
         parts: [[r.fromName, r.from !== 'catbox' || r.fromName !== '猫窝'], r.port ? [`端口 ${r.port}`] : null, [r.up ? '在跑' : '已退']],
-        acts: [['停', () => ask('/api/runs/stop', { id: r.id })], [openLogs.has(key) ? '收起日志' : '日志', async () => { if (openLogs.has(key)) openLogs.delete(key); else openLogs.add(key); }]],
+        acts: [['停止', () => ask('/api/runs/stop', { id: r.id })], [openLogs.has(key) ? '收起日志' : '日志', async () => { if (openLogs.has(key)) openLogs.delete(key); else openLogs.add(key); }]],
         log: openLogs.has(key) ? `/api/runs/log?id=${encodeURIComponent(r.id)}` : '',
       }));
     }
@@ -1281,7 +1360,7 @@ function drawRuns(box, j) {
       g.append(runRow({
         title: [bin.split(/[\\/]/).pop(), rest].filter(Boolean).join(' ').slice(0, 140), up: true,
         parts: [o.cwd ? [shortPath(o.cwd), true] : null, [`${o.mb} MB`, true], [ranFor(o.since)]],
-        acts: [['停', () => ask('/api/runs/kill', { pid: o.pid })]],
+        acts: [['停止', () => ask('/api/runs/kill', { pid: o.pid })]],
       }));
     }
     box.append(g);
@@ -1303,7 +1382,9 @@ async function drawProcsOnce() {
     fetch(`/api/procs?id=${encodeURIComponent(scopeId)}`).then(x => (x.ok ? x.json() : null)).catch(() => null),
     fetch(`/api/runs?id=${encodeURIComponent(scopeId)}`).then(x => (x.ok ? x.json() : null)).catch(() => null),
   ]);
+  await hiddenReady;
   if (activeTab !== 'procs') return;
+  if (r?.runs) r.runs = r.runs.filter(x => !isHid(x.from));
   const body = $('body');
   if (!j && !r) { if (!body.querySelector('.svc, .cluster')) body.replaceChildren(offline(() => void drawProcs())); return; }
   body.textContent = '';
@@ -1336,12 +1417,14 @@ async function drawResOnce() {
     fetch(`/api/procs?id=${encodeURIComponent(scopeId)}`).then(x => (x.ok ? x.json() : null)).catch(() => null),
     fetch('/api/tree').then(x => (x.ok ? x.json() : null)).catch(() => null),
   ]);
+  await hiddenReady;
   if (activeTab !== 'res') return;
+  if (j?.services) j.services = j.services.filter(s => !isHid(s.owner));
   const body = $('body');
   if (!lk && !j) { if (!body.querySelector('.svc')) body.replaceChildren(offline(() => void drawRes())); return; }
   body.textContent = '';
   const names = new Map((tr?.nodes || []).map(n => [n.id, n.name]));
-  const who = id => { const b = el('button', 'btn sm link', id ? names.get(id) || id : T0('别的进程')); b.type = 'button'; b.translate = !id; if (id) b.onclick = () => pickTalk(id); else b.disabled = true; return b; };
+  const who = raw => { const id = isHid(raw) ? '' : raw, b = el('button', 'btn sm link', id ? dispRoot(names.get(id) || id) : T0('别的进程')); b.type = 'button'; b.translate = !id; if (id) b.onclick = () => pickTalk(id); else b.disabled = true; return b; };
   const plain = t => { const x = el('span', '', t); x.translate = false; return x; };
   // 独享
   const held = new Map((lk?.locks || []).map(l => [l.name, l]));
@@ -1359,11 +1442,11 @@ async function drawResOnce() {
     const line = el('small', 'resline');
     if (l?.holder) {
       line.append(who(l.holder.chat), el('span', '', T0('在用')));
-      if (l.holder.what) line.append(' · ', plain(l.holder.what));
+      if (l.holder.what && !isHid(l.holder.chat)) line.append(' · ', plain(l.holder.what));
       line.append(' · ', el('span', '', since(l.holder.since)));
       if (l.queue.length) { line.append(' · ', el('span', '', T0('在等'))); l.queue.forEach(q => line.append(who(q.chat))); }
     } else {
-      if (r.note) line.append(plain(r.note), ' · ');
+      if (r.note) line.append(el('span', '', T0(r.note)), ' · ');
       line.append(el('span', '', T0('空闲')));
       if (l?.queue?.length) { line.append(' · ', el('span', '', T0('在等'))); l.queue.forEach(q => line.append(who(q.chat))); }
     }
@@ -1457,7 +1540,7 @@ function drawServices(body, j) {
         acts.append(b);
       };
       if (s.managed) {
-        if (s.running) act('停', () => postOk('/api/procs/stop', { owner: s.owner, name: s.name }));
+        if (s.running) act('停止', () => postOk('/api/procs/stop', { owner: s.owner, name: s.name }));
         else if (!s.up) act('启动', async () => { await postOk('/api/procs/start', { owner: s.owner, name: s.name }); await new Promise(r => setTimeout(r, 1200)); }, 'main');
         act(openLogs.has(key) ? '收起日志' : '日志', async () => { if (openLogs.has(key)) openLogs.delete(key); else openLogs.add(key); });
       }
@@ -1549,22 +1632,32 @@ async function drawLogsOnce() {
 }
 
 // 统一数据事件推送（SSE）：操作或外部变更影响数据时原地局部热更新，零轮询、不刷新整页
+// 取数据的各编一个号：回来时已经用上了更晚去取的那份，这份就不用（慢的旧结果不盖新的）；待办能单独取，跟整页的分开记
+let askNo = 0, wholeNo = 0, todosNo = 0;
+function takeWhole(no, j) {
+  if (no < wholeNo) return false;
+  wholeNo = no;
+  lastData = no < todosNo ? { ...j, todos: lastData.todos } : j;
+  todosNo = Math.max(no, todosNo);
+  return true;
+}
 async function refreshDevPartial(kind) {
+  const no = ++askNo;
   // 待办变了只取待办（几 KB），不把整页数据再取一遍：手机走远程时取得慢，超时就拿到离线存的旧数据，刚拍板的又画回待议
   if (kind === 'todos' && lastData) {
     const t = await fetch(`/api/dev/todos?id=${encodeURIComponent(scopeId)}&scope=1`).then(r => (r.ok ? r.json() : null)).catch(() => null);
     if (t && Array.isArray(t.todos)) {
+      if (no < todosNo) return;
+      todosNo = no;
       lastData = { ...lastData, todos: t.todos };
       if (activeTab === 'todo') drawTodo(lastData);
       return;
     }
   }
   const j = await fetch(`/api/dev?id=${encodeURIComponent(scopeId)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  const data = j || lastData;
-  if (!data) return;
-  if (j) lastData = j;
-  if (kind === 'todos' && activeTab === 'todo') drawTodo(data);
-  else if ((kind === 'tests' || kind === 'commits') && activeTab === 'tests') drawTests(data);
+  if (j ? !takeWhole(no, j) : !lastData) return;
+  if (kind === 'todos' && activeTab === 'todo') drawTodo(lastData);
+  else if ((kind === 'tests' || kind === 'commits') && activeTab === 'tests') drawTests(lastData);
 }
 
 const onDevEvent = (topic, d) => {
@@ -1576,6 +1669,14 @@ const onDevEvent = (topic, d) => {
   else if (topic === 'procs' && activeTab === 'res') void drawRes();
   else if (topic === 'maintenance' && activeTab === 'res' && isPlatform) void refreshMaintenance();
   else if (topic === 'schedules' && activeTab === 'todo') redrawSched?.();
+  else if (topic === 'hidden' || (topic === 'tree' && !showHiddenChats)) {
+    if (topic === 'hidden') showHiddenChats = d.show !== false;
+    const was = [...hiddenIds].sort().join('\n');
+    void syncHidden().then(() => {
+      if (was === [...hiddenIds].sort().join('\n')) return;
+      if (activeTab === 'todo' && lastData) { drawTodo(lastData); redrawSched?.(); } else if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes();
+    });
+  }
   else if ((topic === 'tools' || topic === 'skills') && activeTab === 'deps') void deps.render();
 };
 if (window.parent !== window && 'BroadcastChannel' in window) {
@@ -1607,11 +1708,12 @@ function draw(j) {
 }
 
 async function load() {
-  const url = `/api/dev?id=${encodeURIComponent(scopeId)}`;
+  const no = ++askNo, url = `/api/dev?id=${encodeURIComponent(scopeId)}`;
   const j = await fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
   // 读不到：画过的留着；还什么都没画就说没连上、能重试，不留白
   if (!j) { if (!lastData) $('body').replaceChildren(offline(() => void load())); return; }
-  draw(j);
+  await hiddenReady;
+  if (takeWhole(no, j)) draw(lastData);
 }
 
 $('subtabs').addEventListener('click', e => {

@@ -16,6 +16,8 @@ test('安卓壳清单与原生源码：声明系统分享入口、ShareFiles Pro
   assert.match(manifest, /android\.intent\.action\.SEND_MULTIPLE"/, '声明多文件系统分享入口');
   assert.match(manifest, /<provider[^>]+android:name="\.ShareFiles"[^>]+android:authorities="local\.catbox\.workbench\.files"[^>]+android:exported="false"[^>]+android:grantUriPermissions="true"/, '声明非导出且允许授权读写的 ShareFiles Provider');
 
+  assert.match(manifest, /<queries>[\s\S]*android\.media\.action\.IMAGE_CAPTURE[\s\S]*<\/queries>/, '声明要查相机：不声明的话系统说没有相机，选文件时就没有「拍照」');
+
   const buildSh = readFileSync(path.join(plat, 'scripts/build-android.sh'), 'utf8');
   assert.match(buildSh, /android:authorities=\\?"\$\{app_id\}\.files\\?"/, '测试版打包同步替换 Provider authority，避免与正式版冲突');
 
@@ -27,6 +29,11 @@ test('安卓壳清单与原生源码：声明系统分享入口、ShareFiles Pro
   assert.match(mainJava, /"share\.takePending"/, '通用桥暴露 share.takePending');
   assert.match(mainJava, /"camera\.capture"/, '通用桥暴露 camera.capture');
   assert.match(mainJava, /EXTRA_INITIAL_INTENTS/, '文件选择器支持同时拉起系统相机拍照');
+  const share = mainJava.slice(mainJava.indexOf('private void acceptShareIntent'), mainJava.indexOf('private String queryDisplayName'));
+  assert.match(share, /Math\.min\(maxEach, room\)/, '分享进来的合计也有上限');
+  assert.match(share, /catch \(Exception \| OutOfMemoryError e\) \{ skipped\.add\(name\); \}/, '内存不够、读不了的算没带上，不闪退');
+  assert.doesNotMatch(share, /if \([^)]*(?:tooBig|in == null|files\.length\(\) >= 10)[^)]*\) continue;/, '没带上的都记下来');
+  assert.match(share, /skipped\.isEmpty\(\)[\s\S]*Toast\.makeText/, '说清哪几个没带上');
   assert.match(mainJava, /Saver\.downloadToDir/, 'share.open 支持下载远端或 dataUrl 文件走 EXTRA_STREAM 分享');
 
   const shellJs = readFileSync(path.join(plat, 'web/shell.js'), 'utf8');

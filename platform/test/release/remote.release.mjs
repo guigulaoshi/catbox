@@ -1,6 +1,6 @@
 // 上线长程：从这台电脑连别的电脑上的猫窝（手机、另一台电脑连进来走的就是这条路）：连得上、看得到列表和状态、界面打得开；
 // 在那边把一个睡着的按需服务叫起来、经 /svc/ 打开、再停掉、看状态跟着变；没配对的一律挡住，配过对的跟本机一样。
-// 要先配对：在那台电脑「设置 › 设备」点「配对」，把地址交给 node platform/bin/release-test.mjs pair <地址>。没配过的跳过。
+// 要先配对：在那台电脑「设置 › 连接 › 设备」点「连一台新的」，把地址交给 node platform/bin/release-test.mjs pair <地址>。没配过的跳过。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openBrowser } from '../_browser.mjs';

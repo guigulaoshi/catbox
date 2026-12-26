@@ -109,6 +109,18 @@ test('起一套：示例各种情形都在、全在临时目录；复制进来�
   } finally { await run('stop'); prod.closeAllConnections(); prod.close(); await clean(top); }
 });
 
+test('几份试用版同时起：看中同一组空端口时，没抢到的换一组接着起', async () => {
+  const top = await temp(), runs = ['a', 'b', 'c'].map(d => {
+    const env = { ...process.env, CATBOX_STAGING_DIR: path.join(top, d), CATBOX_EDIT_ID: '' };
+    return (...a) => new Promise(r => execFile(process.execPath, [path.join(plat, 'bin', 'staging.mjs'), ...a], { env, timeout: 120000 }, (e, out, err) => r({ code: e?.code || 0, out, err })));
+  });
+  try {
+    for (const r of await Promise.all(runs.map(run => run()))) assert.equal(r.code, 0, r.err);
+    const cards = (await Promise.all(runs.map(run => run('info')))).map(r => JSON.parse(r.out));
+    assert.equal(new Set(cards.map(c => c.port)).size, 3);
+  } finally { await Promise.all(runs.map(run => run('stop'))); await clean(top); }
+});
+
 test('「猫窝测试」App：包名另起一个，不覆盖正式 App；只有它默认开 WebView 调试', async () => {
   const sh = await readFile(path.join(plat, 'scripts/build-android.sh'), 'utf8'), java = await readFile(path.join(plat, 'android/src/local/catbox/workbench/MainActivity.java'), 'utf8');
   assert.match(sh, /--rename-manifest-package "\$app_id"/);

@@ -21,6 +21,7 @@
 
 - **macOS（Apple Silicon）**：下载 `CatBox-macOS-arm64.dmg`，把 `CatBox.app` 拖进「应用程序」。因安装包未经 Apple 公证，首次打开请右键 `CatBox.app` › **打开**（或在终端执行 `xattr -cr /Applications/CatBox.app`）。
 - **Windows（x64 便携版）**：下载 `CatBox-Windows-x64.zip`，解压到任意目录后双击 `CatBox.exe`（无需管理员权限）。首次打开如遇 SmartScreen 拦截，点 **更多信息 › 仍要运行**。
+- **升级与数据**：这两种桌面包不会提示新版，升级是下载新包换掉旧应用。对话在 `~/CatBox/chats/`，自己加的模板和技能在 `~/CatBox/templates/`、`~/CatBox/skills/`，设置和运行数据在 `~/.catbox/`，换应用都不影响，见[安装说明](INSTALL.md#桌面发行版dmg--zip)。
 - **Android**：在 Releases 下载 `CatBox.apk` 安装，按引导与电脑局域网或 Tailscale 配对。
 
 **方式二：交给命令行 Agent 从源码安装**

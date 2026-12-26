@@ -76,9 +76,12 @@ export function createGoogleAuth({ dir, fetch: get = fetch, now = Date.now, onDe
   }
   // 拿能覆盖这几组范围的临时令牌：回 { access_token, expires_at }
   async function access(groups = []) {
-    const need = urlsOf(groups), list = await tokens();
+    const clean = (Array.isArray(groups) ? groups : []).map(g => String(g || '').trim().toLowerCase()).filter(Boolean);
+    if (!clean.length || clean.some(g => !GOOGLE_SCOPES[g])) throw new Error(`不认识或未指定 Google 授权范围：${clean.join('、') || '空'}`);
+    const need = urlsOf(clean), list = await tokens();
+    if (!need.length) throw new Error('未指定有效的 Google 授权范围');
     const i = list.findIndex(t => need.every(u => String(t.scope || '').split(/\s+/).includes(u)));
-    if (i < 0) throw new Error(`Google 还没授权：${groups.map(g => GOOGLE_SCOPES[g]?.name || g).join('、') || '任何范围'}`);
+    if (i < 0) throw new Error(`Google 还没授权：${clean.map(g => GOOGLE_SCOPES[g]?.name || g).join('、') || '任何范围'}`);
     const t = list[i];
     if (t.access_token && t.expires_at > Date.now()) return { access_token: t.access_token, expires_at: t.expires_at };
     // 刚刷新失败过：等一阵再去问谷歌（1 分钟起，每失败一次翻倍，最多 30 分钟），这期间直接回上次的错，免得调用方一遍遍打

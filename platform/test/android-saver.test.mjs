@@ -1,0 +1,113 @@
+// 安卓「存到手机」（Saver.java）：同名不同内容都留着、真重复才跳过、断线不丢旧的、同一来源重新导出的成片才换掉上一版。
+// 用 JDK 配一份假的媒体库真跑 save()；名字从 /term/api/agent/image、/api/file/read?raw=1 的响应头认。
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createAgentHost } from '../lib/agent/host.mjs';
+import { createCatbox } from '../server.mjs';
+
+const plat = path.dirname(import.meta.dirname);
+const exe = n => (process.platform === 'win32' ? `${n}.exe` : n);
+const jdkBin = [process.env.JAVA_HOME, '/opt/homebrew/opt/openjdk@17', '/usr/lib/jvm/default-java'].filter(Boolean).map(d => path.join(d, 'bin')).find(d => existsSync(path.join(d, exe('javac'))));
+const skip = jdkBin ? false : '没装 JDK';
+const png = s => `data:image/png;base64,${Buffer.from(s).toString('base64')}`;
+let dir = '', srv, base = '';
+const film = { body: 'v1', cut: false };
+
+before(async () => {
+  if (skip) return;
+  dir = await mkdtemp(path.join(tmpdir(), 'catbox-saver-'));
+  const stubs = await readFile(path.join(import.meta.dirname, 'fixtures/android-saver/stubs.txt'), 'utf8');
+  const files = [];
+  for (const part of stubs.split(/^\/\/ file: /m).slice(1)) {
+    const nl = part.indexOf('\n'), f = path.join(dir, 'src', part.slice(0, nl).trim());
+    await mkdir(path.dirname(f), { recursive: true }); await writeFile(f, part.slice(nl + 1)); files.push(f);
+  }
+  const saver = path.join(dir, 'src/local/catbox/workbench/Saver.java');
+  await cp(path.join(plat, 'android/src/local/catbox/workbench/Saver.java'), saver); files.push(saver);
+  const c = spawnSync(path.join(jdkBin, exe('javac')), ['-encoding', 'UTF-8', '-nowarn', '-d', path.join(dir, 'out'), ...files], { encoding: 'utf8' });
+  assert.equal(c.status, 0, c.stderr);
+  srv = http.createServer((q, r) => {
+    const u = new URL(q.url, 'http://x');
+    if (u.pathname === '/edit/film.mp4') {
+      r.writeHead(200, { 'Content-Type': 'video/mp4', ...(film.cut ? {} : { 'Content-Length': Buffer.byteLength(film.body) }) });
+      r.write(film.body);
+      if (film.cut) return setImmediate(() => r.destroy());
+      const next = u.searchParams.get('next'); if (next) film.body = next;
+      return r.end();
+    }
+    if (u.pathname === '/image') { r.writeHead(200, { 'Content-Type': 'image/png', ...(u.searchParams.has('name') ? { 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(u.searchParams.get('name'))}` } : {}) }); return r.end(u.searchParams.get('body')); }
+    if (u.pathname === '/read') { r.writeHead(200, { 'Content-Type': 'video/mp4' }); return r.end(u.searchParams.get('path')); }
+    if (u.pathname === '/cut') film.cut = true;
+    r.writeHead(404); r.end();
+  });
+  await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
+  base = `http://127.0.0.1:${srv.address().port}`;
+});
+after(async () => { srv?.closeAllConnections(); srv?.close(); if (dir) await rm(dir, { recursive: true, force: true }); });
+
+const save = async (...urls) => {
+  const p = spawn(path.join(jdkBin, exe('java')), ['-cp', path.join(dir, 'out'), 'local.catbox.workbench.Run', ...urls], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = ''; p.stdout.setEncoding('utf8').on('data', d => { out += d; });
+  try { await new Promise((ok, no) => { p.on('close', ok); p.on('error', no); }); } finally { p.kill(); }
+  return out.trim().split(/\r?\n/);
+};
+
+test('同名不同内容两份都在；同名同大小不同内容也两份都在；内容一样的才说已有', { skip }, async () => {
+  const got = await save(png('one'), png('three!'), png('two'), png('two'), png('one'));
+  assert.deepEqual(got, [
+    '存了 downloadfile.png → downloadfile.png=one',
+    '存了 downloadfile (1).png → downloadfile.png=one | downloadfile (1).png=three!',
+    '存了 downloadfile (2).png → downloadfile.png=one | downloadfile (1).png=three! | downloadfile (2).png=two',
+    '已有 downloadfile (2).png → downloadfile.png=one | downloadfile (1).png=three! | downloadfile (2).png=two',
+    '已有 downloadfile.png → downloadfile.png=one | downloadfile (1).png=three! | downloadfile (2).png=two',
+  ]);
+});
+
+test('响应头里的名字（inline; filename*=）认得，带空格和中文；没给名字的照地址起', { skip }, async () => {
+  const got = await save(`${base}/image?body=a&name=${encodeURIComponent('小猫 图.png')}`, `${base}/image?body=b`);
+  assert.deepEqual(got, ['存了 小猫 图.png → 小猫 图.png=a', '存了 image.png → 小猫 图.png=a | image.png=b']);
+});
+
+test('同一个地址重新导出的成片换掉上一版，新的存完才删旧的；没变的说已有', { skip }, async () => {
+  Object.assign(film, { body: 'v1', cut: false });
+  const got = await save(`${base}/edit/film.mp4?download=1`, `${base}/edit/film.mp4?download=1&t=2&next=v2-new`, `${base}/edit/film.mp4?download=1&t=3`);
+  // 多了不认识的参数（next）就不当同一个来源：另存一份；这里它跟 v1 内容一样，所以说已有
+  assert.equal(got[1], '已有 film.mp4 → film.mp4=v1');
+  assert.equal(got[2], '存了 film.mp4 → film.mp4=v2-new ；删 film.mp4');
+});
+
+test('同名成片来自别的地址（路径写在参数里的）：两份都留着', { skip }, async () => {
+  assert.equal((await save(`${base}/read?path=/a/film.mp4`, `${base}/read?path=/b/film.mp4`))[1], '存了 read (1).mp4 → read.mp4=/a/film.mp4 | read (1).mp4=/b/film.mp4');
+});
+
+test('新版下到一半断线：旧的还在，没下完的不留', { skip }, async () => {
+  Object.assign(film, { body: 'v1', cut: false });
+  const got = await save(`${base}/edit/film.mp4`, `${base}/cut`, `${base}/edit/film.mp4`);
+  film.cut = false;
+  assert.equal(got[2], '没存上 → film.mp4=v1');
+});
+
+test('对话图片和看文件的原文接口在响应头里给出真文件名', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-saver-name-')), home = path.join(top, 'home'), aa = path.join(top, 'aa');
+  await mkdir(path.join(aa, '.catbox'), { recursive: true }); await mkdir(home, { recursive: true });
+  await writeFile(path.join(aa, '.catbox/chat.json'), JSON.stringify({ id: 'aa', name: 'aa' })); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'aa', dir: aa }]));
+  const pic = path.join(aa, '小猫 图.png'); await writeFile(pic, 'png');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  const host = createAgentHost({ runtimeDir: path.join(top, 'run') });
+  const imgs = http.createServer((req, res) => void host.handle({ req, res, url: new URL(req.url, 'http://x'), id: 'aa', send: (n, j) => { res.writeHead(n); res.end(JSON.stringify(j)); }, readBody: async () => Buffer.alloc(0) }));
+  try {
+    await new Promise(ok => imgs.listen(0, '127.0.0.1', ok));
+    await new Promise(ok => box.server.listen(0, '127.0.0.1', ok));
+    const at = `http://127.0.0.1:${box.server.address().port}`, want = `inline; filename*=UTF-8''${encodeURIComponent('小猫 图.png')}`;
+    const r = await fetch(`${at}/api/file/read?raw=1&path=${encodeURIComponent(pic)}`); await r.text();
+    assert.equal(r.headers.get('content-disposition'), want);
+    const i = await fetch(`http://127.0.0.1:${imgs.address().port}/api/agent/image?id=aa&path=${encodeURIComponent(pic)}`); await i.text();
+    assert.equal(i.headers.get('content-disposition'), want);
+  } finally { imgs.closeAllConnections(); imgs.close(); box.server.closeAllConnections(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+});

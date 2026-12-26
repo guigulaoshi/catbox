@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { IMAGE_AGENTS, IMAGE_NAMES, claudeDefaultModel, localImageReady } from './agents.mjs';
 import { agentEnv } from './proc.mjs';
+import { createArchive } from './archive.mjs';
 import { createUsage } from './usage.mjs';
 import { HISTORY_CHARS, LEVELS, claudeWork, codexWork, handoffCommand, handoffPrompt, handoffText, itemsWork, latestCodex, transcript, work } from './handoff.mjs';
 import { killTree, spawnCommand } from '../os.mjs';
@@ -41,6 +42,7 @@ const LOGIN_CMD = { claude: ['claude', ['auth', 'login']], codex: ['codex', ['lo
 // agents：createAgents 造的；chat：{ term(接口, { method, id, body }) 调对话服务, ensure(id) 把这一段开起来, logFor(id) 终端方式的 Claude 记录文件 }；
 // store：每段对话的记录（resolve、find、setHandoff、doneHandoff、parkedOf、ownAgent、ownTunes、setAgent、setTune）；dir：交接稿存哪
 export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait = 1500, holdMs = 30000, usage = null, pendingFile = '', claudeNames = async () => ({}), onUsageChange = null, localImage = localImageReady, limits = null }) {
+  const talkArchive = createArchive({ dir: path.join(tmpdir(), 'catbox-history-unused') });   // 只按对话目录读（recent 带 home），不往这里写
   usage ||= createUsage({ onFresh: agent => onUsageChange?.(agent) });
   let limitsRef = limits;
   const bindLimits = l => { limitsRef = l; };
@@ -73,7 +75,9 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (s.kind === 'chat') {
       const r = await chat.term('agent/snapshot', { id: s.id }).catch(() => null);
       const j = r?.ok ? await r.json() : null;
-      return { cwd, native: j?.native || s.native || '', ...itemsWork(j?.items) };
+      // 这一段没开着：读对话自己目录里的档案
+      const items = j?.items?.length ? j.items : cwd ? await talkArchive.recent(s.id, { since: Number(where?.spec?.clearedAt) || 0, limit: 600, home: cwd }).catch(() => []) : [];
+      return { cwd, native: j?.native || s.native || '', ...itemsWork(items) };
     }
     if (!where) return { cwd, native: '', ...work() };
     if (from === 'claude') {
@@ -171,8 +175,10 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     const targetLabel = label || await nameOf(to);
     // 先问对话服务现在能不能收（dry: true）：正在干活或后台在等就不中断、也不提前写残缺交接稿，等跑完再切
     const probe = await chat.term('close', { method: 'POST', id, body: { whenFree: true, whenIdle: true, dry: true, label: targetLabel } }).catch(() => null);
-    const probed = await probe?.json?.().catch(() => null);
+    let probed = await probe?.json?.().catch(() => null);
     if (turns.get(id) !== turn) return { agent: before.id, moved: false, dropped: true };
+    // 对话服务没回话（正在重启）：不知道能不能收，跟在忙一样等着，隔一会儿再问
+    if (!probe) probed = { held: true, reason: 'run' };
     if (probed?.held) {
       if (holding.has(id)) { clearTimeout(holding.get(id)); holding.delete(id); }
       const prev = pendingMoves.get(id);
@@ -209,7 +215,8 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     await savePending();
   }
   // 只换这一段的模型、强度（Agent 不变）：记进库，收掉照原来那段接着开；回 { agent, tune }
-  async function retune(id, want) {
+  // say：换好以后替用户说的那句
+  async function retune(id, want, { say = '' } = {}) {
     if (!(await edit.find(id))) throw new Error('清单里没有这一条');
     const agent = (await shellOf(id)).id, { models } = await agents.choices(agent);
     const model = String(want.model || ''), known = models.find(m => m.id === model);
@@ -217,8 +224,8 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     // 这个模型不能选的强度不给（agy 给了对不上会报错）
     const effort = known && !known.efforts.includes(want.effort) ? '' : String(want.effort || '');
     await edit.setTune(id, agent, { model, effort });
-    await reopen(id, false);
-    return { agent, tune: { model, effort } };
+    const r = await reopen(id, false, { say });
+    return { agent, tune: { model, effort }, ...(r.held ? { held: true } : {}), ...(r.said ? { said: true } : {}) };
   }
   // 先选 Agent、再选它下面的模型：各个 Agent 能用的模型列成一张清单（按 Agent 分组）。回 [{ agent, group: Agent 名字, model, name, efforts }]
   async function catalog({ includeHidden = false, keep = null, tunes = null } = {}) {
@@ -388,5 +395,7 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (p === '/api/chat/model' && req.method === 'POST') return answer(j => choose(String(j.id || ''), { agent: String(j.agent || ''), model: String(j.model || ''), effort: String(j.effort || '') }));
     return false;
   }
-  return { move, resume, retune, choose, catalog, current, handle, usage, bindLimits };
+  // 对话换了编号：等着换的 Agent 不跟着搬（对话空着才能移动，这时不会有），留下的旧记号清掉
+  const forget = ids => { for (const id of ids) dropHold(id); };
+  return { forget, move, resume, retune, choose, catalog, current, handle, usage, bindLimits };
 }

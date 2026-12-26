@@ -5,7 +5,7 @@
 //   - darwin：CatBox-macOS-arm64.dmg（内含 CatBox.app 与 Applications 软链，临时签名）
 //   - win32 ：CatBox-Windows-x64.zip（解压即用的便携版 CatBox/CatBox.exe，免管理员权限）
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -63,12 +63,18 @@ try {
     },
   });
 
+  // 外壳程序也取自 --source：发出去的就是锁定、审过的那份；本机的 app/ 只借 Electron 和打包器
+  const shellDir = path.join(embedded, 'platform', 'app');
+  const shellPkg = JSON.parse(readFileSync(path.join(shellDir, 'package.json'), 'utf8'));
+  if (Object.keys(shellPkg.dependencies || {}).length) throw new Error('外壳有运行时依赖，这里没有装它们：先补上安装这一步');
+  const shell = { dir: shellDir, electronVersion: String(shellPkg.devDependencies.electron).replace(/^[~^]/, ''), prune: false };
+
   // 2. 写入自包含版 repo.json：相对 Resources 路径，复用 Electron 内置 Node，不带任何宿主机路径
   const repoJson = path.join(tmp, 'repo.json');
   writeFileSync(repoJson, `${JSON.stringify({ bundled: true, dir: ['catbox/platform'], node: 'electron', quitForUpdate: true }, null, 2)}\n`);
 
   // 3. 通用图标（icon.png / icon.ico）
-  execFileSync(electronBin, [path.join(appDir, 'icon-render.mjs'), path.join(source, 'platform', 'web', 'logo.svg'), tmp], { stdio: 'pipe', windowsHide: true });
+  execFileSync(electronBin, [path.join(shellDir, 'icon-render.mjs'), path.join(source, 'platform', 'web', 'logo.svg'), tmp], { stdio: 'pipe', windowsHide: true });
 
   const targets = want === 'all' ? (process.platform === 'darwin' ? ['darwin', 'win32'] : ['win32']) : [want];
 
@@ -80,7 +86,7 @@ try {
       const iconSet = path.join(tmp, 'icon.iconset');
       const iconIcns = path.join(tmp, 'icon.icns');
       mkdirSync(iconSet, { recursive: true });
-      execFileSync('swift', [path.join(plat, 'scripts', 'icon.swift'), path.join(source, 'platform', 'web', 'logo.svg'), iconPng, '1024', 'tile'], { stdio: 'pipe' });
+      execFileSync('swift', [path.join(embedded, 'platform', 'scripts', 'icon.swift'), path.join(source, 'platform', 'web', 'logo.svg'), iconPng, '1024', 'tile'], { stdio: 'pipe' });
       for (const s of [16, 32, 128, 256, 512]) {
         execFileSync('sips', ['-z', String(s), String(s), iconPng, '--out', path.join(iconSet, `icon_${s}x${s}.png`)], { stdio: 'ignore' });
         execFileSync('sips', ['-z', String(s * 2), String(s * 2), iconPng, '--out', path.join(iconSet, `icon_${s}x${s}@2x.png`)], { stdio: 'ignore' });
@@ -89,20 +95,19 @@ try {
 
       const macOut = path.join(tmp, 'mac-out');
       const [builtDir] = await packager({
-        dir: appDir,
+        ...shell,
         name: 'CatBox',
         executableName: 'CatBox',
         platform: 'darwin',
         arch: 'arm64',
         out: macOut,
         overwrite: true,
-        prune: true,
         quiet: true,
         appBundleId: 'local.catbox.workbench',
         appVersion: version,
         appCopyright: 'CatBox contributors',
         icon: iconIcns,
-        extendInfo: path.join(plat, 'scripts', 'app-info.plist'),
+        extendInfo: path.join(embedded, 'platform', 'scripts', 'app-info.plist'),
         extraResource: [embedded, repoJson, path.join(tmp, 'icon.png')],
         ignore: [/^\/node_modules\/\.cache/, /^\/node_modules\/\.package-lock\.json$/, /^\/\.gitignore$/, /^\/icon-render\.mjs$/],
       });
@@ -125,14 +130,13 @@ try {
       say(`构建 Windows x64 便携自包含版（v${version}）…`);
       const winOut = path.join(tmp, 'win-out');
       const [builtDir] = await packager({
-        dir: appDir,
+        ...shell,
         name: 'CatBox',
         executableName: 'CatBox',
         platform: 'win32',
         arch: 'x64',
         out: winOut,
         overwrite: true,
-        prune: true,
         quiet: true,
         icon: path.join(tmp, 'icon.ico'),
         appVersion: version,

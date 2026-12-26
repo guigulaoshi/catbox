@@ -9,6 +9,8 @@ import path from 'node:path';
 export const ARCHIVED = 'archived', HISTORY = 'history';
 // [现在的名字, 以前的名字]
 export const PERSONAL = [['roots.json', 'roots.json'], [ARCHIVED, 'trash'], [HISTORY, 'archive']];
+// 个人数据目录可能跟运行目录是同一个（自包含发行版），里面还有钥匙和登录态：进快照的只有这几样
+export const BACKED_UP = [...PERSONAL.map(([name]) => name), 'backup.json', 'backup-stats.json'];
 
 const readList = async f => { try { const j = JSON.parse(await readFile(f, 'utf8')); return Array.isArray(j) ? j : null; } catch { return null; } };
 

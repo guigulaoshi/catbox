@@ -43,7 +43,7 @@ const name = p.get('name') || '';
 const url = p.get('url') || '';
 const reason = p.get('err') || '';
 const langParam = (p.get('lang') || '').toLowerCase();
-const en = langParam ? langParam.startsWith('en') : /^en/i.test(navigator.language || '');
+const en = !(langParam || navigator.language || '').toLowerCase().startsWith('zh');
 const t = s => (en ? ({ '连不上这台电脑': "Can't reach this computer", '重试': 'Retry', '切回本机': 'Switch to this computer', '切换到其他电脑': 'Switch to another computer', '切换': 'Switch' }[s] || s) : s);
 if (en) document.documentElement.lang = 'en';
 document.getElementById('title').textContent = name ? (en ? `Can't reach ${name}` : `连不上「${name}」`) : t('连不上这台电脑');

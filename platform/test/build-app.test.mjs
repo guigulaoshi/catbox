@@ -139,6 +139,11 @@ test('自包含桌面发行版：相对 Resources 路径定位内置 platform、
     assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
     assert.equal(env.CATBOX_HOME, path.join('/tmp/user-home', '.catbox'));
     assert.equal(env.CATBOX_CHATS, path.join('/tmp/user-home', 'CatBox', 'chats'));
+    assert.deepEqual([env.CATBOX_TEMPLATES, env.CATBOX_SKILLS, env.CATBOX_BUNDLED], [path.join('/tmp/user-home', 'CatBox', 'templates'), path.join('/tmp/user-home', 'CatBox', 'skills'), '1']);
+    // 用户目录里本来就有一套源码安装的：不去动它的模板和技能
+    const src = path.join(resDir, 'home');
+    mkdirSync(path.join(src, 'CatBox', 'platform'), { recursive: true }); writeFileSync(path.join(src, 'CatBox', 'platform', 'server.mjs'), '');
+    assert.equal(nodeEnv({ node: fakeElectron, bundled: true, base: {}, execPath: fakeElectron, hasElectron: true, home: src }).CATBOX_TEMPLATES, undefined);
 
     const childAgentEnv = agentEnv({ ...env, ELECTRON_RUN_AS_NODE: '1' });
     const childTermEnv = sessionEnv({ ...env, ELECTRON_RUN_AS_NODE: '1' });

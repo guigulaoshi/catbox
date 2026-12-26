@@ -1,7 +1,7 @@
 // 导出用的只读 git 镜像：编码过的 ../ 穿不出放仓库的目录
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,28 @@ test('git 镜像：%2e%2e%2f 解开后带 .. 的请求一律 403', async () => {
     for (let i = 0; i < 50; i++) { try { r = await fetch(`http://127.0.0.1:${port}/%2e%2e%2fother/info/refs?service=git-upload-pack`); break; } catch { await new Promise(x => setTimeout(x, 100)); } }
     assert.equal(r?.status, 403);
     assert.equal((await fetch(`http://127.0.0.1:${port}/x/..%2f..%2fother/info/refs`)).status, 403);
+  } finally {
+    child.kill();
+    await rm(top, { recursive: true, force: true });
+  }
+});
+
+test('git 镜像：标签多的仓库（请求会压缩）能克隆，也能接着拉', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-mirror-tags-'));
+  const src = path.join(top, 'repos', 'r'), dst = path.join(top, 'clone');
+  await mkdir(src, { recursive: true });
+  const git = (cwd, ...a) => new Promise((resolve, reject) => execFile('git', ['-c', 'user.name=dev', '-c', 'user.email=dev@example.com', ...a], { cwd }, (e, out, err) => (e ? reject(new Error(err)) : resolve(out))));
+  const add = async (from, to) => { for (let i = from; i <= to; i++) { await git(src, 'commit', '-q', '--allow-empty', '-m', `c${i}`); await git(src, 'tag', `v0.0.${i}`); } };
+  await git(src, 'init', '-q');
+  await add(1, 40);
+  const port = await freePort();
+  const child = spawn(process.execPath, [script, path.join(top, 'repos'), '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/`); break; } catch { await new Promise(x => setTimeout(x, 100)); } }
+    await git(top, 'clone', '-q', `http://127.0.0.1:${port}/r`, dst);
+    await add(41, 42);
+    await git(dst, 'pull', '-q', '--tags');
+    assert.equal((await git(dst, 'tag')).trim().split('\n').length, 42);
   } finally {
     child.kill();
     await rm(top, { recursive: true, force: true });

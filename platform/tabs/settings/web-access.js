@@ -7,7 +7,7 @@ const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Ty
   .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok || j.error) throw new Error(j.error || '没连上，稍后再试'); return j; });
 
 async function copyText(btn, text) {
-  const orig = btn.textContent;
+  btn.dataset.was ??= btn.textContent;   // 连点时不把「已复制」当成原来的字
   try {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
     else {
@@ -16,7 +16,8 @@ async function copyText(btn, text) {
       document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove();
     }
     btn.textContent = T('已复制');
-    setTimeout(() => { btn.textContent = orig; }, 1400);
+    clearTimeout(btn.back);
+    btn.back = setTimeout(() => { btn.textContent = btn.dataset.was; }, 1400);
   } catch { /* 剪贴板不可用时用户可直接选中复制 */ }
 }
 

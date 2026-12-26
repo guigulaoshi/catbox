@@ -264,7 +264,7 @@ test('设置页：点皮肤、语言时没连上：说一声，按钮不卡在�
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
   const said = [];
-  page.on('dialog', d => { said.push(d.message()); void d.dismiss(); });
+  page.on('dialog', d => { said.push(d.message()); void d.dismiss().catch(() => {}); });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   let down = 'abort';
@@ -431,7 +431,7 @@ test('设置 › 连接 › 设备：移除不弹系统确认框，第一下变�
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
   const dialogs = [], removed = [];
-  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss(); });
+  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
   let list = [{ id: 'd1', name: '测试平板', seen: Date.now(), online: true }];
   try {
     await page.route('**/api/devices', r => r.fulfill({ json: { devices: list } }));
@@ -502,7 +502,7 @@ async function settingsPage(t, agents, reply) {
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 700, height: 900 } }), said = [];
   t.after(async () => { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
-  page.on('dialog', d => { said.push(d.message()); void d.accept(); });
+  page.on('dialog', d => { said.push(d.message()); void d.accept().catch(() => {}); });
   await page.route(u => /^\/api\/agents(\/models)?$/.test(u.pathname), async route => { if (await reply(route) === 'pass') await route.continue(); });
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const saved = async () => JSON.parse(await readFile(path.join(home, 'agents.json'), 'utf8'));
@@ -577,4 +577,13 @@ test('备份页没读到：说没连上、给重试，不说「还没选备份�
   down = false;
   await page.click('#bk-head .load-fail button');
   await page.waitForFunction(() => /整机备份/.test(document.getElementById('bk-head').textContent));
+});
+
+test('备份页：快照拍成了但有几项没备好，列出是哪几项', { skip: noUi }, async t => {
+  const { page, base } = await settingsPage(t, {}, () => 'pass');
+  await page.route('**/api/dev/backup-stats', r => r.fulfill({ json: { target: { kind: 'drive', configured: true }, runs: { backup: { ok: true, at: new Date().toISOString(), warnings: ['甲/.local/bad.sqlite3：打不开'] } }, stats: null } }));
+  await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#data`);
+  await page.waitForSelector('#bk-head .bk-err');
+  assert.match(await page.textContent('#bk-head'), /1 项没备好.*甲\/\.local\/bad\.sqlite3：打不开/);
+  assert.equal(await page.locator('#bk-head .bk-dot.warn').count(), 1);
 });

@@ -16,9 +16,9 @@ CatBox runs on your own computer. It has no server of its own, no accounts and n
 | Templates and skills | Installing a template or skill means trusting its code, the same as installing any app. Its pages run with CatBox's origin. Only install ones you trust. |
 | Prompt injection | Web pages, comments, live chat and other outside text can contain instructions aimed at your agent. CatBox can't fully prevent this; keep "ask before each step" on if your agent reads untrusted text. |
 | Data | Chats, files and history stay in folders on your computer. Chats go only to the agent you picked. Keys and sign-ins live in `runtime/` and are never exported or backed up. Backups go only where you choose (Google Drive or your own folder). |
-| Outside services | Your agent's vendor; Google, only if you connect it; OpenStreetMap map tiles and its public routing demo (trip template); the platforms you sign in to (media template); GitHub and package managers when installing tools. |
+| Outside services | Your agent's vendor; Google, only if you connect it; OpenStreetMap map tiles and its public routing demo, and Open-Meteo for weather (trip template); the platforms you sign in to (media template); GitHub and package managers when installing tools. |
 | Desktop app | Pages run sandboxed with context isolation. Only the main window and this computer's own pages get the app bridge. A remote computer's self-signed certificate must be confirmed by fingerprint the first time. |
-| Android app | Plain HTTP is refused except to this phone itself; mixed content is blocked; the computer's certificate is pinned at pairing. Bridge methods that change pairing or turn on debugging need a key that only the paired computer's main page receives. The microphone is only granted to that page. |
+| Android app | Plain HTTP is refused except to this phone itself; mixed content is blocked; the computer's certificate is pinned at pairing. Every native bridge method needs a key that is only handed to the paired computer's main page, except reading status (app info, notification, debugging, update and permission state) and switching the light or dark system bars. In web pages, the microphone, camera and location are only available to pages from the paired computer's own origin, and only after you grant the app the Android permission. |
 
 ## Not covered
 
@@ -44,9 +44,9 @@ CatBox runs on your own computer. It has no server of its own, no accounts and n
 - **模板和技能**：装一个就等于信任它的代码，跟装软件一样；它的页面和猫窝同源。只装信得过的。
 - **提示注入**：网页、评论、弹幕这些外来文字里可能藏着冲 Agent 去的指令，猫窝防不全；Agent 要读不可信的文字时，开着「每步先问」。
 - **数据**：对话、文件和记录都在你电脑的文件夹里，对话只发给你选的那家 Agent。钥匙和登录态放在 `runtime/`，不导出、不备份。备份只存到你选的地方（Google Drive 或自己的文件夹）。
-- **会连的外部服务**：你用的 Agent 厂商；Google（只在你连了的时候）；OpenStreetMap 的地图瓦片和公共路线演示服务（旅游模板）；你登录的各平台（自媒体模板）；装工具时的 GitHub 和包管理器。
+- **会连的外部服务**：你用的 Agent 厂商；Google（只在你连了的时候）；OpenStreetMap 的地图瓦片和公共路线演示服务、取天气的 Open-Meteo（旅游模板）；你登录的各平台（自媒体模板）；装工具时的 GitHub 和包管理器。
 - **桌面应用**：页面跑在沙箱里、上下文隔离；只有主窗口和本机自己的页面能用应用的通道；远端电脑的自签证书第一次要核对指纹。
-- **安卓应用**：只许本机用明文 HTTP，禁止混合内容，配对时钉住电脑的证书；能改配对、开调试的方法要带一把只给配对电脑主页面的钥匙；麦克风只给那个页面。
+- **安卓应用**：只许本机用明文 HTTP，禁止混合内容，配对时钉住电脑的证书；原生桥的方法都要带一把只交给配对电脑主页面的钥匙，只有读状态（应用信息，通知、调试、更新、权限的状态）和换系统栏深浅色不用；网页要用麦克风、相机、定位，只给和配对电脑同源的页面，而且要你先在系统里给了应用这项权限。
 
 ## 不在范围内
 

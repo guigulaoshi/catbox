@@ -31,9 +31,11 @@ import javax.net.ssl.HttpsURLConnection;
 // 安卓 App 无线原地升级：只从当前已配对的电脑下载正式签名 APK，校验 SHA-256 与包名一致，
 // 再走系统 PackageInstaller 弹出系统安装确认（保留全部配对、数据与设置）。
 final class Updater {
-  static final String ACTION_INSTALL_RESULT = "local.catbox.workbench.INSTALL_RESULT";
+  // 正开着的界面那一份：安装结果（InstallResult）交给它
+  static volatile Updater live = null;
   private static final long MAX_APK_BYTES = 100L * 1024 * 1024;
 
+  private final Activity host;
   private final Context ctx;
   private final ExecutorService pool;
   private final Handler main;
@@ -44,13 +46,19 @@ final class Updater {
   private volatile String error = "";
   private volatile boolean busy = false;
   private volatile File pendingApk = null;
+  // 这次交给系统的安装会话；没有是 -1
+  private volatile int session = -1;
 
-  Updater(Context ctx, ExecutorService pool, Handler main, Runnable onChange) {
-    this.ctx = ctx.getApplicationContext();
+  Updater(Activity host, ExecutorService pool, Handler main, Runnable onChange) {
+    this.host = host;
+    this.ctx = host.getApplicationContext();
     this.pool = pool;
     this.main = main;
     this.onChange = onChange;
+    live = this;
   }
+
+  void close() { if (live == this) live = null; }
 
   boolean canInstall() {
     try { return ctx.getPackageManager().canRequestPackageInstalls(); }
@@ -77,18 +85,23 @@ final class Updater {
     }
   }
 
-  // 用户去系统设置里允许安装未知应用后回到前台：如果安装包已经下好验过，直接弹出系统安装确认
+  // 用户去系统设置里允许安装未知应用后回到前台：如果安装包已经下好验过，直接弹出系统安装确认。
+  // 等确认时回到前台：会话已经没了（确认框被关掉、结果没送到）就复位，能重试
   void onResume() {
     if ("need_permission".equals(state) && canInstall() && pendingApk != null && pendingApk.isFile()) {
       final File apk = pendingApk;
       pool.execute(() -> commitInstall(apk));
+    } else if ("confirming".equals(state) && ctx.getPackageManager().getPackageInstaller().getSessionInfo(session) == null) {
+      busy = false;
+      set("error", 0, Saver.t("安装没完成，可随时重试", "Installation didn't finish; you can retry"));
     } else {
       notifyChange();
     }
   }
 
-  void start(final String url, final String expectedSha256, final String pin) {
-    if (busy) return;
+  synchronized void start(final String url, final String expectedSha256, final String pin) {
+    // 等确认时也能重来：确认框被系统收掉就没有结果回来
+    if (busy && !"confirming".equals(state)) return;
     if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
       set("error", 0, Saver.t("安装包地址不对", "Invalid package URL"));
       return;
@@ -100,6 +113,7 @@ final class Updater {
     }
     busy = true;
     pendingApk = null;
+    dropSession();
     set("downloading", 0, "");
     pool.execute(() -> {
       File tmp = new File(ctx.getCacheDir(), "catbox-update.apk");
@@ -168,50 +182,62 @@ final class Updater {
     });
   }
 
+  // 放掉上一次没走完的安装会话；它随后报来的结果编号对不上，不理
+  private void dropSession() {
+    int id = session;
+    session = -1;
+    if (id != -1) try { ctx.getPackageManager().getPackageInstaller().abandonSession(id); } catch (Exception ignored) { /* 已经没了 */ }
+  }
+
   private void commitInstall(File apk) {
     busy = true;
     set("installing", 100, "");
-    PackageInstaller.Session session = null;
+    PackageInstaller.Session open = null;
     try {
       PackageInstaller pi = ctx.getPackageManager().getPackageInstaller();
       PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
       params.setAppPackageName(ctx.getPackageName());
       int sessionId = pi.createSession(params);
-      session = pi.openSession(sessionId);
-      try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("catbox-update.apk", 0, apk.length())) {
+      session = sessionId;
+      open = pi.openSession(sessionId);
+      try (InputStream in = new FileInputStream(apk); OutputStream out = open.openWrite("catbox-update.apk", 0, apk.length())) {
         byte[] buf = new byte[64 * 1024];
         for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
-        session.fsync(out);
+        open.fsync(out);
       }
-      Intent callback = new Intent(ctx, MainActivity.class).setAction(ACTION_INSTALL_RESULT);
+      Intent callback = new Intent(ctx, InstallResult.class);
       int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
-      PendingIntent pending = PendingIntent.getActivity(ctx, 2001, callback, flags);
-      session.commit(pending.getIntentSender());
-      session.close();
-      session = null;
+      PendingIntent pending = PendingIntent.getBroadcast(ctx, 2001, callback, flags);
+      open.commit(pending.getIntentSender());
+      open.close();
+      open = null;
       apk.delete();
       pendingApk = null;
     } catch (Exception e) {
-      if (session != null) try { session.abandon(); } catch (Exception ignored) { }
+      if (open != null) try { open.close(); } catch (Exception ignored) { }
+      dropSession();
       busy = false;
       set("error", 0, Saver.t("准备安装失败，请重试", "Failed to start installation, please retry"));
     }
   }
 
-  void onInstallResult(Activity activity, Intent intent) {
+  void onInstallResult(Intent intent) {
+    if (session == -1 || intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != session) return;
     int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
     if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
       Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
       if (confirm != null) {
         set("confirming", 100, "");
-        try { activity.startActivity(confirm); }
+        try { host.startActivity(confirm); }
         catch (Exception e) {
+          dropSession();
           busy = false;
           set("error", 0, Saver.t("打不开系统安装确认框，请重试", "Couldn't open system installer"));
         }
         return;
       }
     }
+    session = -1;
     busy = false;
     if (status == PackageInstaller.STATUS_SUCCESS) {
       set("done", 100, "");

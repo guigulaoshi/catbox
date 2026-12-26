@@ -2,7 +2,7 @@
 // 只收各系统真不一样的几件事：跑一行 shell 命令用谁、找命令、补 PATH、收一整棵进程、谁在听某个端口、看某个进程的命令行、系统通知、软链目录、不让电脑睡、数目录多大。
 // Windows 上跑 shell 命令用 Git 带的 bash（装 Claude Code / Codex 本来就要 Git），这样 catbox.json、定时任务里写的命令两边一样。
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { lstat, readdir, stat, statfs, symlink as fsSymlink } from 'node:fs/promises';
 import { homedir, hostname, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -30,6 +30,16 @@ export function withPath(env = process.env, { home = homedir(), first = [] } = {
   if (IS_WIN) for (const k of Object.keys(out)) if (k !== key && k.toUpperCase() === 'PATH') delete out[k];
   out[key] = [...new Set([...first, ...front, ...pathOf(env).split(path.delimiter), ...back].filter(Boolean))].join(path.delimiter);
   return out;
+}
+
+// 命令里写着 node，这台电脑却没装 Node（自包含的桌面版用自带的那份跑服务）：在 dir 里放一个 node 转给正在跑的这份，接在 PATH 最前面
+export function withNode(env, dir, { found = !!which('node', env), exec = process.execPath, electron = !!process.versions.electron } = {}) {
+  if (found) return env;
+  mkdirSync(dir, { recursive: true });
+  if (IS_WIN) writeFileSync(path.join(dir, 'node.cmd'), `@echo off\r\nchcp 65001 >nul\r\n${electron ? 'set ELECTRON_RUN_AS_NODE=1\r\n' : ''}"${exec}" %*\r\n`);
+  // Git Bash（Windows 上命令经它跑）只认没有扩展名的脚本
+  writeFileSync(path.join(dir, 'node'), `#!/bin/sh\n${electron ? 'ELECTRON_RUN_AS_NODE=1 ' : ''}exec '${exec.replace(/\\/g, '/').replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
+  return withPath(env, { first: [dir] });
 }
 
 // 按 PATH 找命令，找到给完整路径，没有给 ''（就是 portable.mjs 的 which）
@@ -71,13 +81,19 @@ export function shellArgv({ login = true, env = process.env } = {}) {
 export function interactiveShell() { return IS_WIN ? [gitBash() || 'cmd.exe'] : [existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/bash', '-l']; }
 
 // npm 装的命令是个 .cmd，只转一道手：从里面认出真正的程序（自带的 exe，或 node 加一个 js），直接起它。认不出回 null
+// 兼容老版 cmd-shim 的 IF EXIST "%~dp0\node.exe" (...) ELSE (node ... %*) 双分支：按行遍历所有非注释匹配，取首个真正存在的目标
 const shimTarget = (file, env) => {
-  const m = /(?:^|[\s@])(?:"([^"\r\n]+)"|node)(?:[ \t]+"([^"\r\n]+)")?[ \t]+%\*[ \t]*\r?$/im.exec(existsSync(file) ? readFileSync(file, 'utf8') : '');
-  if (!m) return null;
+  const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
   const dir = path.dirname(file) + path.sep, own = path.join(dir, 'node.exe'), node = existsSync(own) ? own : 'node';
-  const [prog, ...pre] = [m[1] || node, m[2]].filter(Boolean).map(s => s.replace(/(?:%~dp0|%dp0%)\\?/gi, () => dir).replace(/%_prog%/gi, () => node));
-  const exe = findCommand(prog, env);
-  return /\.exe$/i.test(exe) && pre.every(f => existsSync(f)) ? [exe, ...pre] : null;
+  for (const line of raw.split(/\r?\n/)) {
+    if (/^\s*(?:@?REM\b|::)/i.test(line)) continue;
+    const m = /(?:^|[\s@(])(?:"([^"\r\n]+)"|node)(?:[ \t]+"([^"\r\n]+)")?[ \t]+%\*[ \t)]*$/i.exec(line);
+    if (!m) continue;
+    const [prog, ...pre] = [m[1] || node, m[2]].filter(Boolean).map(s => s.replace(/(?:%~dp0|%dp0%)\\?/gi, () => dir).replace(/%_prog%/gi, () => node));
+    const exe = findCommand(prog, env);
+    if (/\.exe$/i.test(exe) && pre.every(f => existsSync(f))) return [exe, ...pre];
+  }
+  return null;
 };
 // cmd.exe 的参数转义（认不出真正程序的 .cmd 只能经 cmd 起）
 const cmdQuote = s => {
@@ -98,7 +114,8 @@ export function spawnCommand(bin, args = [], opts = {}) {
   if (/\.(cmd|bat)$/i.test(full)) {
     const real = shimTarget(full, env);
     if (real) return spawn(real[0], [...real.slice(1), ...args], o);
-    if (args.some(a => /[\r\n]/.test(a))) throw new Error(`经 cmd.exe 起 ${full} 时参数不能带换行`);
+    if (args.some(a => /[\r\n]/.test(String(a)))) throw new Error(`经 cmd.exe 起 ${full} 时参数不能带换行`);
+    if (args.some(a => /[&|<>^%"]/.test(String(a)))) throw new Error(`经 cmd.exe 起 ${full} 时参数不能带特殊字符`);
     const line = [cmdQuote(full), ...args.map(cmdQuote)].join(' ');
     return spawn(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...o, windowsVerbatimArguments: true });
   }
@@ -116,10 +133,22 @@ export function openLog(file) {
 // 用 node 起一个跟本进程完全脱开的脚本（要重启服务的、自己就是服务的）：本进程连同子进程整棵被收掉时它还在。输出记进 log。
 // Windows 上 taskkill /T 按父子关系收，detached 起的也逃不掉，而且没有控制台、它再起的命令行程序都会弹黑窗口；
 // 经 PowerShell 的 Start-Process -WindowStyle Hidden 起：不在本进程的树里，带一个看不见的控制台，下面的进程都继承它；错误输出另记在 <名>.err.log
+// 旧日志挪成 <名>.1.log：刚退的进程可能还没放开它，最多等一秒；没有这个文件、一直占着就算了
+export function keepLast(f, { rename = renameSync, tries = 20 } = {}) {
+  try { if (!statSync(f).size) return false; } catch { return false; }
+  for (let i = 0; i < tries; i++) {
+    try { rename(f, f.replace(/\.log$/, '.1.log')); return true; } catch (e) { if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) return false; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  return false;
+}
 export function spawnAway(args, { cwd, env = process.env, log }) {
   if (IS_WIN) {
+    // Start-Process 会把日志从头盖掉：上一份先挪成 <名>.1.log，重启前报的错还查得到
+    for (const f of [log, log.replace(/\.log$/, '.err.log')]) keepLast(f);
     const q = v => `'${String(v).replace(/'/g, "''")}'`;
-    const line = args.map(a => `"${a}"`).join(' ');
+    const quoteArg = v => `"${String(v).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+    const line = args.map(quoteArg).join(' ');
     const ps = `Start-Process -WindowStyle Hidden -FilePath ${q(process.execPath)} -ArgumentList ${q(line)} -WorkingDirectory ${q(cwd)} -RedirectStandardOutput ${q(log)} -RedirectStandardError ${q(log.replace(/\.log$/, '.err.log'))}`;
     execFileSync('powershell.exe', psArgs(ps), { env, stdio: 'ignore', windowsHide: true });
     return;
@@ -219,9 +248,13 @@ export function commandOf(pid) {
 }
 
 // 全部进程（pid ppid 已跑时长 命令），给「本机别的 Agent 会话」用；Windows 上暂不支持，给 ''
-export function processTable() {
-  if (IS_WIN) return Promise.resolve('');
-  return new Promise(r => execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { maxBuffer: 16 << 20, timeout: 5000, env: utf8() }, (e, out) => r(e && !out ? '' : String(out || ''))));
+// 空表就是没拿到（总有自己这个进程）：照 processRows 再拿一次，还是空的就抛错，不让调用方当成「后台没活」
+const tableOnce = timeout => new Promise(r => execFile('ps', ['-axo', 'pid=,ppid=,etime=,command='], { maxBuffer: 16 << 20, timeout, env: utf8() }, (e, out) => r(e ? '' : String(out || ''))));
+export async function processTable({ once = IS_WIN ? null : tableOnce } = {}) {
+  if (!once) return '';
+  const table = (await once(5000)) || (await once(15000));
+  if (!table.trim()) throw new Error('进程表没拿到');
+  return table;
 }
 // 全部进程，拆好的：{ pid, ppid, pgid, uid, mb（常驻内存）, etime, cmd }；Windows 上经 PowerShell 问 Win32_Process（没有进程组和用户号，给 0）
 const WIN_PS_ROWS = "$n=Get-Date; Get-CimInstance Win32_Process | ForEach-Object { $s = if ($_.CreationDate) { [long]($n - $_.CreationDate).TotalSeconds } else { -1 }; $c = if ($_.CommandLine) { $_.CommandLine } else { $_.Name }; \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.WorkingSetSize)`t$s`t$($c -replace '[\\r\\n]+',' ')\" }";
@@ -291,13 +324,13 @@ export function tcpLinks() {
 const LSOF = () => (existsSync('/usr/sbin/lsof') ? '/usr/sbin/lsof' : 'lsof');
 export function cwdTable(pids) {
   if (IS_WIN || !pids.length) return Promise.resolve('');
-  return new Promise(r => execFile(LSOF(), ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')], { maxBuffer: 16 << 20, timeout: 5000, env: utf8() }, (e, out) => r(e && !out ? '' : String(out || ''))));
+  return new Promise((r, no) => execFile(LSOF(), ['-a', '-d', 'cwd', '-Fn', '-p', pids.join(',')], { maxBuffer: 16 << 20, timeout: 5000, env: utf8() }, (e, out) => (e?.killed ? no(new Error('进程目录没拿到')) : r(String(out || '')))));
 }
 // 同上，拆成 Map<进程号, 目录>
 export async function cwdMap(pids) {
   const out = new Map();
   let pid = 0;
-  for (const l of (await cwdTable(pids)).split('\n')) {
+  for (const l of (await cwdTable(pids).catch(() => '')).split('\n')) {
     if (l[0] === 'p') pid = +l.slice(1);
     else if (l[0] === 'n' && pid) out.set(pid, l.slice(1));
   }
@@ -445,3 +478,6 @@ export const isClaudeTaskOutput = real => {
     return /^claude[^\\/]*[\\/][^\\/]+[\\/][^\\/]+[\\/]tasks[\\/][\w-]+\.output$/.test(real.slice(d.length + 1));
   });
 };
+
+// 在跑自动测试（npm test，或单独 node --test 一个文件）：不碰本机真实的 Agent 命令行、日志和服务
+export const inTest = () => process.env.CATBOX_TEST === '1' || !!process.env.NODE_TEST_CONTEXT;

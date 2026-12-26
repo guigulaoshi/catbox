@@ -10,7 +10,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
 import { platformDrive } from './drive.mjs';
-import { expandRel, sizeOf } from './snapshot-plan.mjs';
+import { NO_BACKUP_MARK, expandRel, sizeOf } from './snapshot-plan.mjs';
 import { ARCHIVED, HISTORY } from './personal.mjs';
 import { runSnapshot } from './snapshot-run.mjs';
 import { historyOf, safeId } from '../lib/agent/archive.mjs';
@@ -21,11 +21,12 @@ import { jsonFrom } from '../lib/agent/agents.mjs';
 import { matchDirectPick, normalizeOptions, normalizeThread, parseTriage } from '../tabs/dev/triage.js';
 import { homeDir } from '../lib/home.mjs';
 import { releaseStatus } from './release.mjs';
+import { RUNTIME_OPEN } from './files.mjs';
 import { findManifests } from '../bin/export-oss.mjs';
 
 const IMG_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml' };
 const normalizeTodo = it => {
-  const status = ['todo', 'doing', 'done'].includes(it?.status) ? it.status : (it?.done ? 'done' : 'todo');
+  const status = ['todo', 'waiting', 'doing', 'done'].includes(it?.status) ? it.status : (it?.done ? 'done' : 'todo');
   const images = Array.isArray(it?.images) ? it.images.map(String).filter(Boolean) : [];
   const options = normalizeOptions(it?.options);
   const thread = normalizeThread(it?.thread);
@@ -38,6 +39,10 @@ const normalizeTodo = it => {
     at: Number(it?.at || 0),
     startedAt: Number(it?.startedAt || 0),
     doneAt: Number(it?.doneAt || 0),
+    // 等别人处理的有期限（waitUntil）：到期自动转成待议要用户了断；waitTimes 是延过几次；到期转成待议的记着原话（overdue）
+    ...(status === 'waiting' ? { waitingAt: Number(it?.waitingAt) || Number(it?.at) || 0, waitUntil: Number(it?.waitUntil) || (Number(it?.waitingAt) || Number(it?.at) || 0) + WAIT_DAYS * DAY } : {}),
+    ...(Number(it?.waitTimes) > 0 ? { waitTimes: Number(it.waitTimes) } : {}),
+    ...(it?.overdue?.text && it?.kind === 'triage' ? { overdue: { text: String(it.overdue.text), waitingAt: Number(it.overdue.waitingAt) || 0 } } : {}),
     // 待办分两个列表：待办（默认）和待议（要用户拍板，支持选项点击和行内追问）
     ...(it?.kind === 'triage' ? { kind: 'triage' } : {}),
     ...(it?.target ? { target: String(it.target).trim() } : {}),
@@ -47,6 +52,18 @@ const normalizeTodo = it => {
     ...(thread.length ? { thread } : {}),
   };
 };
+
+// 等别人处理最多等几天（记的时候可以用 waitDays 另定，最长 90 天）；到期后只能再延一次
+const DAY = 86400e3;
+export const WAIT_DAYS = 7, WAIT_EXTENDS = 1;
+const waitDaysOf = v => { const n = Number(v); return n > 0 ? Math.min(90, n) : WAIT_DAYS; };
+// 到期转成待议的：正文是平台写的「已经等了 N 天，要怎么了结」。不再按到期办的时候换回原话，去掉那几个选项
+const clearOverdue = it => { if (it.overdue) { it.text = it.overdue.text; delete it.overdue; delete it.options; } };
+const overdueOptions = times => normalizeOptions([
+  { key: 'a', label: '现在解决：查对方回了没有，能了结就了结，没回就催或换个办法', rec: true, reason: '转成待办，点「执行」就去做' },
+  { key: 'b', label: '不等了，丢弃', reason: '当场从列表拿掉，算已完成' },
+  ...(times < WAIT_EXTENDS ? [{ key: 'c', label: `再等 ${WAIT_DAYS} 天`, reason: '只能延这一次，再到期就得二选一' }] : []),
+]);
 
 // 手写（别的 Agent 应用里直接改文件）的待办：顶层写成数组也认；漏了 id 的按内容算一个（同样内容的加 -2），不悄悄丢掉
 const todoItemsOf = book => (Array.isArray(book) ? book : Array.isArray(book?.items) ? book.items : null);
@@ -109,7 +126,7 @@ export function parseTestOutput(text = '') {
   const dirStack = [];
 
   for (const line of clean.split('\n')) {
-    if (/^ℹ\s+failing tests:/i.test(line)) { inFailureSummary = true; continue; }
+    if (/^[ℹ✖]\s+failing tests:/i.test(line)) { inFailureSummary = true; continue; }
     const m = inFailureSummary ? null : line.match(/^\s*([✔✖])\s+(.+?)\s+\(([\d.]+)\s*(ms|s)\)\s*$/);
     if (m) {
       const ms = m[4] === 's' ? Math.round(Number(m[3]) * 1000) : Math.round(Number(m[3]) * 10) / 10;
@@ -269,15 +286,18 @@ export function recordE2eRun(file, entry) {
 const CHAT_FILES = ['chat.json', 'AGENTS.md', 'docs', 'tabs', 'schedules.json', 'todos.json', 'todo-assets'];
 export async function backupSizes(data, nodes) {
   const sum = async list => { let n = 0; for (const f of list) n += await sizeOf(f); return n; };
+  const skip = n => !!(n?.hidden || (n?.dir && existsSync(path.join(n.dir, NO_BACKUP_MARK))));
+  const backed = nodes.filter(n => !skip(n));
+  const skippedIds = new Set(nodes.filter(skip).map(n => safeId(n.id)));
   const platform = [
     { name: '对话清单与归档的对话', size: await sum(['roots.json', ARCHIVED].map(f => path.join(data, f))) },
-    { name: '各对话的上下文、文档、定时、待办', size: await sum(nodes.flatMap(n => [...CHAT_FILES.map(f => path.join(n.dir, '.catbox', f)), ...(existsSync(path.join(n.dir, '.git')) ? [] : [path.join(n.dir, 'AGENTS.md')])])) },
+    { name: '各对话的上下文、文档、定时、待办', size: await sum(backed.flatMap(n => [...CHAT_FILES.map(f => path.join(n.dir, '.catbox', f)), ...(existsSync(path.join(n.dir, '.git')) ? [] : [path.join(n.dir, 'AGENTS.md')])])) },
   ];
-  const names = new Map(nodes.map(n => [safeId(n.id), n.name || n.id]));
-  // 聊天记录：各对话目录的 .catbox/history/，加上个人数据目录 history/ 里留着的（对话已经没了的）
+  const names = new Map(backed.map(n => [safeId(n.id), n.name || n.id]));
+  // 聊天记录：各对话目录的 .catbox/history/，加上个人数据目录 history/ 里留着的（对话已经没了的；无痕/不备份对话绝不计入或展示）
   const archive = [];
-  const places = [...nodes.filter(n => n.dir && !n.missing).map(n => [safeId(n.id), historyOf(n.dir)])];
-  for (const id of await readdir(path.join(data, HISTORY)).catch(() => [])) if (!places.some(([k]) => k === id)) places.push([id, path.join(data, HISTORY, id)]);
+  const places = [...backed.filter(n => n.dir && !n.missing).map(n => [safeId(n.id), historyOf(n.dir)])];
+  for (const id of await readdir(path.join(data, HISTORY)).catch(() => [])) if (!skippedIds.has(id) && !places.some(([k]) => k === id)) places.push([id, path.join(data, HISTORY, id)]);
   for (const [id, dir] of places) {
     const months = (await readdir(dir).catch(() => [])).filter(m => /^\d{4}-\d{2}(?:\.tar\.gz)?$/.test(m));
     if (!months.length) continue;
@@ -285,7 +305,7 @@ export async function backupSizes(data, nodes) {
   }
   // 对话 .local/ 里声明要备的（backup.keep）
   const chats = [];
-  for (const n of nodes) {
+  for (const n of backed) {
     const keep = Array.isArray(n.backup?.keep) ? n.backup.keep : [];
     if (!keep.length || !n.dir || !existsSync(n.dir)) continue;
     const parts = [];
@@ -427,26 +447,40 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   }
   const readAllTodos = () => readScopeTodos('catbox');
 
-  // 配图持久化：对话目录外的（临时 uploads 3 天自动清理、桌面截图会被删）拷进本对话 .catbox/todo-assets/
-  async function persistImages(targetDir, rawImages) {
+  // 配图持久化：对话目录外的（临时 uploads 3 天自动清理、桌面截图会被删）和对话 .local/ 里的拷进本对话 .catbox/todo-assets/。
+  // 新配的图哪一张用不了就报出来、整条不存，不悄悄丢；had 是这一条原来就配着的，图已经没了的照旧拿掉
+  async function persistImages(targetDir, rawImages, had = []) {
     const list = Array.isArray(rawImages) ? rawImages.map(s => String(s || '').trim()).filter(Boolean) : [];
-    const out = [];
+    const out = [], picks = [];
     const assetsDir = path.join(targetDir, '.catbox', 'todo-assets');
+    const targetReal = await realpath(targetDir).catch(() => path.resolve(targetDir));
+    const homeReal = await realpath(home).catch(() => path.resolve(home));
+    const dirs = [targetDir, ...((await tree?.nodes?.().catch(() => [])) || []).map(n => n?.dir)].filter(Boolean);
+    const chatReals = await Promise.all(dirs.map(d => realpath(d).catch(() => path.resolve(d))));
+    const within = (top, f) => f.startsWith(`${top}${path.sep}`);
+    // 运行目录只放行看得到的那几处；对话目录放在运行目录里的（自包含安装）不算
+    const shut = f => within(homeReal, f) && !RUNTIME_OPEN.has(path.relative(homeReal, f).split(path.sep)[0]) && !chatReals.some(d => !within(d, homeReal) && d !== homeReal && within(d, f));
     for (const raw of list) {
       const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(targetDir, raw);
-      const ext = path.extname(resolved).toLowerCase();
-      if (!IMG_MIME[ext]) continue;
-      // 对话目录外的图（临时上传、桌面截图、别处的文件）一律拷进来：原处的会被清理或删掉，也不进备份，待办页也只给看对话里的
-      if (!resolved.startsWith(`${path.resolve(targetDir)}${path.sep}`)) {
-        const info = await stat(resolved).catch(() => null);
-        if (!info?.isFile() || info.size > 30 * 1048576) continue;
+      const real = await realpath(resolved).catch(() => ''), info = real ? await stat(real).catch(() => null) : null;
+      const norm = real.split(path.sep).join('/');
+      const why = !info?.isFile() ? '没找到这张配图' : !IMG_MIME[path.extname(resolved).toLowerCase()] || !IMG_MIME[path.extname(real).toLowerCase()] ? '配图只能是图片文件'
+        : /(^|\/)(\.ssh|\.gnupg|signing)(\/|$)/i.test(norm) || shut(real) ? '这张图在不给看的目录里，不能当配图' : '';
+      if (why && had.includes(raw)) continue;
+      if (why) throw new Error(why);
+      const copy = !within(targetReal, real) || PRIVATE_DIR.test(path.relative(targetReal, real).split(path.sep).join('/'));
+      if (copy && info.size > 30 * 1048576) throw new Error('配图太大（最多 30 MB）');
+      picks.push({ real, copy });
+    }
+    for (const { real, copy } of picks) {
+      if (copy) {
         await mkdir(assetsDir, { recursive: true });
-        const name = `${Date.now()}-${randomBytes(2).toString('hex')}-${path.basename(resolved)}`;
+        const name = `${Date.now()}-${randomBytes(2).toString('hex')}-${path.basename(real)}`;
         const dest = path.join(assetsDir, name);
-        await copyFile(resolved, dest);
+        await copyFile(real, dest);
         out.push(path.relative(targetDir, dest).split(path.sep).join('/'));
       } else {
-        out.push(path.relative(targetDir, resolved).split(path.sep).join('/'));
+        out.push(path.relative(targetReal, real).split(path.sep).join('/'));
       }
     }
     return out;
@@ -497,26 +531,33 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         const images = await persistImages(t.dir, payload?.images);
         const tgt = String(payload?.target || '').trim();
         const target = tgt && tgt !== id && await resolveTodoTarget(tgt) ? tgt : '';
-        items.unshift(normalizeTodo({ id: `t_${randomBytes(4).toString('hex')}`, text, status: 'todo', images, at: now(), kind: payload?.kind, target, options: payload?.options }));
+        const initStatus = payload?.status === 'waiting' ? 'waiting' : 'todo';
+        const ts = now();
+        items.unshift(normalizeTodo({ id: `t_${randomBytes(4).toString('hex')}`, text, status: initStatus, images, at: ts, ...(initStatus === 'waiting' ? { waitingAt: ts, waitUntil: ts + waitDaysOf(payload?.waitDays) * DAY } : {}), kind: initStatus === 'waiting' ? undefined : payload?.kind, target, options: payload?.options }));
       }
     } else if (act === 'status' || act === 'toggle') {
       const targetItem = payload?.itemId || (payload?.id !== id ? payload?.id : '');
       const it = items.find(x => x.id === targetItem);
       if (it) {
         let next = String(payload?.status || '');
-        if (!['todo', 'doing', 'done'].includes(next)) {
+        if (!['todo', 'waiting', 'doing', 'done'].includes(next)) {
           next = typeof payload?.done === 'boolean' ? (payload.done ? 'done' : 'todo') : (it.status === 'done' ? 'todo' : 'done');
         }
+        // 到期转成待议的，挪去别处时换回原话；又放回去等就算延过一次
+        const late = it.overdue, waited = (it.waitTimes || 0) + 1;
+        if (late) { clearOverdue(it); delete it.kind; }
         it.status = next;
         it.done = next === 'done';
-        if (next === 'doing') it.startedAt = now();
-        if (next === 'done') it.doneAt = now();
-        if (next === 'todo') { it.startedAt = 0; it.doneAt = 0; }
+        if (next === 'doing') { it.startedAt = now(); delete it.waitingAt; }
+        if (next !== 'waiting') { delete it.waitUntil; delete it.waitTimes; }
+        if (next === 'waiting') { it.waitingAt = now(); it.waitUntil = now() + waitDaysOf(payload?.waitDays) * DAY; it.startedAt = 0; delete it.waitTimes; delete it.kind; delete it.options; if (late) { it.waitingAt = late.waitingAt || now(); it.waitTimes = waited; } }
+        if (next === 'done') { it.doneAt = now(); delete it.waitingAt; }
+        if (next === 'todo') { it.startedAt = 0; it.doneAt = 0; delete it.waitingAt; }
       }
     } else if (act === 'kind') {
       // 在「待办 / 待议」之间挪
       const it = items.find(x => x.id === payload?.itemId);
-      if (it) { if (payload?.kind === 'triage') it.kind = 'triage'; else delete it.kind; }
+      if (it) { if (payload?.kind === 'triage') it.kind = 'triage'; else { clearOverdue(it); delete it.waitTimes; delete it.kind; } }
     } else if (act === 'target') {
       // 选定这条待办在哪个对话里执行 / 思考
       const it = items.find(x => x.id === payload?.itemId);
@@ -529,8 +570,8 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const targetItem = payload?.itemId || (payload?.id !== id ? payload?.id : '');
       const it = items.find(x => x.id === targetItem);
       const text = String(payload?.text || '').trim();
-      if (it && text) it.text = text;
-      if (it && Array.isArray(payload?.images)) it.images = await persistImages(t.dir, payload.images);
+      if (it && text) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } it.text = text; }   // 到期的改了正文：照普通待议办
+      if (it && Array.isArray(payload?.images)) it.images = await persistImages(t.dir, payload.images, it.images);
     } else if (act === 'remove') {
       const targetItem = payload?.itemId || payload?.id;
       const idx = items.findIndex(x => x.id === targetItem);
@@ -576,10 +617,10 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       return parts.join(' › ');
     };
     const out = [], seen = new Set();
-    const push = (cid, name, label) => { if (seen.has(cid)) return; seen.add(cid); out.push({ id: cid, name, label }); };
+    const push = (cid, name, label, hidden = false) => { if (seen.has(cid)) return; seen.add(cid); out.push({ id: cid, name, label, ...(hidden ? { hidden: true } : {}) }); };
     const root = byId.get('catbox');
     push('catbox', root?.name || '猫窝', root?.name || '猫窝');
-    for (const n of nodes) if (n?.id && !n.missing) push(n.id, n.name || n.id, labelOf(n));
+    for (const n of nodes) if (n?.id && !n.missing) push(n.id, n.name || n.id, labelOf(n), !!n.hidden);
     return out;
   }
 
@@ -643,12 +684,15 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const parsed = parseTriage(it);
       if (reply) it.thread = normalizeThread([...(it.thread || []), { role: 'ai', text: reply, at: now() }]);
       if (decided) {
+        const said = it.overdue?.text || '';
+        clearOverdue(it); delete it.waitTimes;
         delete it.kind;
         delete it.options;
-        it.text = todoText || (parsed.body ? `${parsed.body}\n已定：${input}` : `${it.text}\n已定：${input}`);
+        it.text = todoText || (said ? `${said}\n已定：${input}` : parsed.body ? `${parsed.body}\n已定：${input}` : `${it.text}\n已定：${input}`);
       } else {
         it.kind = 'triage';
-        if (nextOpts.length) it.options = nextOpts;
+        // 换了一套选项：不再是到期那几个「解决、丢弃、再等」，照普通待议办
+        if (nextOpts.length) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } it.options = nextOpts; }
       }
       const removed = await readRemoved(t);
       await writeJson(t.file, removed.length ? { items, removed } : { items });
@@ -787,11 +831,24 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         const direct = pick
           ? (parsed.options.find(o => o.key === pick) || (pickLabel ? { key: pick, label: pickLabel } : null))
           : matchDirectPick(text, parsed.options);
+        // 等别人处理到期的：丢弃、再等当场照办，不另记一条待办
+        if (direct && it.overdue && direct.key !== 'A') {
+          it.text = it.overdue.text;
+          delete it.kind; delete it.options; delete it.thread;
+          if (direct.key === 'C') Object.assign(it, { status: 'waiting', waitingAt: it.overdue.waitingAt, waitUntil: now() + WAIT_DAYS * DAY, waitTimes: (it.waitTimes || 0) + 1 });
+          else Object.assign(it, { status: 'done', done: true, doneAt: now() });
+          delete it.overdue;
+          const removed = await readRemoved(t);
+          await writeJson(t.file, removed.length ? { items, removed } : { items });
+          return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
+        }
         if (direct) {
           const decLine = `${direct.key} ${direct.label}`.trim();
           const thread = normalizeThread([...(it.thread || []), { role: 'user', text: isEn ? `Pick ${direct.key}: ${direct.label}` : `选 ${direct.key}：${direct.label}`, at: now() }]);
-          it.text = parsed.body ? `${parsed.body}\n${isEn ? 'Decided: ' : '已定：'}${decLine}` : `${isEn ? 'Decided: ' : '已定：'}${decLine}`;
+          const said = it.overdue ? it.overdue.text : parsed.body;
+          it.text = said ? `${said}\n${isEn ? 'Decided: ' : '已定：'}${decLine}` : `${isEn ? 'Decided: ' : '已定：'}${decLine}`;
           it.thread = thread;
+          delete it.overdue; delete it.waitTimes;
           delete it.kind;
           delete it.options;
           const removed = await readRemoved(t);
@@ -1314,7 +1371,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       // 历次只带画历史要的几样（提交那档的记录里有每条用例，太大）
       const slim = r => ({
         at: r.at, durationMs: r.durationMs, ok: r.ok, pass: r.pass, fail: r.fail, skipped: r.skipped,
-        failed: [...new Set(r.failed || (r.cases || []).filter(c => !c.ok).map(c => c.name))].slice(0, 6),
+        failed: [...new Set(Array.isArray(r.failed) ? r.failed : (Array.isArray(r.cases) ? r.cases : []).filter(c => !c.ok).map(c => c.name))].slice(0, 6),
         stamp: r.stamp, platform: r.platform,
         ...(r.partial ? { partial: true } : {}),
         ...(r.running ? { running: true } : {}),
@@ -1532,7 +1589,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     let db = null;
     try {
       db = new DatabaseSync(file, { readOnly: true });
-      const list = db.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name").all();
+      const list = db.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND substr(name, 1, 7) <> 'sqlite_' ORDER BY type, name").all();
       for (const row of list.slice(0, 40)) {
         const tname = String(row.name || '');
         if (!tname) continue;
@@ -1652,10 +1709,16 @@ try {
     return new Promise(resolve => {
       const job = spawn(process.execPath, ['--no-warnings', '-e', DB_QUERY_WORK, JSON.stringify({ db: target.file, sql: querySql, max: 1000 })], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
       const chunks = [];
-      let done = false;
+      let bytes = 0, done = false;
+      const MAX_OUT = 16 * 1024 * 1024;
       const end = m => { if (!done) { done = true; clearTimeout(tm); resolve({ status: 200, ...m }); } };
       const tm = setTimeout(() => { job.kill('SIGKILL'); end({ error: `查询超过 ${timeout / 1000} 秒，已停止` }); }, timeout);
-      job.stdout.on('data', d => { chunks.push(d); });
+      job.stderr.resume();
+      job.stdout.on('data', d => {
+        bytes += d.length;
+        if (bytes > MAX_OUT) { job.kill('SIGKILL'); end({ error: '查询结果太大，请加上 LIMIT' }); return; }
+        chunks.push(d);
+      });
       job.on('error', e => end({ error: e.message }));
       job.on('close', () => { try { end(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { end({ error: '查询没有结果' }); } });
     });
@@ -1934,8 +1997,9 @@ try {
       const fresh = url.searchParams.get('fresh') === '1';
       if (fresh || !releaseCache || now() - releaseCache.at > 60000) {
         const root = path.dirname(selfDir);
-        const repos = [...new Set(findManifests(root).map(m => m.repo).filter(Boolean))];
-        releaseCache = await releaseStatus({ root, home, repos, alive });
+        const manifests = findManifests(root);
+        const repos = [...new Set(manifests.map(m => m.repo).filter(Boolean))];
+        releaseCache = await releaseStatus({ root, home, repos, alive, manifests });
       }
       const live = readLive(home, alive).export || null;
       send(200, { ...releaseCache, export: { ...releaseCache.export, live: live ? { doing: live.doing || [], since: live.at || 0, steps: live.steps || [] } : null } });
@@ -2133,7 +2197,7 @@ try {
       });
       return true;
     }
-    // 「设置 › 备份与仓库」选备份存到哪（core/backup-target.mjs）：文件夹是这台电脑上的
+    // 「设置 › 连接 › 备份与仓库」选备份存到哪（core/backup-target.mjs）：文件夹是这台电脑上的
     if (req.method === 'POST' && p === '/api/dev/backup-target') {
       if (process.env.CATBOX_STAGING) { send(403, { error: '试用版不改备份设置' }); return true; }
       if (!schedules) { send(500, { error: '定时任务没起来' }); return true; }
@@ -2164,5 +2228,47 @@ try {
     return false;
   }
 
-  return { status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, replyTriage, runTodos, swarmTodos, readScopeTodos, listDatabases, queryDatabase, handle };
+  // 等别人处理的到期了：转成待议，要用户了断（现在解决、丢弃，或再等一次），不无限期挂着
+  const expireWaiting = () => inLine(async () => {
+    const seen = new Set();
+    let count = 0;
+    for (const n of [{ id: 'catbox' }, ...await tree.nodes()]) {
+      const t = await resolveTodoTarget(n.id);
+      if (!t || n.missing || seen.has(t.file)) continue;
+      seen.add(t.file);
+      const book = await readJson(t.file, null).catch(() => null), items = todoList(todoItemsOf(book) || []);
+      // 手写的没记时间：从现在起算
+      const blank = items.filter(x => x.status === 'waiting' && !x.waitingAt);
+      for (const x of blank) { x.waitingAt = now(); x.waitUntil = now() + WAIT_DAYS * DAY; }
+      const due = items.filter(x => x.status === 'waiting' && x.waitUntil <= now());
+      if (!due.length && !blank.length) continue;
+      for (const it of due) {
+        const days = Math.max(1, Math.round((now() - it.waitingAt) / DAY));
+        Object.assign(it, { status: 'todo', done: false, kind: 'triage', at: now(), overdue: { text: it.text, waitingAt: it.waitingAt }, options: overdueOptions(it.waitTimes || 0), text: `等别人处理的这件事已经等了 ${days} 天，到期了，要怎么了结？\n\n${it.text}` });
+        delete it.waitingAt; delete it.waitUntil;
+        count++;
+      }
+      const removed = await readRemoved(t);
+      await writeJson(t.file, removed.length ? { items, removed } : { items });
+      events?.emit('todos', { id: t.id });
+    }
+    return count;
+  });
+
+  // 对话换了编号：各处待办指定的「在哪做」「谁在做」跟着改（按改之后的对话树找文件）
+  const remapTodos = map => inLine(async () => {
+    const seen = new Set();
+    for (const n of [{ id: 'catbox' }, ...await tree.nodes()]) {
+      const t = await resolveTodoTarget(n.id);
+      if (!t || n.missing || seen.has(t.file)) continue;
+      seen.add(t.file);
+      const book = await readJson(t.file, null).catch(() => null);
+      const lists = [todoItemsOf(book), book?.removed].filter(Array.isArray);
+      let hit = false;
+      for (const it of lists.flat()) for (const k of ['target', 'runBy']) if (map[it?.[k]]) { it[k] = map[it[k]]; hit = true; }
+      if (hit) await writeJson(t.file, book);
+    }
+  });
+
+  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, replyTriage, runTodos, swarmTodos, readScopeTodos, listDatabases, queryDatabase, handle };
 }

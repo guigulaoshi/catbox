@@ -203,6 +203,11 @@ test('欢迎区：读的时候转圈，读失败下次连上再读；第一句�
     await page.locator('.welcome .welcome-label').waitFor();
     await page.waitForFunction(() => { const i = document.querySelector('.welcome-logo'); return !i || (i.complete && i.naturalWidth > 0); });
     const sent = page.waitForResponse(r => r.url().includes('/api/agent/send'));
+    // 手机横屏下欢迎页超过两屏高时，空对话也不显示「↓ 到底部」圆钮遮挡标题
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await page.locator('#tobottom').isHidden(), true, '空对话欢迎页不应显示到底部圆钮');
+    await page.setViewportSize({ width: 360, height: 720 });
     await page.fill('#text', '你好');
     await page.click('#go');
     await sent;

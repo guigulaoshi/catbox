@@ -24,6 +24,7 @@ const runCmd = (cmd, args, { cwd, timeout = 15000, shell = false, signal } = {})
     const [bin, argv] = shell ? [shellArgv()[0], [...shellArgv().slice(1), cmd]] : [cmd, args];
     child = spawnCommand(bin, argv, { cwd, group: true, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return resolve(''); }
+  child.stdout.setEncoding('utf8');
   child.stdout.on('data', d => { if (out.length < (32 << 20)) out += d; });
   child.on('error', () => finish(false));
   child.on('close', code => finish(code === 0));

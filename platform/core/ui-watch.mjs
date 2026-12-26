@@ -98,7 +98,9 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200 } = {})
     let iconStamp = 0;
     if (node.icon) {
       const autoIcon = await resolveRawStamp(node.icon, false);
-      iconStamp = Math.max(autoIcon, nb);
+      // 图标的版本只跟着图标文件走：「全部重载」不算图标换了，不然设备上存着的图标全部作废、慢网上一起重下，把连接占满。
+      // 点名重载这一段（带 id）的照算；查不到文件时间的只能靠重载记号
+      iconStamp = Math.max(autoIcon, autoIcon ? nodeBumps.get(node.id) || 0 : nb);
     }
     const uiStamps = {};
     for (const u of node.tabs || node.ui || []) {

@@ -1,8 +1,11 @@
 package local.catbox.workbench;
 
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
 import android.net.http.X509TrustManagerExtensions;
 import android.os.Environment;
@@ -15,6 +18,7 @@ import android.webkit.URLUtil;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -24,8 +28,13 @@ import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -43,8 +52,76 @@ final class Saver {
   static boolean zh() { return Locale.getDefault().getLanguage().startsWith("zh"); }
   static String t(String zh, String en) { return zh() ? zh : en; }
 
-  static final class Saved { final String name; final boolean image, video; Saved(String n, boolean i, boolean v) { name = n; image = i; video = v; } }
+  static final class Saved { final String name; final boolean image, video, existed; Saved(String n, boolean i, boolean v, boolean e) { name = n; image = i; video = v; existed = e; } }
   static final class Downloaded { final File file; final String mime; Downloaded(File f, String m) { file = f; mime = m; } }
+  // 同一个目录里已经存好的一条
+  private static final class Row { final Uri uri; final String name; final long size; Row(Uri u, String n, long s) { uri = u; name = n; size = s; } }
+
+  // 去掉系统给重名文件编的「 (1)」：同一个名字的一家
+  static String family(String name) { return name == null ? "" : name.replaceAll(" \\(\\d+\\)(\\.[^.]*)?$", "$1").toLowerCase(Locale.ROOT); }
+
+  // 这个目录里跟 name 同一家、已经存完的条目，新的在前（RELATIVE_PATH 末尾有无斜杠都认）
+  private static List<Row> siblings(ContentResolver cr, Uri where, String name, String relPath) {
+    List<Row> out = new ArrayList<>();
+    String[] cols = { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DISPLAY_NAME };
+    String sel = "(" + MediaStore.MediaColumns.RELATIVE_PATH + "=? OR " + MediaStore.MediaColumns.RELATIVE_PATH + "=?) AND " + MediaStore.MediaColumns.IS_PENDING + "=0";
+    try (Cursor cur = cr.query(where, cols, sel, new String[] { relPath + "/", relPath }, MediaStore.MediaColumns.DATE_MODIFIED + " DESC")) {
+      while (cur != null && cur.moveToNext()) {
+        if (family(cur.getString(2)).equals(family(name))) out.add(new Row(ContentUris.withAppendedId(where, cur.getLong(0)), cur.getString(2), cur.isNull(1) ? -1L : cur.getLong(1)));
+      }
+    } catch (Exception ignored) { /* 查不到就当不存在，照常保存 */ }
+    return out;
+  }
+
+  // 系统最后给它起的名字（重名会编「 (1)」）
+  private static String nameOf(ContentResolver cr, Uri item, String fallback) {
+    try (Cursor cur = cr.query(item, new String[] { MediaStore.MediaColumns.DISPLAY_NAME }, null, null, null)) {
+      if (cur != null && cur.moveToNext() && cur.getString(0) != null) return cur.getString(0);
+    } catch (Exception ignored) { /* 问不到就用要的那个名字 */ }
+    return fallback;
+  }
+
+  // 两条内容一个字节不差才算同一份；读不了的不算
+  private static boolean sameBytes(ContentResolver cr, Uri a, Uri b) {
+    try (InputStream x = cr.openInputStream(a); InputStream y = cr.openInputStream(b)) {
+      byte[] p = new byte[1 << 16], q = new byte[1 << 16];
+      for (int n; ; ) { n = fill(x, p); if (n != fill(y, q) || !Arrays.equals(p, q)) return false; if (n < p.length) return true; }
+    } catch (Exception e) { return false; }
+  }
+  private static int fill(InputStream in, byte[] buf) throws IOException {
+    int have = 0;
+    for (int n; have < buf.length && (n = in.read(buf, have, buf.length - have)) > 0; ) have += n;
+    return have;
+  }
+
+  // 成片从哪个地址来的：只去掉不影响内容的参数，别的参数不同就当不是同一个来源
+  static String sourceOf(String url) {
+    if (url.startsWith("data:")) return "";
+    int h = url.indexOf('#'), q = url.indexOf('?');
+    if (h >= 0) url = url.substring(0, h);
+    if (q < 0 || q >= url.length()) return url;
+    StringBuilder rest = new StringBuilder();
+    for (String kv : url.substring(q + 1).split("&")) if (!kv.isEmpty() && !kv.matches("(?:download|v|t|_|_cb)(?:=.*)?")) rest.append(rest.length() == 0 ? '?' : '&').append(kv);
+    return url.substring(0, q) + rest;
+  }
+
+  // 起名：响应头说了叫什么就用它（filename*= 优先，inline 的也认），没说再按地址猜
+  static String pickName(String url, String disposition, String type) {
+    String name = dispositionName(disposition);
+    if (name.isEmpty()) name = URLUtil.guessFileName(url.startsWith("data:") ? "" : url, disposition, type);
+    if (name == null || name.isEmpty() || name.equals("downloadfile.bin")) {
+      String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
+      name = "catbox-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + (ext != null ? "." + ext : "");
+    }
+    return name;
+  }
+  static String dispositionName(String disposition) {
+    if (disposition == null) return "";
+    Matcher star = Pattern.compile(";\\s*filename\\*\\s*=\\s*UTF-8'[^']*'([^;\\s]+)", Pattern.CASE_INSENSITIVE).matcher(disposition);
+    Matcher plain = Pattern.compile(";\\s*filename\\s*=\\s*(?:\"([^\"]*)\"|([^;\\s]+))", Pattern.CASE_INSENSITIVE).matcher(disposition);
+    String name = star.find() ? new String(percentBytes(star.group(1)), StandardCharsets.UTF_8) : plain.find() ? (plain.group(1) != null ? plain.group(1) : plain.group(2)) : "";
+    return name.replaceAll("[/\\\\:*?\"<>|\\p{Cntrl}]", "_").trim();
+  }
 
   // 把 data: 或 http(s) 资源下载到指定本地目录（供系统分享面板等临时文件场景复用配对 Cookie 与自签证书指纹）
   static Downloaded downloadToDir(Context ctx, String url, String mime, String wantName, boolean ours, String pin, File dir) throws Exception {
@@ -79,11 +156,7 @@ final class Saver {
     }
     try {
       if (type.isEmpty()) type = "application/octet-stream";
-      String name = (wantName != null && !wantName.trim().isEmpty()) ? wantName.trim() : URLUtil.guessFileName(url.startsWith("data:") ? "" : url, disposition, type);
-      if (name == null || name.isEmpty() || name.equals("downloadfile.bin")) {
-        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
-        name = "catbox-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + (ext != null ? "." + ext : "");
-      }
+      String name = (wantName != null && !wantName.trim().isEmpty()) ? wantName.trim() : pickName(url, disposition, type);
       name = name.replaceAll("[/\\\\:*?\"<>|]", "_");
       if (!dir.exists()) dir.mkdirs();
       File outFile = new File(dir, System.currentTimeMillis() + "-" + name);
@@ -154,31 +227,53 @@ final class Saver {
     }
     try {
       if (type.isEmpty()) type = "application/octet-stream";
-      String name = URLUtil.guessFileName(url.startsWith("data:") ? "" : url, disposition, type);
-      if (name == null || name.isEmpty() || name.equals("downloadfile.bin")) {
-        String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
-        name = "catbox-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + (ext != null ? "." + ext : "");
-      }
+      String name = pickName(url, disposition, type);
       boolean image = type.startsWith("image/"), video = type.startsWith("video/");
+      String relPath = image ? Environment.DIRECTORY_PICTURES + "/CatBox" : video ? Environment.DIRECTORY_MOVIES + "/CatBox" : Environment.DIRECTORY_DOWNLOADS;
       ContentResolver cr = ctx.getContentResolver();
-      ContentValues v = new ContentValues();
-      v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-      v.put(MediaStore.MediaColumns.MIME_TYPE, type);
-      v.put(MediaStore.MediaColumns.RELATIVE_PATH, image ? Environment.DIRECTORY_PICTURES + "/CatBox" : video ? Environment.DIRECTORY_MOVIES + "/CatBox" : Environment.DIRECTORY_DOWNLOADS);
-      v.put(MediaStore.MediaColumns.IS_PENDING, 1);
       Uri where = image ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         : video ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         : MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+      ContentValues v = new ContentValues();
+      v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+      v.put(MediaStore.MediaColumns.MIME_TYPE, type);
+      v.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+      v.put(MediaStore.MediaColumns.IS_PENDING, 1);
       Uri item = cr.insert(where, v);
       if (item == null) throw new IllegalStateException("insert failed");
-      try (OutputStream out = cr.openOutputStream(item)) {
-        if (data != null) out.write(data);
-        else { byte[] buf = new byte[256 * 1024]; for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n); }
+      long want = data != null ? data.length : c.getContentLengthLong(), total = 0;
+      String source = video ? sourceOf(url) : "";
+      SharedPreferences from = ctx.getSharedPreferences("saved-films", Context.MODE_PRIVATE);
+      try {
+        try (OutputStream out = cr.openOutputStream(item)) {
+          if (data != null) { out.write(data); total = data.length; }
+          else { byte[] buf = new byte[256 * 1024]; for (int n; (n = in.read(buf)) > 0; total += n) out.write(buf, 0, n); }
+        }
+        if (want >= 0 && total != want) throw new IllegalStateException("incomplete");
       } catch (Exception e) { cr.delete(item, null, null); throw e; }
+      List<Row> rows = siblings(cr, where, nameOf(cr, item, name), relPath);
+      // 手机里已经有内容一样的：不另存一份
+      for (Row r : rows) if ((r.size < 0 || r.size == total) && sameBytes(cr, item, r.uri)) {
+        cr.delete(item, null, null);
+        if (!source.isEmpty()) from.edit().putString(source, ContentUris.parseId(r.uri) + " " + total).apply();
+        return new Saved(r.name, image, video, true);
+      }
       ContentValues done = new ContentValues();
       done.put(MediaStore.MediaColumns.IS_PENDING, 0);
       cr.update(item, done, null, null);
-      return new Saved(name, image, video);
+      // 新的存完了才处理旧的：只有同一个来源重新导出的成片换掉上一版，别的同名都留着（系统编「 (1)」）
+      String last = source.isEmpty() ? "" : from.getString(source, "");
+      for (Row r : rows) if (last.equals(ContentUris.parseId(r.uri) + " " + r.size)) {
+        try {
+          if (cr.delete(r.uri, null, null) > 0) {
+            ContentValues rename = new ContentValues();
+            rename.put(MediaStore.MediaColumns.DISPLAY_NAME, r.name);
+            cr.update(item, rename, null, null);
+          }
+        } catch (Exception ignored) { /* 删不掉旧的、改不了名：两份都留着 */ }
+      }
+      if (!source.isEmpty()) from.edit().putString(source, ContentUris.parseId(item) + " " + total).apply();
+      return new Saved(nameOf(cr, item, name), image, video, false);
     } finally {
       if (in != null) try { in.close(); } catch (Exception ignored) { }
       if (c != null) c.disconnect();

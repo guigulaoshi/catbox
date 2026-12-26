@@ -141,3 +141,37 @@ test('新建对话框：名字先填好「新对话」（英文界面 New chat�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('新建对话框：模板还没读完就勾了「无痕模式」，读完还勾着、照无痕建', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-newchat-hid-'));
+  const home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  await mkdir(home, { recursive: true });
+  await mkdir(chats, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  let release; const held = new Promise(r => { release = r; });
+  await page.route('**/api/templates', async r => { await held; await r.continue(); });
+  try {
+    await page.goto(base);
+    await page.click('.addroot');
+    await page.waitForSelector('#ask[open] .cb-loading');
+    await page.fill('#ask-name', '私密');
+    await page.check('#ask-hidden');
+    release();
+    await page.waitForSelector('#ask[open] #ask-yes:not([disabled])');
+    assert.equal(await page.isChecked('#ask-hidden'), true, '读完模板不把勾清掉');
+    const req = page.waitForRequest('**/api/tree/add');
+    await page.click('#ask-yes');
+    assert.equal((await req).postDataJSON().hidden, true);
+    await page.waitForSelector('.node.is-hidden');
+  } finally {
+    release();
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

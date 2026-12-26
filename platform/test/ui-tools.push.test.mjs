@@ -142,7 +142,7 @@ test('开发 › 依赖：点装、删时服务器说装不了或连不上，说
   const s = await setup();
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
   const said = [];
-  page.on('dialog', d => { said.push(d.message()); void d.dismiss(); });
+  page.on('dialog', d => { said.push(d.message()); void d.dismiss().catch(() => {}); });
   const waitSaid = async () => { for (let i = 0; i < 60 && !said.length; i++) await page.waitForTimeout(50); return said.splice(0); };
   try {
     await page.route('**/api/tools/install', r => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: '这台电脑上要用户自己装' }) }));

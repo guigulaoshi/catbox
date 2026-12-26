@@ -136,7 +136,7 @@ test('简介里的文件视图与设计文档：普通对话只有模板+对话�
       assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 390, '整页不横向溢出');
       const th = await phone.$$eval('.md th', l => l.map(e => Math.round(e.getBoundingClientRect().height)));
       assert.ok(Math.max(...th) < 40, `表头一行：${th}`);
-      assert.ok(await phone.$eval('.md table', t => t.scrollWidth > t.clientWidth), '宽表在自己里面横着滚');
+      assert.ok(await phone.$eval('.md .tblin', t => t.scrollWidth > t.clientWidth), '宽表在自己里面横着滚');
       // 文档里的目录锚点：点了滚到那一节
       const toc = path.join(demoChat, 'toc.md');
       await writeFile(toc, `# 说明\n\n[去用法](#用法-第二步)\n\n${'段落\n\n'.repeat(60)}## 用法 第二步\n\n${'后文\n\n'.repeat(60)}`);

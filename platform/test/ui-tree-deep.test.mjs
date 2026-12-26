@@ -35,9 +35,9 @@ test('左栏深层对话的字号颜色一致', { skip: browser ? false : '这�
     const deep = look.filter(x => x.depth >= 2 && !x.cur);
     assert.ok(deep.some(x => x.depth >= 5), '要有第五层往下的');
     assert.deepEqual([...new Set(deep.map(x => x.style))].length, 1, `第三层往下样子不一：${JSON.stringify(deep)}`);
-    // 窗口刚过 760、左栏最窄时：最深那层的名字还露着一截，不被缩进挤没
-    await page.setViewportSize({ width: 761, height: 900 });
-    await page.waitForFunction(() => innerWidth === 761);
+    // 窗口刚过 820、左栏最窄时：最深那层的名字还露着一截，不被缩进挤没
+    await page.setViewportSize({ width: 821, height: 900 });
+    await page.waitForFunction(() => innerWidth === 821);
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     const room = await page.$eval(`.node[data-id="${ids[6]}"] .name`, n => { const cs = getComputedStyle(n), icon = n.querySelector('img, svg, .picon'); return n.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - (icon ? icon.getBoundingClientRect().width + 6 : 0); });
     assert.ok(room >= 40, `最深一层名字只剩 ${Math.round(room)}px`);

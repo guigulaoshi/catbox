@@ -100,6 +100,7 @@ test('手机端统一布局与 Token Meter 前端契约：顶部三主 Tab + 底
   assert.match(shellJs, /d\?\.catbox === 'swipe'/, '外壳应响应对话与界面 iframe 穿透上来的左右滑动手势');
   assert.match(shellJs, /key:\s*'dev',\s*name:\s*'开发'/, '平台与项目设置侧边栏均应包含「开发」（代码、后台、数据库、日志、依赖）');
   assert.doesNotMatch(shellJs, /key: 'procs'/, '「后台」在「开发」里，「系统」菜单不再单列');
+  assert.match(shellJs, /const isRemoteHost = .*window\.CatboxAndroid/, '安卓壳经 127.0.0.1（adb reverse）连本机时也应走 /svc/ 同源反代');
   assert.match(chatJs, /catbox:\s*'swipe'/, '对话页 iframe 应把左右滑动手势传给外壳切换三栏');
   assert.match(chatJs, /isMobileUa[\s\S]*isNarrowTop/, '对话页应自检测手机 UA 与顶层窄视口，不依赖一次性 phone=1 参数');
   assert.equal(/id="tokmeter"/.test(chatHtml), false, '对话底栏不应放 Token 数字，统一收进设置 › Token');

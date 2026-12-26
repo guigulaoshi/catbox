@@ -250,10 +250,10 @@ export function createRuns({
 
   async function sweep() {
     const runs = await readJson(book, {}), nodes = await owners(), busyNow = await busy();
-    let dirty = false;
+    let dirty = false, listen = null;
     for (const r of Object.values(runs)) {
       const isSame = same(r);
-      const onPort = r.port ? portOwn(r, await listeners(), isSame) : [];
+      const onPort = r.port ? portOwn(r, listen ||= await listeners(), isSame) : [];
       if (onPort.some(p => !(r.portPids || []).includes(p))) { r.portPids = onPort; dirty = true; }
       if (!isSame && !onPort.length) {
         if (!mine.has(r.id) && !r.adopted && !r.keepExit) {
@@ -329,6 +329,15 @@ export function createRuns({
     return false;
   }
 
+  // 对话换了编号（移到别的上级下面）：它起的进程跟着走，不当成「对话没了」收掉
+  const remap = serial(async map => {
+    const runs = await readJson(book, {}), hit = Object.values(runs).filter(r => map[r.from]);
+    if (!hit.length) return;
+    for (const r of hit) r.from = map[r.from];
+    await writeJson(book, runs);
+    changed();
+  });
+
   const startQ = serial(start), adoptQ = serial(adopt), stop = serial(stopNow), sweepQ = serial(sweep);
-  return { list, start: startQ, adopt: adoptQ, stop, orphans, killOrphan, sweep: sweepQ, tail, result, forgetResult, handle };
+  return { list, start: startQ, adopt: adoptQ, stop, orphans, killOrphan, sweep: sweepQ, remap, tail, result, forgetResult, handle };
 }

@@ -23,7 +23,8 @@ http.createServer((req, res) => {
   let raw; try { raw = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end('bad path\n'); }
   if (raw.split(/[\\/]/).includes('..')) { res.writeHead(403); return res.end('forbidden\n'); }
   const p = raw.replace(/^\/([^/]+?)(\.git)?(\/|$)/, '/$1/.git$3');
-  const cgi = spawn('git', ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: p, QUERY_STRING: u.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] || '', REMOTE_ADDR: req.socket.remoteAddress || '' } });
+  const cgi = spawn('git', ['http-backend'], { env: { ...process.env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: p, QUERY_STRING: u.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] || '', HTTP_CONTENT_ENCODING: req.headers['content-encoding'] || '', HTTP_GIT_PROTOCOL: req.headers['git-protocol'] || '', REMOTE_ADDR: req.socket.remoteAddress || '' } });
+  cgi.stdin.on('error', () => {}); // 那头没读完就退了：结果看它的输出
   req.pipe(cgi.stdin);
   let head = Buffer.alloc(0), done = false;
   cgi.stdout.on('data', chunk => {

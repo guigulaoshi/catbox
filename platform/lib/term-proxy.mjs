@@ -5,9 +5,9 @@ import { relayBody, relayRequest } from './proxy-relay.mjs';
 
 // 整页打开对话页（浏览器要 HTML）时对话服务不在：给一张自己重试的等待页，通了换回真页面；接口请求照旧回 JSON（对话页靠 proxy: true 认出是暂时的）
 const WAIT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#7b7f8c;background:transparent}
+<style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent)}
 i{display:inline-block;width:6px;height:6px;margin:0 3px;border-radius:50%;background:#f5b92e;animation:b 1s infinite}i:nth-child(2){animation-delay:.15s}i:nth-child(3){animation-delay:.3s}
-@keyframes b{50%{opacity:.25}}p{margin:10px 0 0;white-space:nowrap}</style></head>
+@keyframes b{50%{opacity:.25}}p{margin:10px 0 0;white-space:nowrap}</style><link rel="stylesheet" href="/theme.css" id="theme"></head>
 <body><main style="text-align:center"><div><i></i><i></i><i></i></div><p id="t">对话服务正在启动</p></main>
 <script>
 const applyLang=v=>{document.getElementById('t').textContent=v==='en'?'Starting the chat service':'对话服务正在启动'};
@@ -16,6 +16,7 @@ const sl=(()=>{try{return localStorage.getItem('catbox.lang')}catch{return null}
 const bl=/^zh\\b/i.test(navigator.language||'')?'zh':'en';
 applyLang(ql==='zh'||ql==='en'?ql:(sl==='zh'||sl==='en'?sl:bl));
 addEventListener('message',e=>{if(e.data?.catbox==='lang'&&(e.data.lang==='zh'||e.data.lang==='en'))applyLang(e.data.lang)});
+if('BroadcastChannel'in window)new BroadcastChannel('catbox-theme').onmessage=()=>{const l=document.getElementById('theme');if(l)l.href='/theme.css?t='+Date.now()};
 const tick=async()=>{try{const r=await fetch(location.href,{cache:'no-store',headers:{Accept:'application/json'}});if(r.ok){location.reload();return}}catch{}setTimeout(tick,2000)};setTimeout(tick,2000);
 </script></body></html>`;
 const wantsPage = req => req.method === 'GET' && /text\/html/.test(req.headers.accept || '');

@@ -59,7 +59,7 @@ test('开发页：等接口时放转圈，切子页不留着上一页，读失�
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev`;
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
-  const spinning = sel => page.$eval(sel, e => { const r = e.getBoundingClientRect(); return r.height > 0 && getComputedStyle(e, '::before').backgroundImage.includes('loading.svg'); }).catch(() => false);
+  const spinning = sel => page.$eval(sel, e => { const r = e.getBoundingClientRect(); return r.height > 0 && getComputedStyle(e, '::before').animationName === 'cb-spin'; }).catch(() => false);
   try {
     // 开发数据读不到：说没连上、带重试，点了重试读到就画出来
     mode['/api/dev'] = 'fail';

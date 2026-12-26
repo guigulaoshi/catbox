@@ -1,6 +1,7 @@
 // CatBox 的对话服务进程：平台的对话服务（platform/term/service.mjs）配上 CatBox 的规矩——
 // 编号是项目编号（core/tree.mjs），一段在哪个目录、用哪个 Agent、接哪段去问主服务（/api/talk/resolve），底下新开了一段报给主服务记下。
 // 单独一个进程（4501，只听本机）：重启主服务不打断对话。Agent 操作电脑的权限按“谁带起来的”算，所以它要由平常用的那个程序带起来（scripts/start.sh）。
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
@@ -34,6 +35,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   (await import('./lib/stamp.mjs')).stampConsole();
   if (process.env.CATBOX_STAGING) assertIsolated({ prod: prodDirs(path.dirname(fileURLToPath(import.meta.url))), home: homeDir(), dataDir: personalDir(), chatsDir: defaultChats() });
   const run = path.join(homeDir(), 'run');
+  // 已经有一份在跑（两边同时起了）：自己退，不然下面会把它的 Agent 当成上次留下的收掉
+  const port = Number(process.env.CATBOX_CHAT_PORT || 4501);
+  const taken = await new Promise(r => { const s = net.connect({ host: '127.0.0.1', port }); s.once('connect', () => { s.destroy(); r(true); }); s.once('error', () => r(false)); });
+  if (taken) { console.error(`端口 ${port} 已经有对话服务在跑，这一份不起了`); process.exit(1); }
   // 上次意外退出留下的 Agent 进程先收掉；这次起的都记一笔，退出时连子进程一起收
   const pids = path.join(run, 'agent-pids.json');
   const reaped = reapStale(pids);

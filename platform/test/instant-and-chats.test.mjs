@@ -50,7 +50,8 @@ async function readSse(url, headers, count = 1, timeoutMs = 2000) {
 
 test('秒开缓存：重开带缓存对话在驱动冷启动前毫秒级返回并先出历史，预热期发消息自动排队送达', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-instant-')), run = path.join(top, 'run');
-  let bootDelay = 0;
+  // 命令行起好没有由测试放行：放行前就回得来，才是没等它
+  let booted = Promise.resolve(), letBoot = () => {};
   const sent = [];
   const historyItems = [
     { k: 'me', text: '上次聊到哪了' },
@@ -60,7 +61,7 @@ test('秒开缓存：重开带缓存对话在驱动冷启动前毫秒级返回�
     kind: 'acp',
     id: () => opts.resume || 'nat-11111111',
     async start() {
-      if (bootDelay) await sleep(bootDelay);
+      await booted;
       emit({ t: 'id', id: opts.resume || 'nat-11111111' });
     },
     async history() { return historyItems; },
@@ -85,16 +86,13 @@ test('秒开缓存：重开带缓存对话在驱动冷启动前毫秒级返回�
     assert.equal(r1.status, 200);
     await fetch(`${base}/api/close?id=catbox`, { method: 'POST', headers: auth, body: '{}' });
 
-    // 2. 模拟底层 CLI 冷启动需要 350ms：用 bg:true 打开应 <100ms 秒回，且 SSE 首包即含历史
-    bootDelay = 350;
-    const t0 = Date.now();
-    const r2 = await fetch(`${base}/api/open?id=catbox`, { method: 'POST', headers: auth, body: JSON.stringify({ page: 'chat', bg: true }) });
-    const dt = Date.now() - t0;
+    // 2. 底层 CLI 还没起好：用 bg:true 打开照样马上回，且 SSE 首包即含历史
+    booted = new Promise(r => { letBoot = r; });
+    const r2 = await fetch(`${base}/api/open?id=catbox`, { method: 'POST', headers: auth, body: JSON.stringify({ page: 'chat', bg: true }), signal: AbortSignal.timeout(10000) });
     const j2 = await r2.json();
     assert.equal(r2.status, 200);
     assert.equal(j2.warming, true);
     assert.equal(j2.cached, 2);
-    assert.ok(dt < 180, `秒开响应过慢：${dt}ms`);
 
     const first = await readSse(`${base}/api/agent/stream?id=catbox`, { Authorization: `Bearer ${svc.token}` }, 1);
     assert.equal(first[0].op, 'reset');
@@ -105,6 +103,7 @@ test('秒开缓存：重开带缓存对话在驱动冷启动前毫秒级返回�
     const rSend = await fetch(`${base}/api/agent/send?id=catbox`, { method: 'POST', headers: auth, body: JSON.stringify({ text: '趁热打铁' }) });
     assert.equal(rSend.status, 200);
     assert.deepEqual(sent, [], '驱动还没起完时先排队');
+    letBoot();
 
     await until(() => sent.length > 0, '驱动起完后送出排队的那句');
     assert.deepEqual(sent, ['趁热打铁'], '驱动起完后自动送达排队消息');
@@ -114,11 +113,11 @@ test('秒开缓存：重开带缓存对话在驱动冷启动前毫秒级返回�
 
     // 4. clearCache=true 关闭后再开，不应读到旧缓存
     await fetch(`${base}/api/close?id=catbox`, { method: 'POST', headers: auth, body: JSON.stringify({ clearCache: true }) });
-    bootDelay = 0;
     const r3 = await fetch(`${base}/api/open?id=catbox`, { method: 'POST', headers: auth, body: JSON.stringify({ page: 'chat', bg: true }) });
     const j3 = await r3.json();
     assert.equal(j3.cached, 0);
   } finally {
+    letBoot();
     await svc.close();
   }
 });

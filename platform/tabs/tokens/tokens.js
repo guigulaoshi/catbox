@@ -126,7 +126,11 @@ async function load(force = false) {
   }
 }
 
+// 藏起无痕对话时，分布图里不列它们
+const hideOn = () => { try { return JSON.parse(localStorage.getItem('catbox.showHidden')) === false; } catch { return false; } };
+if ('BroadcastChannel' in window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (e.data?.topic === 'hidden' && lastTok) render(lastTok, lastNodes); });
 function render(tok, nodes) {
+  const hid = hideOn() ? new Set(nodes.filter(n => n.hidden).map(n => n.id)) : new Set();
   const isAll = scopeId === 'catbox';
   const curNode = nodes.find(n => n.id === scopeId);
   const nameOf = id => (id === '_other' ? '其他历史' : (nodes.find(n => n.id === id)?.name || id));
@@ -176,6 +180,8 @@ function render(tok, nodes) {
   }
 
   const body = $('body');
+  // 往前翻着看的柱子图记下翻到哪：同一档重画后停在原处
+  const old = body.querySelector('.chart'), at = old?.dataset.mode === chartMode && old.scrollLeft + old.clientWidth < old.scrollWidth - 4 ? old.scrollLeft : null;
   body.textContent = '';
   if (!baseStat.total) {
     body.append(el('div', 'empty', '暂无 Token 记录'));
@@ -254,7 +260,8 @@ function render(tok, nodes) {
     }
     barSec.append(chart);
     // 默认滚到最右侧（最新周期）
-    requestAnimationFrame(() => { chart.scrollLeft = chart.scrollWidth; });
+    chart.dataset.mode = chartMode;
+    requestAnimationFrame(() => { chart.scrollLeft = at ?? chart.scrollWidth; });
   }
   body.append(barSec);
 
@@ -274,7 +281,7 @@ function render(tok, nodes) {
     if (isAll) {
       const grouped = new Map();
       for (const [id, v] of Object.entries(picked.byTalk)) {
-        if (!v?.total || id === '_other') continue;
+        if (!v?.total || id === '_other' || hid.has(id)) continue;
         const rootId = id.split('.')[0];
         if (rootId === '_other') continue;
         grouped.set(rootId, (grouped.get(rootId) || 0) + v.total);
@@ -284,18 +291,18 @@ function render(tok, nodes) {
         .map(([id, value]) => ({ label: nameOf(id), value, noTranslate: true }));
     } else {
       projSlices = Object.entries(picked.byTalk)
-        .filter(([id, v]) => id !== '_other' && v?.total > 0)
+        .filter(([id, v]) => id !== '_other' && !hid.has(id) && v?.total > 0)
         .sort((a, b) => b[1].total - a[1].total)
         .map(([id, v]) => ({ label: nameOf(id), value: v.total, noTranslate: true }));
     }
   } else if (isAll) {
     projSlices = nodes
-      .filter(n => n.depth === 0 && (tok.byId?.[n.id]?.tree?.total || 0) > 0)
+      .filter(n => n.depth === 0 && !hid.has(n.id) && (tok.byId?.[n.id]?.tree?.total || 0) > 0)
       .map(n => ({ label: n.name, value: tok.byId[n.id].tree.total, noTranslate: true }))
       .sort((a, b) => b.value - a.value);
   } else {
     projSlices = nodes
-      .filter(n => (n.id === scopeId || n.id.startsWith(`${scopeId}.`)) && (tok.byId?.[n.id]?.own?.total || 0) > 0)
+      .filter(n => !hid.has(n.id) && (n.id === scopeId || n.id.startsWith(`${scopeId}.`)) && (tok.byId?.[n.id]?.own?.total || 0) > 0)
       .map(n => ({ label: n.name, value: tok.byId[n.id].own.total, noTranslate: true }))
       .sort((a, b) => b.value - a.value);
   }

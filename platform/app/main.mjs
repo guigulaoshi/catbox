@@ -15,6 +15,8 @@ import { migrateWebPartition, startWebLogins, WEB_PARTITION } from './web-logins
 import { startScreenOverlay } from './screen-overlay.mjs';
 import { certFingerprint, createHostStore, LOCAL_ID, parsePairInput } from './hosts.mjs';
 import { quitLines } from './quit.mjs';
+import { frameNav } from './nav-guard.mjs';
+import { createLang } from './lang.mjs';
 import { attachContextMenu } from './context-menu.mjs';
 import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit, tailFile } from './crash-watch.mjs';
 import { appToken, IS_MAC, makeTray, menuHead, nodeBin, nodeEnv, openExternal as openOut, packed, resolveRepoDir, retitle, runStart, userAgent, windowStyle } from './os-shell.mjs';
@@ -26,10 +28,11 @@ if (process.env.CATBOX_APP_DATA) app.setPath('userData', process.env.CATBOX_APP_
 app.userAgentFallback = userAgent(process.versions.chrome.split('.')[0]);
 const PORT = Number(process.env.CATBOX_PORT || 4500), HOME = `http://127.0.0.1:${PORT}/`, STAGING = PORT !== 4500, HEADLESS = process.env.CATBOX_HEADLESS === '1';
 if (HEADLESS) app.dock?.hide();
+const lang = createLang({ file: path.join(app.getPath('userData'), 'lang'), locale: () => app.getLocale() }), { t } = lang;
 const hostStore = createHostStore({
   file: path.join(app.getPath('userData'), 'hosts.json'),
   localOrigin: HOME.replace(/\/$/, ''),
-  localName: hostname().replace(/\.local$/, '') || '本机',
+  localName: hostname().replace(/\.local$/, '') || t('本机', 'This computer'),
 });
 // 试用版与无头测试固定连本机，不碰用户的远端主机清单
 const activeHost = () => ((STAGING || HEADLESS) ? hostStore.list().list[0] : hostStore.active());
@@ -42,7 +45,7 @@ const isActiveOrigin = url => {
 };
 const windowTitle = () => {
   const cur = activeHost();
-  if (STAGING) return 'CatBox 试用版';
+  if (STAGING) return t('CatBox 试用版', 'CatBox (staging)');
   return cur.local ? 'CatBox' : `CatBox · ${cur.name}`;
 };
 let webLoginsStarted = false;
@@ -70,7 +73,7 @@ const upPort = p => new Promise(resolve => { const s = net.connect({ host: '127.
 const up = () => upPort(PORT);
 const CHAT_PORT = Number(process.env.CATBOX_CHAT_PORT || 4501);
 const breaker = createWindowBreaker();
-let restartingUntil = 0, watchTimer = null, watching = false;
+let restartingUntil = 0, watchTimer = null, watching = false, closeDesk = () => {};
 function notifyShell(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch { /* ignore */ }
 }
@@ -91,6 +94,11 @@ async function startWatchdog() {
   const repo = repoDir();
   const { homeDir } = await import(pathToFileURL(path.join(repo, 'lib', 'home.mjs')).href);
   const runtimeDir = homeDir(repo);
+  // 命令行、对话里的重启停掉旧服务后，由外壳来起：权限（辅助功能、屏幕录制）才归 CatBox
+  if (IS_MAC) {
+    const { openDesk } = await import(pathToFileURL(path.join(repo, 'lib', 'start-desk.mjs')).href);
+    closeDesk = openDesk({ home: runtimeDir, start: () => { if (!quitting) { restartingUntil = Date.now() + 30000; services(''); } } });
+  }
   watchTimer = setInterval(async () => {
     if (watching || quitting || isRemoteMode() || Date.now() < restartingUntil || isPlannedRestart(runtimeDir)) return;
     if (booting) return;
@@ -116,7 +124,7 @@ async function startWatchdog() {
           break; // 起停脚本会检查两项服务，一轮只叫一次
         } else {
           logTo(app.getPath('userData'), `${label} 连续异常中断 ${hit.count} 次，已熔断停止自动拉起`);
-          notifyShell(`${label} 已熔断`, `10 分钟内连续异常退出 ${hit.count} 次，已停止自动拉起`);
+          notifyShell(t(`${label} 已熔断`, `CatBox service on port ${p} keeps crashing`), t(`10 分钟内连续异常退出 ${hit.count} 次，已停止自动拉起`, `It crashed ${hit.count} times in 10 minutes. Automatic restarts are off.`));
           void reportCrash({ kind, label, detail: `端口 ${p} 连续意外中断，已熔断`, restarted: false, logTail: tail }, 3000);
         }
       }
@@ -139,6 +147,7 @@ function startAppWatchdog() {
 }
 function stopWatchdog() {
   if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+  closeDesk();
   if (!STAGING && !HEADLESS) markCleanExit(app.getPath('userData'));
 }
 let startedAt = 0;
@@ -162,9 +171,9 @@ async function quitAsk() {
   asking = true;
   try {
     const j = await fetch(`${HOME}api/procs/quit`, { signal: AbortSignal.timeout(3000) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-    const lines = quitLines(j);
+    const lines = quitLines(j, t);
     if (!lines.length) return true;
-    const { response } = await dialog.showMessageBox(win || undefined, { type: 'warning', buttons: ['退出', '取消'], defaultId: 1, cancelId: 1, message: '还有事在进行，退出 CatBox 会全部停掉', detail: lines.join('\n') });
+    const { response } = await dialog.showMessageBox(win || undefined, { type: 'warning', buttons: [t('退出', 'Quit'), t('取消', 'Cancel')], defaultId: 1, cancelId: 1, message: t('还有事在进行，退出 CatBox 会全部停掉', 'Things are still running. Quitting CatBox stops all of them.'), detail: lines.join('\n') });
     return response === 0;
   } finally { asking = false; }
 }
@@ -181,7 +190,7 @@ function restartServices(mode = 'fresh') {
 }
 const local = url => { try { const u = new URL(url); return u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname); } catch { return false; } };
 const openExternal = url => openOut(url, shell);
-const waiting = () => `data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;font:15px -apple-system;color:#7b7f8c;background:Canvas;color-scheme:light dark;-webkit-app-region:drag">正在启动</body>')}`;
+const waiting = () => `data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><meta charset="utf-8"><body style="margin:0;height:100vh;display:grid;place-items:center;font:15px -apple-system;color:#7b7f8c;background:Canvas;color-scheme:light dark;-webkit-app-region:drag">' + t('正在启动', 'Starting…') + '</body>')}`;
 
 // —— 窗口：最上面是 CatBox 的页面（外壳），项目的外壳程序开的网页（直播间、平台后台）要露出来时盖在页面上，不露时垫在页面底下照常运行 ——
 // 不用 setVisible 藏：藏了的网页当自己没人看，直播间会停读评论、后台截不了图。所以是 BaseWindow 加一个装页面的视图，别的视图可以垫在它下面
@@ -210,7 +219,7 @@ const hideLocalFrames = () => {
   frameInfo.clear();
   for (const fn of frameFns) { try { fn(frameInfo); } catch { /* 忽略 */ } }
 };
-const failUrlFor = (h, err = '') => `${FAIL_URL}?${new URLSearchParams({ name: h?.name || '', url: h?.origin || '', err: String(err || '') })}`;
+const failUrlFor = (h, err = '') => `${FAIL_URL}?${new URLSearchParams({ name: h?.name || '', url: h?.origin || '', err: String(err || ''), lang: lang.cur })}`;
 let navSeq = 0;
 async function loadActiveHost({ pairPath = '', digits = '' } = {}) {
   const seq = ++navSeq;
@@ -239,6 +248,20 @@ async function loadActiveHost({ pairPath = '', digits = '' } = {}) {
   pendingPin = digits ? { origin: cur.origin, digits } : null;
   await wc.loadURL(`${cur.origin}${pairPath || '/'}`).catch(() => {});
 }
+// 本机服务停着时页面载不出来：回到「正在启动」等服务回来再载；一次只跑一份，这期间又没载成就再来一轮
+let healing = false, failed = false;
+async function healLocal() {
+  failed = true;
+  if (healing) return;
+  healing = true;
+  try {
+    while (failed && !quitting && win && !isRemoteMode()) {
+      failed = false;
+      await new Promise(r => setTimeout(r, 300));
+      await loadActiveHost();
+    }
+  } finally { healing = false; }
+}
 async function open() {
   if (win) { if (!HEADLESS) { win.show(); win.focus(); } return; }
   win = new BaseWindow({ width: 1440, height: 920, minWidth: 380, minHeight: 480, show: !HEADLESS, title: windowTitle(), ...windowStyle(ICON, nativeTheme.shouldUseDarkColors), backgroundColor: bg() });
@@ -264,23 +287,25 @@ async function open() {
   // 右键：图片能复制、存到本地，选中的字能复制，输入框能剪切粘贴（右栏各页的 iframe 也算）
   attachContextMenu(wc, { Menu, clipboard });
   // 外面的网址交给外部 Google Chrome 打开；窗口里只留当前主机（本机或已配对远端）的页面与断线兜底页
-  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) openExternal(url); return { action: 'deny' }; });
+  wc.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => {
     if (!isActiveOrigin(url) && !isFailPage(url) && url !== waiting()) {
-      e.preventDefault();
-      if (/^https?:/.test(url)) openExternal(url);
-    }
-  });
-  wc.on('will-frame-navigate', e => {
-    const url = e.url || '';
-    const base = `${activeHost().origin}/term/`;
-    if (!isActiveOrigin(url) && !url.startsWith('data:') && !url.startsWith('about:') && /^https?:/.test(url) && (e.frame?.url || '').startsWith(base)) {
       e.preventDefault();
       openExternal(url);
     }
   });
+  // 哪个框里要去别的地址：点开的外站交给系统浏览器，页面自己嵌的照常载入（nav-guard.mjs）
+  const guard = redirect => e => {
+    const url = e.url || '', act = frameNav({ url, from: e.frame?.url || '', main: e.isMainFrame, origin: activeHost().origin, inside: isActiveOrigin, redirect });
+    if (act === 'allow') return;
+    e.preventDefault();
+    if (act === 'external') openExternal(url);
+  };
+  wc.on('will-frame-navigate', guard(false));
+  wc.on('will-redirect', guard(true));
   wc.on('did-fail-load', (_, errorCode, errorDescription, validatedURL, isMainFrame) => {
-    if (!isMainFrame || errorCode === -3 || !isRemoteMode() || isFailPage(validatedURL)) return;
+    if (!isMainFrame || errorCode === -3 || isFailPage(validatedURL)) return;
+    if (!isRemoteMode()) { if (validatedURL.startsWith(HOME)) void healLocal(); return; }
     void wc.loadURL(failUrlFor(activeHost(), errorDescription || `ERR_${errorCode}`)).catch(() => {});
   });
   wc.on('render-process-gone', (_, d) => {
@@ -292,7 +317,7 @@ async function open() {
       setTimeout(() => { if (!wc.isDestroyed()) wc.reload(); }, 300);
     } else {
       logTo(app.getPath('userData'), `渲染进程连续异常退出 ${hit.count} 次，已熔断停止自动重载`);
-      notifyShell('CatBox 页面已熔断', `10 分钟内渲染进程连续崩溃 ${hit.count} 次，已停止自动刷新`);
+      notifyShell(t('CatBox 页面已熔断', 'The CatBox page keeps crashing'), t(`10 分钟内渲染进程连续崩溃 ${hit.count} 次，已停止自动刷新`, `It crashed ${hit.count} times in 10 minutes. Automatic reloads are off.`));
     }
     void reportCrash({ kind: 'renderer', label: 'CatBox 渲染进程', detail, code: d?.exitCode ?? null, restarted: hit.shouldRestart, logTail: tailFile(path.join(app.getPath('userData'), 'app.log'), 1500) });
   });
@@ -311,6 +336,7 @@ async function open() {
   wc.on('did-finish-load', () => {
     full();
     const curUrl = wc.getURL();
+    if (isActiveOrigin(curUrl)) void wc.executeJavaScript('document.documentElement.lang').then(tag => { if (lang.set(String(tag || ''))) relabel(); }).catch(() => {});
     if (!isRemoteMode() && curUrl.startsWith(HOME)) void loadApps();
     if (pendingPin && curUrl.startsWith(pendingPin.origin)) {
       const digits = pendingPin.digits;
@@ -320,7 +346,7 @@ async function open() {
         const r = await fetch('/api/devices/pin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ pin: d }) }).catch(() => null);
         const j = r ? await r.json().catch(() => ({})) : {};
         if (r?.ok && j.ok) location.replace(j.to || '/');
-        else { const err = document.getElementById('err'); if (err) err.textContent = j.error || '配对码不对或过期了'; }
+        else { const err = document.getElementById('err'); const msg = j.error || '配对码不对或过期了'; if (err) err.textContent = typeof window.t === 'function' ? window.t(msg) : msg; }
       })(${JSON.stringify(digits)})`).catch(() => {});
     }
   });
@@ -356,29 +382,31 @@ async function openMacPermission(kind) {
 }
 // 菜单里的刷新、缩放、开发者工具对着 CatBox 的页面（窗口是 BaseWindow，自己没有网页，系统自带的那几项找不到对象）
 const onPage = fn => { const w = page?.webContents; if (w && !w.isDestroyed()) fn(w); };
+// 界面语言换了：菜单、托盘、窗口标题跟着换字
+function relabel() { setMenu(); tray?.relabel?.(); if (win && !win.isDestroyed()) win.setTitle(windowTitle()); }
 function setMenu() {
   const permMenu = IS_MAC ? [{
-    label: '系统权限',
+    label: t('系统权限', 'Permissions'),
     submenu: [
-      { label: '辅助功能…', click: () => { void openMacPermission('accessibility'); } },
-      { label: '录屏与系统录音…', click: () => { void openMacPermission('screen'); } },
+      { label: t('辅助功能…', 'Accessibility…'), click: () => { void openMacPermission('accessibility'); } },
+      { label: t('录屏与系统录音…', 'Screen & System Audio Recording…'), click: () => { void openMacPermission('screen'); } },
     ],
   }] : [];
   const { current, list } = hostStore.list();
   const hostMenu = (STAGING || HEADLESS) ? [] : [{
-    label: '电脑',
+    label: t('电脑', 'Computers'),
     submenu: [
       ...list.map(h => ({
-        label: h.local ? `${h.name}（本机）` : h.name,
+        label: h.local ? t(`${h.name}（本机）`, `${h.name} (this computer)`) : h.name,
         type: 'radio',
         checked: h.id === current,
         click: () => { if (h.id !== activeHost().id) { hostStore.use(h.id); void loadActiveHost(); } },
       })),
       { type: 'separator' },
-      { label: '管理与连接远端电脑…', click: () => onPage(w => { void w.executeJavaScript('window.catboxOpenConn?.()').catch(() => {}); }) },
+      { label: t('管理与连接远端电脑…', 'Manage and Connect Computers…'), click: () => onPage(w => { void w.executeJavaScript('window.catboxOpenConn?.()').catch(() => {}); }) },
     ],
   }];
-  Menu.setApplicationMenu(Menu.buildFromTemplate([...menuHead(() => app.quit()), { role: 'editMenu' }, { label: '显示', submenu: [{ label: '刷新', accelerator: 'CmdOrCtrl+R', click: () => onPage(w => w.reload()) }, { role: 'togglefullscreen', label: '全屏' }, { type: 'separator' }, { label: '实际大小', accelerator: 'CmdOrCtrl+0', click: () => onPage(w => w.setZoomLevel(0)) }, { label: '放大', accelerator: 'CmdOrCtrl+Plus', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() + 0.5)) }, { label: '缩小', accelerator: 'CmdOrCtrl+-', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() - 0.5)) }, { type: 'separator' }, ...permMenu, ...(!isRemoteMode() ? [{ label: '重启服务（等对话空下来）', click: () => restartServices('all') }] : []), { label: '开发者工具', accelerator: 'Alt+CmdOrCtrl+I', click: () => onPage(w => w.toggleDevTools()) }] }, ...hostMenu, ...menus, { role: 'windowMenu' }]));
+  Menu.setApplicationMenu(Menu.buildFromTemplate([...menuHead(() => app.quit(), t), { role: 'editMenu' }, { label: t('显示', 'View'), submenu: [{ label: t('刷新', 'Reload'), accelerator: 'CmdOrCtrl+R', click: () => onPage(w => w.reload()) }, { role: 'togglefullscreen', label: t('全屏', 'Toggle Full Screen') }, { type: 'separator' }, { label: t('实际大小', 'Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => onPage(w => w.setZoomLevel(0)) }, { label: t('放大', 'Zoom In'), accelerator: 'CmdOrCtrl+Plus', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() + 0.5)) }, { label: t('缩小', 'Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() - 0.5)) }, { type: 'separator' }, ...permMenu, ...(!isRemoteMode() ? [{ label: t('重启服务（等对话空下来）', 'Restart Services (when chats are idle)'), click: () => restartServices('all') }] : []), { label: t('开发者工具', 'Developer Tools'), accelerator: 'Alt+CmdOrCtrl+I', click: () => onPage(w => w.toggleDevTools()) }] }, ...hostMenu, ...menus, { role: 'windowMenu' }]));
 }
 function makeCtx(node) {
   const dataDir = path.join(app.getPath('userData'), 'chats', node.id);
@@ -447,13 +475,13 @@ else {
       const changed = !!(savedPin && savedPin !== fp);
       p = dialog.showMessageBox(win || undefined, {
         type: changed ? 'warning' : 'question',
-        buttons: [changed ? '仍要信任新证书' : '信任并继续', '取消'],
+        buttons: [changed ? t('仍要信任新证书', 'Trust New Certificate Anyway') : t('信任并继续', 'Trust and Continue'), t('取消', 'Cancel')],
         defaultId: changed ? 1 : 0,
         cancelId: 1,
-        message: changed ? `「${host}」的证书指纹变了！` : `信任「${host}」的自签证书？`,
+        message: changed ? t(`「${host}」的证书指纹变了！`, `The certificate fingerprint for “${host}” has changed!`) : t(`信任「${host}」的自签证书？`, `Trust the self-signed certificate for “${host}”?`),
         detail: changed
-          ? `与之前保存的指纹不一致，可能是网络异常或对方重装了证书，请核实后再继续：\n之前：${savedPin}\n现在：${fp}`
-          : `局域网直连使用自签证书，确认是自己的电脑后再信任：\nSHA-256: ${fp}`,
+          ? t(`与之前保存的指纹不一致，可能是网络异常或对方重装了证书，请核实后再继续：\n之前：${savedPin}\n现在：${fp}`, `It doesn't match the saved fingerprint. The network may be compromised, or that computer reinstalled its certificate. Check before you continue:\nBefore: ${savedPin}\nNow: ${fp}`)
+          : t(`局域网直连使用自签证书，确认是自己的电脑后再信任：\nSHA-256: ${fp}`, `Direct connections on your network use a self-signed certificate. Trust it only if this is your own computer:\nSHA-256: ${fp}`),
       }).then(({ response }) => {
         if (response === 0) { hostStore.setPin(origin, fp); return true; }
         return false;
@@ -465,7 +493,7 @@ else {
   app.whenReady().then(() => {
     if (HEADLESS) app.dock?.hide();
     // 试用版：程序坞图标上挂「试用」，和正式版分得开
-    if (STAGING && !HEADLESS) app.dock?.setBadge('试用');
+    if (STAGING && !HEADLESS) app.dock?.setBadge(t('试用', 'Test'));
     const trustedHostPage = e => fromPage(e) && (isActiveOrigin(e.senderFrame?.url || '') || isFailPage(e.senderFrame?.url || ''));
     // 多主机管理 IPC（仅主窗口受信任的当前主机页或断线兜底页可调）
     ipcMain.handle('catbox:hosts-list', e => (trustedHostPage(e) ? hostStore.list() : null));
@@ -516,7 +544,7 @@ else {
     });
     ipcMain.handle('catbox:pick-dir', async (e, start) => {
       if (isRemoteMode() || !local(e.senderFrame?.url || '')) return '';
-      const r = await dialog.showOpenDialog(win, { defaultPath: start || app.getPath('home'), properties: ['openDirectory', 'createDirectory'], buttonLabel: '选这个' });
+      const r = await dialog.showOpenDialog(win, { defaultPath: start || app.getPath('home'), properties: ['openDirectory', 'createDirectory'], buttonLabel: t('选这个', 'Choose') });
       return r.canceled ? '' : r.filePaths[0] || '';
     });
     // 页面切皮肤：整个窗口跟着切，嵌在里面的项目界面看到的 prefers-color-scheme 也一样
@@ -560,7 +588,7 @@ else {
     });
     setMenu();
     // 没有程序坞的系统：托盘里能把窗口找回来、能退出
-    if (!HEADLESS) tray = makeTray({ Tray, Menu, nativeImage, icon: ICON, open: () => void open(), quit: () => app.quit() });
+    if (!HEADLESS) tray = makeTray({ Tray, Menu, nativeImage, icon: ICON, open: () => void open(), quit: () => app.quit(), t });
     // 上次停在本机：打开就全新起一套（上回没收干净的一并收掉）；上次停在远端：直接连远端、不起本机服务（切回本机时再起）
     const bootCheck = (!STAGING && !HEADLESS) ? checkAndMarkRunning(app.getPath('userData')) : { unclean: false };
     startAppWatchdog();
@@ -581,6 +609,8 @@ else {
   app.on('activate', () => void open());
   // 退出猫窝：如果本机服务在跑，收工停掉本机（绝不碰远端服务）
   // 有对话在干活、或在直播导出（对话的 busy 地址说忙）：先拦一下问要不要退；确认了照样全部收掉
+  // Windows 关机、注销时不发 before-quit：在这里记下是正常走的，下次打开不当成崩溃
+  app.on('browser-window-created', (_e, w) => w.on('session-end', () => { if (!STAGING && !HEADLESS) markCleanExit(app.getPath('userData')); }));
   app.on('before-quit', e => {
     if (quitting) return;
     if (!quitOk && !STAGING && !HEADLESS) {

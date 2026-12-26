@@ -1,12 +1,13 @@
 // 项目的文件：右栏「文件」看这个项目目录里有什么（GET /api/files?id=&path=），点开直接看（GET /raw/<项目编号>/<相对路径>）。
 // 项目自带的静态界面（catbox.json 里 ui 的 file）也从 /raw 走。只给项目目录里面的（按真实路径算，软链绕不出去），只读。
-import { createReadStream } from 'node:fs';
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isClaudeTaskOutput } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
+import { sendFile } from '../lib/send-file.mjs';
+import { sameTag } from '../lib/slim.mjs';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
@@ -38,7 +39,7 @@ ${swap(name)}</body></html>`;
 
 // runtime/ 只属于这台机器：文件页、/raw、看文件只给日志、上传的附件、交接稿和浏览器截图这几处，别的（钥匙、设备、数据库、运行态）一律不给，配对的设备也拿不到；
 // 对话里的 .local（模板放钥匙和本机数据的地方）、根目录的 signing/（发布签名钥匙）和钥匙类文件同样不给
-const RUNTIME_OPEN = new Set(['logs', 'uploads', 'handoffs', 'browser-output']);
+export const RUNTIME_OPEN = new Set(['logs', 'uploads', 'handoffs', 'browser-output']);
 const SECRET = /(^|\/)(\.local|\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|sqlite3(-wal|-shm)?)$|(^|\/)(?:(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|credentials|bili-live-open|youtube-client|client_secret[^/]*)\.json|(?:tablet|phone)-key)$/i;
 // 「私有文件」（对话 .local/）只看本机非敏感文件，钥匙、凭据、令牌、环境变量和数据库一律屏蔽
 const KEY_FILE = /(^|\/)(\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|pass|sqlite|sqlite3(-wal|-shm)?|db)$|(^|\/)(?:.*(?:secret|credential|oauth).*|(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|bili-live-open|youtube-client)\.json|(?:tablet|phone)-key)$/i;
@@ -264,7 +265,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     const dirRel = path.posix.normalize(path.posix.dirname(rel.replace(/\/$/, '/index.html')));
     if (!/^\.catbox\/tabs\/[^/]+(\/|$)/.test(dirRel)) return [];
     const node = await tree.find(id);
-    const at = node?.dir && await insideDir(node.dir, dirRel);
+    if (!node || node.hidden) return [];
+    const at = node.dir && await insideDir(node.dir, dirRel);
     if (!at) return [];
     const out = [];
     let total = 0;
@@ -304,9 +306,9 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       const ext = path.extname(hit.real).toLowerCase(), name = path.basename(hit.real);
       if (url.searchParams.get('raw') === '1') {
         const type = TYPES[ext] || (TEXTY.test(hit.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
-        const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Length': info.size };
+        const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}` };
         if (/svg|html|xml/i.test(type)) headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
-        streamFile(hit.real, res, 200, headers);
+        streamFile(hit.real, res, 200, headers, info.size);
         return true;
       }
       if (IMAGE_EXT.has(ext)) {
@@ -353,25 +355,23 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     const ext = path.extname(at.real).toLowerCase(), type = TYPES[ext] || (TEXTY.test(at.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
     // 视频、音频要能拖进度：支持分段取
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
-    const head = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
+    // 没变的不重发
+    const tag = `W/"${info.size.toString(36)}-${Math.round(info.mtimeMs * 1000).toString(36)}"`;
+    if (!range && sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
+    const head = { ETag: tag, 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
     if (range && (range[1] || range[2])) {
       const start = range[1] ? Number(range[1]) : Math.max(0, info.size - Number(range[2])), end = range[1] && range[2] ? Math.min(Number(range[2]), info.size - 1) : info.size - 1;
       if (start > end || start >= info.size) { res.writeHead(416, { 'Content-Range': `bytes */${info.size}` }); res.end(); return true; }
-      streamFile(at.real, res, 206, { ...head, 'Content-Range': `bytes ${start}-${end}/${info.size}`, 'Content-Length': end - start + 1 }, { start, end });
+      streamFile(at.real, res, 206, { ...head, 'Content-Range': `bytes ${start}-${end}/${info.size}`, 'Content-Length': end - start + 1 }, end + 1, start);
       return true;
     }
-    streamFile(at.real, res, 200, { ...head, 'Content-Length': info.size });
+    streamFile(at.real, res, 200, { ...head, 'Content-Length': info.size }, info.size);
     return true;
   }
-  function streamFile(file, res, status, headers, opts) {
-    const s = createReadStream(file, opts);
-    let sent = false;
-    s.on('open', () => { sent = true; res.writeHead(status, headers); s.pipe(res); });
-    s.on('error', () => {
-      if (!sent && !res.headersSent) { res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: '文件读不了' })); }
-      else res.destroy();
-    });
-    res.on('close', () => { if (!s.destroyed) s.destroy(); });
+  // 只发到 until：文件正在变长（日志、下载中的）时，发出去的不能比说好的长度多
+  function streamFile(file, res, status, headers, until, start = 0) {
+    if (until <= start) { res.writeHead(status, headers); res.end(); return; }
+    sendFile(res, file, { status, headers, start, end: until - 1, onMissing: () => { res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: '文件读不了' })); } });
   }
   return { handle, list, scopesOf, inside, offlineFiles };
 }

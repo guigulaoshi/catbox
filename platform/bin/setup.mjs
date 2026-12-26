@@ -42,7 +42,7 @@ const env = withPath(process.env);
 const has = bin => findCommand(bin, env);
 const version = (bin, a = ['--version']) => { try { return execFileSync(has(bin) || bin, a, { encoding: 'utf8', env, timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], shell: IS_WIN && /\.(cmd|bat)$/i.test(has(bin)) }).trim().split('\n')[0]; } catch { return ''; } };
 
-const NODE_MIN = [22, 5];
+const NODE_MIN = [22, 16];
 const [maj, min] = process.versions.node.split('.').map(Number);
 const nodeOk = maj > NODE_MIN[0] || (maj === NODE_MIN[0] && min >= NODE_MIN[1]);
 const brew = IS_MAC ? (has('brew') || '') : '';

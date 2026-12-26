@@ -42,8 +42,8 @@ test('待办点「执行」：勾的那几行当场显示执行中，发进对�
     // 执行中的待办放在那段对话的卡里：卡头写对话名
     assert.equal(await page.locator('.run-card', { hasText: '整理目录' }).locator('.run-chat').textContent(), '猫窝');
     // 卡头各样之间留着空，不粘在一起
-    const gap = await page.locator('.run-card', { hasText: '整理目录' }).evaluate(card => { const a = card.querySelector('.run-chat').getBoundingClientRect(), b = card.querySelector('.run-chat').nextElementSibling.getBoundingClientRect(); return b.left - a.right; });
-    assert.ok(gap >= 4, `对话名和后面那样之间要留空：${gap}`);
+    // 卡片会跟着状态重画：量的时候元素还在页面上、排好了版才算数
+    await page.waitForFunction(() => { const a = [...document.querySelectorAll('.run-card')].find(c => c.textContent.includes('整理目录'))?.querySelector('.run-chat'), r = a?.getBoundingClientRect(), b = a?.nextElementSibling?.getBoundingClientRect(); return r?.width > 0 && b?.width > 0 && b.left - r.right >= 4; }, null, { timeout: 5000 });
     await page.locator('.todo-row.selectable', { hasText: '把按钮调大' }).click();
     await page.click('button[data-act="run"]');
     await page.waitForSelector('.todo-row.doing', { timeout: 3000 });

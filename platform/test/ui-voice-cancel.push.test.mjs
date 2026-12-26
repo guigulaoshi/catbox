@@ -1,0 +1,102 @@
+// 语音转文字能取消：正在识别时一点就停、请求断掉（电脑那边跟着停），框里的字留着不自动发；没转成的录音留着能重试；录音压得小
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chatPageServer, openBrowser } from './_browser.mjs';
+
+const browser = await openBrowser();
+test.after(() => browser?.close());
+
+test('识别中能取消；没转成的能重试；取消以后照常再录', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  let mode = 'hang', calls = 0, cut = 0;
+  const sent = [];
+  const json = (res, code, b) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') return json(res, 200, { kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); return; }
+    if (p === '/term/api/agent/send') { sent.push(1); return json(res, 200, {}); }
+    if (p !== '/term/api/voice') return;
+    calls++; req.resume();
+    if (mode === 'bad') return json(res, 500, { error: '语音识别失败，请重试' });
+    if (mode === 'ok') return json(res, 200, { text: '后来说的' });
+    await new Promise(done => res.on('close', () => { cut++; done(); }));
+    res.writeHead(499); res.end();
+  });
+  const ctx = await browser.newContext({ viewport: { width: 320, height: 700 } });
+  await ctx.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => { const a = new AudioContext(), o = a.createOscillator(), d = a.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; };
+    const R = MediaRecorder; window.MediaRecorder = class extends R { constructor(s, o) { super(s, o); window.recOpts = o; } };
+  });
+  const page = await ctx.newPage(), dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
+  const until = async fn => { for (let i = 0; i < 200; i++) { if (fn()) return; await page.waitForTimeout(20); } assert.fail(`等不到 ${fn}`); };
+  const speak = async () => {
+    await page.click('#mic');
+    await page.waitForFunction(() => { if (rec?.state === 'recording') rec.requestData(); return recChunks.reduce((n, b) => n + b.size, 0) >= 200; }, null, { polling: 100 });
+    await page.click('#mic');
+  };
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&phone=1&lang=zh`);
+    await page.waitForFunction(() => document.getElementById('cover').hidden);
+    await page.fill('#text', '先打好的字');
+    await speak();
+    await page.waitForSelector('#recstop:visible');
+    assert.ok(await page.evaluate(() => window.recOpts.audioBitsPerSecond <= 16000), '录得小');
+    await until(() => calls === 1);
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('.say button')].filter(b => b.offsetWidth).every(b => b.getBoundingClientRect().right <= innerWidth)), '窄手机上按钮不出屏');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    await page.click('#go');   // 说了要连着发：取消以后也不许自己发出去
+    await page.click('#recstop');
+    await page.waitForSelector('#recbusy', { state: 'hidden' });
+    await until(() => cut === 1);
+    assert.equal(await page.inputValue('#text'), '先打好的字');
+    assert.deepEqual([sent.length, dialogs.length, await page.$eval('#mic', e => e.dataset.wait || '')], [0, 0, '']);
+
+    mode = 'bad'; await speak();
+    await page.waitForSelector('#recretry:visible');
+    assert.equal(await page.textContent('#recsay'), '没转成');
+    assert.equal(dialogs.length, 1);
+    mode = 'ok'; await page.click('#recretry');
+    await page.waitForFunction(() => document.getElementById('text').value.includes('后来说的'));
+    await page.waitForSelector('#recbusy', { state: 'hidden' });
+    assert.equal(sent.length, 0);
+  } finally { await ctx.close(); srv.close(); }
+});
+
+test('麦克风打不开：再试一次；还不行说原因，绝不换成手机系统的语音输入', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage(), dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
+  await page.addInitScript(() => {
+    window.asked = 0; window.native = []; window.fail = 'NotReadableError';
+    navigator.mediaDevices.getUserMedia = async () => { asked++; if (fail === 'once' && asked > 1) { const a = new AudioContext(); return a.createMediaStreamDestination().stream; } throw new DOMException('x', fail === 'once' ? 'AbortError' : fail); };
+    window.CatboxAndroid = { callSync: m => { native.push(m); return '{"ok":true}'; } }; window.__catboxKey = 'k';
+  });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&lang=zh`);
+    await page.waitForFunction(() => document.getElementById('cover').hidden);
+    for (const [fail, asked, say] of [['NotReadableError', 2, /打不开/], ['NotAllowedError', 1, /没有麦克风权限/]]) {
+      await page.evaluate(f => { asked = 0; fail = f; }, fail);
+      await page.click('#mic');
+      for (let i = 0; i < 200 && !dialogs.length; i++) await page.waitForTimeout(20);
+      assert.match(dialogs.pop(), say);
+      assert.equal(await page.evaluate(() => asked), asked);
+    }
+    // App 里：系统没给的说去哪开；当场给了的接着录
+    await page.evaluate(() => { fail = 'NotAllowedError'; window.catboxMic = async () => false; });
+    await page.click('#mic');
+    for (let i = 0; i < 200 && !dialogs.length; i++) await page.waitForTimeout(20);
+    assert.match(dialogs.pop(), /手机没允许[\s\S]*麦克风/);
+    await page.evaluate(() => { window.catboxMic = async () => { fail = 'once'; asked = 1; return true; }; });
+    await page.click('#mic');
+    await page.waitForFunction(() => document.getElementById('mic').dataset.rec === '1');
+    await page.evaluate(() => { stopRec(); rec = null; });
+    await page.waitForFunction(() => !document.getElementById('mic').dataset.rec);
+    await page.evaluate(() => { asked = 0; fail = 'once'; });
+    await page.click('#mic');
+    await page.waitForFunction(() => document.getElementById('mic').dataset.rec === '1');
+    assert.deepEqual(await page.evaluate(() => native.filter(m => /speech/.test(m))), []);
+  } finally { await page.close(); srv.close(); }
+});

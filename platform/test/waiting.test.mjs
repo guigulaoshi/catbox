@@ -65,7 +65,7 @@ test('/api/chat/icon：引到这段对话的图标', async () => {
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const at = id => fetch(`http://127.0.0.1:${box.server.address().port}/api/chat/icon?id=${encodeURIComponent(id)}`, { redirect: 'manual' }).then(r => [r.status, r.headers.get('location')]);
   try {
-    assert.deepEqual(await at('trip'), [302, '/api/templates/icon/trip']);
+    { const [code, to] = await at('trip'); assert.equal(code, 302); assert.match(to, /^\/api\/templates\/icon\/trip\?v=\d+$/); }
     assert.match((await at('own'))[1], /^\/raw\/own\/\.catbox\/icon\.svg/);
     assert.deepEqual(await at('catbox'), [302, '/logo.svg']);
     assert.deepEqual(await at('没有'), [302, '/cat-default.svg']);

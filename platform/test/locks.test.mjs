@@ -236,7 +236,7 @@ test('手机按对话占：接着用不用再拿、自己的脚本照常能拿�
   locks.close();
 });
 
-test('对话里敲 adb：自动占住再跑，别的对话占着就不跑、说清是谁；只读的、不在对话里的直接放行', async () => {
+test('对话里敲的 adb 命令：认得出要占哪台、哪些只读放行', () => {
   assert.deepEqual([parse(['-s', 'X', 'shell', 'input', 'tap']), parse(['shell', 'getprop', 'a']).free, parse(['devices']).free, parse(['-e', 'install', 'a.apk']).free], [{ serial: 'X', tid: '', how: '', sub: 'shell input tap', free: false, all: false }, true, true, false]);
   const two = 'List of devices attached\nP1\tdevice usb:1 transport_id:3\nemulator-5554\tdevice transport_id:4\n', air = `${two}adb-AB12 (2)._adb-tls-connect._tcp device transport_id:5\n10.0.0.2:5555 device transport_id:6\n`;
   const go = (line, text = two) => { const g = parse(line.split(' ')); return g.free ? '放行' : targets(g, text).join(','); };
@@ -244,7 +244,9 @@ test('对话里敲 adb：自动占住再跑，别的对话占着就不跑、说�
   assert.deepEqual([go('-s X wait-for-device install a.apk'), go('-s X wait-for-device'), go('-s X shell getprop ro.a'), go('-s X shell getprop a; input tap 1 1'), go('-s X shell getprop a && ls')], ['X', '放行', '放行', 'X', 'X'], '接在后面的命令也要占');
   assert.deepEqual([go('kill-server', air), go('disconnect', air), go('disconnect 10.0.0.2', air)], ['P1,emulator-5554,adb-AB12 (2)._adb-tls-connect._tcp,10.0.0.2:5555', 'adb-AB12 (2)._adb-tls-connect._tcp,10.0.0.2:5555', '10.0.0.2:5555'], '会断掉别人手机的要先占住那几台');
   assert.match(lockName('adb-AB12 (2)._adb-tls-connect._tcp'), /^[\w.:@-]{1,80}$/);
-  if (process.platform === 'win32') return;
+});
+
+test('对话里敲 adb：自动占住再跑，别的对话占着就不跑、说清是谁；只读的、不在对话里的直接放行', { skip: process.platform === 'win32' && '假 adb 是 sh 脚本，Windows 上跑不了' }, async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'catbox-adb-')), locks = createLocks({});
   const srv = http.createServer(async (req, res) => { let b = ''; for await (const x of req) b += x; await locks.handle({ req, url: new URL(req.url, 'http://x'), body: async () => JSON.parse(b), send: (s, j) => { res.writeHead(s); res.end(JSON.stringify(j)); } }); });
   await new Promise(r => srv.listen(0, '127.0.0.1', r));

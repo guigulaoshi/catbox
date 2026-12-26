@@ -1,22 +1,25 @@
 // 离线：开过、刷新过的页面在这台设备上存一份，连不上电脑（出门在外没网、家里电脑关了）时照样能打开。
-// 同源 GET 一律先问电脑，拿到就存下来（旧的换掉）；电脑连不上就拿存着的（页面和静态文件等 4 秒、接口等 12 秒没回音也拿存着的，手机说没网或已经离线了就直接拿）。
+// 没变的不再问电脑，直接用存着的（见下面 fresh）：平台自己的页面、脚本、图标照外壳报来的代码版本认，带版本号（?v=）的图标照版本号认。
+// 别的同源 GET 先问电脑，拿到就存下来（旧的换掉）；电脑连不上就拿存着的（页面和静态文件等 4 秒、接口等 12 秒没回音也拿存着的，手机说没网或已经离线了就直接拿）。
 // 生成型页面（对话 .catbox/tabs/<页>/ 里的，比如旅行的行程页）开过一次，就把那一页文件夹里的东西整个存下（登机牌、票没点开过也有）。
-// 不存：实时推送（SSE）、视频音频（分段取）、没配对或出错的回应、「页面还没生成」的占位页。
+// 不存：实时推送（SSE）、对话的整段记录（外壳预取的，旧的会冒充刚出的结果；要留的存在 localStorage，跟着对话清）、正在跑什么（旧的会冒充现在的）、视频音频（分段取）、没配对或出错的回应、「页面还没生成」的占位页。
 // 外壳（web/shell.js）只在用名字连进来的设备上注册（手机、iPad），本机桌面不用。
 const CACHE = 'catbox-offline-v1';
-const WAIT_MS = 4000, API_WAIT_MS = 12000;
+const WAIT_MS = 4000, API_WAIT_MS = 12000, KEEP_MS = 60000;
 // 安卓 App 一打开带 ?boot=1：有存货直接 0ms 先给人看，后台同时问电脑刷新缓存（连电脑的事在右上角和离线浮层显示，不再闪错误页或整屏连接页）
 const BOOT_WAIT_MS = 0;
 let doubt = false;
-const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/stream|api\/offline\/files)\b/;
+const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/cluster)\b/;
 const SKIP_PARAMS = ['_cb', 'v', 't', '_', 'boot'];
-// 对话页 HTML 静态内容与 id/tone/phone 无关，统一按 /term/chat 存一份，离线切换任何对话或深浅色都不漏缓存
-const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang'];
-// 装好时只预存主服务上的核心外壳静态文件（并行 + 短超时），不碰 /term/ 以免对话服务未起时卡住 install
-const CORE_URLS = ['/', '/shell.css', '/shell.js', '/android-bridge.js', '/i18n.js', '/theme.css', '/logo.svg'];
+// 对话页 HTML 静态内容与 id/tone/phone/hidden 无关，统一按 /term/chat 存一份，离线切换任何对话或深浅色都不漏缓存
+const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang', 'hidden'];
+// 写稿页也一样：没打开过的对话，离线时也得能写
+const WRITE_PAGE = '/raw/catbox/tabs/write/index.html';
+// 装好时只预存主服务上的核心外壳静态文件（并行），不碰 /term/ 以免对话服务未起时卡住 install
+const CORE_URLS = ['/', '/shell.css', '/shell.js', '/android-bridge.js', '/i18n.js', '/theme.css', '/logo.svg', '/loading.svg', '/outbox.js', '/loading.css', ...['index.html', 'write.js', 'write.css'].map(f => `/raw/catbox/tabs/write/${f}`)];
 const NOISY_MS = 30000;   // 外壳每 1.5 秒取一次的接口：最多 30 秒存一次，别一直写
 const PREFETCH_MS = 10 * 60e3;
-const lastPut = new Map(), lastPrefetch = new Map();
+const lastPut = new Map(), lastPrefetch = new Map(), keeping = new Set();
 // 存货有上限：条数超过 MAX_KEYS、或这台设备上占的超过 MAX_BYTES，先删最早存的（再存一遍的算新的），不然几个月下来越积越多（归档了的对话的页也一直留着）
 const MAX_KEYS = 1500, MAX_BYTES = 400 * 1048576, TRIM_MS = 60e3;
 let trimAt = 0;
@@ -27,7 +30,8 @@ async function trim() {
   let extra = keys.length - MAX_KEYS;
   const est = await self.navigator.storage?.estimate?.().catch(() => null);
   if (est?.usage > MAX_BYTES) extra = Math.max(extra, Math.ceil(keys.length / 5));
-  const core = new Set(CORE_URLS.map(u => new URL(u, self.location.origin).href));
+  // 平台自己的页面和脚本不删：没变就不再重存，看着总是「最早存的」，其实天天在用
+  const core = { has: href => href === STAMP_KEY || ['shell', 'chat'].includes(codeOf(new URL(href))) || new URL(href).pathname === '/theme.css' };
   for (const k of keys) {
     if (extra <= 0) break;
     if (core.has(k.url)) continue;
@@ -36,15 +40,40 @@ async function trim() {
   }
 }
 
+// 平台自己的文件归哪个代码版本管：shell 是外壳和系统页（web/、tabs/），chat 是对话页（lib/agent、lib/term），tpl 是模板服务的脚本和样式；不归版本管的回 ''
+const codeOf = u => (u.pathname === '/' || (/^\/[\w-]+\.(js|css|svg|png|webmanifest)$/.test(u.pathname) && u.pathname !== '/theme.css' && u.pathname !== '/sw.js') || /^\/(icons|vendor)\//.test(u.pathname) || /^\/raw\/catbox\/(web|tabs)\//.test(u.pathname) ? 'shell'
+  : /^\/svc\/\d+\/.+\.(js|css)$/.test(u.pathname) ? 'tpl' : u.pathname === '/term/chat' || /^\/(term|raw\/catbox\/lib\/(agent|term))\/[\w./-]+\.(js|css|svg|png)$/.test(u.pathname) ? 'chat' : '');
+const isImage = (req, u) => req.destination === 'image' || /\.(png|jpe?g|webp|gif|svg|ico)$/i.test(u.pathname);
+// 现在的代码版本：外壳每次取到左栏清单就报来（{ catbox: 'stamp', code }），存在缓存里，这一层被系统收过再起来还认得
+const STAMP_KEY = new URL('/__catbox-stamp', self.location.origin).href;
+let stamps = null, themeAt = 0;
+const loadStamps = async () => (stamps ||= await caches.match(STAMP_KEY).then(r => r?.json()).catch(() => null) || {});
+const setStamps = async next => { const was = await loadStamps(); if (JSON.stringify(was) === JSON.stringify(next)) return; stamps = next; await (await caches.open(CACHE)).put(STAMP_KEY, new Response(JSON.stringify(next))); };
+self.addEventListener('message', e => { if (e.data?.catbox === 'stamp') e.waitUntil(setStamps(e.data.code || {}).catch(() => {}).then(() => e.ports[0]?.postMessage(true))); });
+// 存的时候记下是哪一版：代码记版本，图片记地址里的 ?v=
+const tagOf = async (url, image) => { const u = new URL(url), code = codeOf(u), now = code ? await loadStamps() : null; return code ? (code === 'tpl' && !now.ports?.includes(Number(u.pathname.split('/')[2])) ? '' : String(now[code] || '')) : image ? u.searchParams.get('v') || '' : ''; };
+// 现拼的（带 X-Catbox-Live，比如平台开关）代码没变内容也会变：不记版本，每次照问
+const tagged = (res, tag) => { if (!tag || res.headers.get('X-Catbox-Live')) return res; const headers = new Headers(res.headers); headers.delete('Content-Encoding'); headers.delete('Content-Length'); headers.set('X-Catbox-Tag', tag); return new Response(res.body, { status: res.status, headers }); };
+// 存着的这份还是不是现在这版：是就直接用，一趟都不跑
+async function fresh(req, u, key) {
+  const theme = u.pathname === '/theme.css' && !u.searchParams.has('t');
+  const tag = theme ? '' : await tagOf(req.url, isImage(req, u));
+  if (!tag && !theme) return null;
+  const kept = await caches.match(key);
+  return kept && (theme || kept.headers.get('X-Catbox-Tag') === tag) ? kept : null;
+}
+
 // 安装阶段立刻 skipWaiting，避免页面刚注册完立刻刷新时撞上 installing 态漏掉接管；激活后先 clients.claim() 接管页面，再并行预存核心外壳文件
 self.addEventListener('install', () => { self.skipWaiting(); });
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim().then(() => keep(CORE_URLS.map(u => new URL(u, self.location.origin).href)))));
+// 以前存下、现在不该存的清掉
+const dropSkipped = async () => { const c = await caches.open(CACHE); for (const k of await c.keys()) if (SKIP_PATH.test(new URL(k.url).pathname)) await c.delete(k); };
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim().then(dropSkipped).then(() => keep(CORE_URLS.map(u => new URL(u, self.location.origin).href)))));
 
 // 存的时候去掉防缓存的参数（?_cb=时间），离线时才认得出是同一页
 function keyOf(url) {
   const u = new URL(url);
   for (const p of SKIP_PARAMS) u.searchParams.delete(p);
-  if (u.pathname === '/term/chat') for (const p of CHAT_PARAMS) u.searchParams.delete(p);
+  if (u.pathname === '/term/chat' || u.pathname === WRITE_PAGE) for (const p of CHAT_PARAMS) u.searchParams.delete(p);
   u.hash = '';
   return u.href;
 }
@@ -59,34 +88,129 @@ async function hint() {
 }
 const cacheable = res => res && res.ok && res.status === 200 && res.type === 'basic' && !res.headers.get('X-Catbox-Missing') && !/^(video|audio)\//.test(res.headers.get('Content-Type') || '') && !/text\/event-stream/.test(res.headers.get('Content-Type') || '');
 
-// 补存：页面在接管前就打开了（首页、已经开着的对话页和页面），外壳接管后把这些地址发过来；并行加短超时，单项不通不阻塞其余
+// 补存：页面在接管前就打开了（首页、已经开着的对话页和页面），外壳接管后把这些地址发过来；并行，单项不通不阻塞其余。
+// 在后台存，不挡着人：慢网上一个文件要十几秒，等得短了一个都存不下，下次打开还得从头等
 async function keep(urls) {
   const cache = await caches.open(CACHE);
   await Promise.allSettled(urls.map(async u => {
     const url = new URL(u, self.location.origin);
-    if (url.origin !== self.location.origin || SKIP_PATH.test(url.pathname)) return;
-    const res = await fetch(url.href, { credentials: 'same-origin', signal: AbortSignal.timeout(3000) }).catch(() => null);
-    if (!cacheable(res)) return;
-    await cache.put(keyOf(url.href), res.clone()).catch(() => {});
-    // 生成型页面在接管前就开着：它那一页文件夹也得跟着存，不然离线只剩个空架子
-    if (/text\/html/.test(res.headers.get('Content-Type') || '')) await prefetchPage(url.href);
+    if (url.origin !== self.location.origin || SKIP_PATH.test(url.pathname) || await isIncognito(url)) return;
+    const key = keyOf(url.href);
+    if (keeping.has(key)) return;
+    keeping.add(key);
+    try {
+      // 存着的就是现在这版（或本来就有、又不归版本管的静态文件，用到时自会更新）：不再下载一遍
+      const kept = await cache.match(key), tag = await tagOf(url.href, false);
+      if (kept && !/^\/(term\/)?api\//.test(url.pathname) && (!tag || kept.headers.get('X-Catbox-Tag') === tag)) return;
+      const from = Date.now(), res = await fetch(url.href, { credentials: 'same-origin', signal: AbortSignal.timeout(KEEP_MS) }).catch(() => null);
+      if (!cacheable(res)) return;
+      await put(cache, key, tagged(res.clone(), tag), from).catch(() => {});
+      // 生成型页面在接管前就开着：它那一页文件夹也得跟着存，不然离线只剩个空架子
+      if (/text\/html/.test(res.headers.get('Content-Type') || '')) await prefetchPage(url.href);
+    } finally { keeping.delete(key); }
   }));
 }
-self.addEventListener('message', e => { if (e.data?.catbox === 'net') offline = !!e.data.off; });
+self.addEventListener('message', e => {
+  if (e.data?.catbox !== 'net') return;
+  offline = !!e.data.off;
+  if (!offline) { down = false; doubt = false; }
+  e.ports[0]?.postMessage(true);
+});
 self.addEventListener('message', e => { if (e.data?.catbox === 'keep' && Array.isArray(e.data.urls)) e.waitUntil(keep(e.data.urls.slice(0, 40))); });
 
-async function save(key, res) {
+// 对话没了（归档、彻底删除、移走换了编号）或标记为无痕（hidden）：它在这台设备上存着的也一律删掉且不再存入缓存。
+// 存新的左栏清单前跟存着的那份比，少了谁、谁新变成无痕就清谁（早就是无痕的本来没存，不再扫）：地址里是它编号的、地址带着它目录的（看过的文件）、接口汇总里提到它的（全部待办这类）。
+let swept = false, lastNodes = null, treeFrom = 0;
+const forgot = { at: 0, ids: new Set(), dirs: new Set() };   // 清掉的那些：清之前就发出去、清完才回来的，不许再存回去
+const incognito = { ids: new Set(), dirs: new Set() };       // 无痕对话：一律不存进本机缓存
+// 路径是不是这个目录本身或它里面的（同名开头的别的目录不算；Windows 的反斜杠一样认）
+const slashed = s => String(s).replace(/\\/g, '/');
+const within = (at, d) => { const a = slashed(at).replace(/^file:\/\/(?:\/(?=[a-z]:))?/i, ''), b = slashed(d); return a === b || a.startsWith(`${b}/`); };
+const ofGone = u => { try { const id = idOf(u), at = u.searchParams.get('path') || ''; return forgot.ids.has(id) || [...forgot.dirs].some(d => within(at, d)) || /^\/(term\/)?api\//.test(u.pathname); } catch { return false; } };
+// 无痕名单只在内存里：这一层被系统收过再起来，先从存着的左栏清单认回来再判断
+let recalled = null;
+const recall = () => (recalled ||= caches.match(new URL('/api/tree', self.location.origin).href).then(nodesOf).then(kept => { if (kept && !lastNodes) noteIncognito(kept); }).catch(() => {}));
+function noteIncognito(list) {
+  const shown = new Set(list.filter(n => !n.hidden).map(n => n.dir));
+  incognito.ids.clear(); incognito.dirs.clear();
+  for (const n of list) if (n.hidden) { incognito.ids.add(n.id); if (n.dir && !shown.has(n.dir)) incognito.dirs.add(n.dir); }
+}
+const isIncognito = async u => { await recall(); try { const id = idOf(u), at = u.searchParams.get('path') || ''; return (!!id && incognito.ids.has(id)) || (!!at && [...incognito.dirs].some(d => within(at, d))); } catch { return false; } };
+const idOf = u => (u.pathname.startsWith('/raw/') && !u.pathname.startsWith('/raw/catbox/') ? decodeURIComponent(u.pathname.split('/')[2] || '')
+  : /^\/(?:api|term\/api|raw\/catbox)\//.test(u.pathname) && !/^\/api\/runs\//.test(u.pathname) ? u.searchParams.get('owner') || u.searchParams.get('id') || '' : '');
+const nodesOf = async res => { const j = await res?.json().catch(() => null); return Array.isArray(j?.nodes) && j.nodes.some(n => n.id === 'catbox') ? j.nodes : null; };
+async function forgetGone(cache, treeKey, res) {
+  const now = await nodesOf(res), was = await nodesOf(await cache.match(treeKey)) || lastNodes;
+  if (!now) return;
+  if (!was) swept = false;   // 不知道上一份是什么：整个扫一遍
+  const visible = now.filter(n => !n.hidden), all = new Set(now.map(n => n.id)), hid = new Set((was || []).filter(n => n.hidden).map(n => n.id));
+  const ids = new Set(visible.map(n => n.id)), dirs = new Set(visible.map(n => n.dir));
+  noteIncognito(now);
+  const gone = [...(was || []).filter(n => !all.has(n.id)), ...now.filter(n => n.hidden && !hid.has(n.id))];
+  const goneDirs = gone.map(n => n.dir).filter(d => d && !dirs.has(d));
+  lastNodes = now;
+  for (const id of ids) forgot.ids.delete(id);
+  for (const d of dirs) forgot.dirs.delete(d);
+  if (gone.length) { forgot.at = Date.now(); for (const n of gone) forgot.ids.add(n.id); for (const d of goneDirs) forgot.dirs.add(d); }
+  if (swept && !gone.length) return;
+  const names = gone.map(n => JSON.stringify(n.id)), paths = goneDirs.map(d => JSON.stringify(d).slice(1, -1)), offDirs = [...new Set([...goneDirs, ...incognito.dirs])];
+  // 正文里提到这个目录：后面紧跟着引号或分隔符的才是它
+  const tells = (text, d) => { for (let i = text.indexOf(d); i >= 0; i = text.indexOf(d, i + 1)) if (/["/\\]/.test(text[i + d.length] || '"')) return true; return false; };
+  for (const k of await cache.keys()) {
+    if (k.url === treeKey) continue;
+    const u = new URL(k.url);
+    let drop = false;
+    try {
+      const id = idOf(u), at = u.searchParams.get('path') || '';
+      drop = (!!id && !ids.has(id)) || offDirs.some(d => within(at, d));
+      if (!drop && gone.length && /^\/(term\/)?api\//.test(u.pathname)) { const text = await (await cache.match(k))?.text() || ''; drop = names.some(m => text.includes(m)) || paths.some(d => tells(text, d)); }
+    } catch { /* 认不出的留着 */ }
+    if (drop) { await cache.delete(k); lastPut.delete(k.url); }
+  }
+  swept = true;
+}
+// 几段对话汇总在一起的接口（全部待办、定时）：里面属于无痕对话的几条剔掉再存，别的照存
+async function withoutIncognito(u, res) {
+  if (!incognito.ids.size || !/^\/(term\/)?api\//.test(u.pathname) || !/json/.test(res.headers.get('Content-Type') || '')) return res;
+  const text = await res.clone().text();
+  if (![...incognito.ids].some(id => text.includes(JSON.stringify(id)))) return res;
+  const theirs = x => !!x && typeof x === 'object' && (incognito.ids.has(x.owner) || incognito.ids.has(x.id));
+  let body;
+  try { body = JSON.stringify(JSON.parse(text, (k, v) => (Array.isArray(v) ? v.filter(x => !theirs(x)) : v))); } catch { return res; }
+  const headers = new Headers(res.headers);
+  headers.delete('Content-Length'); headers.delete('Content-Encoding');
+  return new Response(body, { status: res.status, statusText: res.statusText, headers });
+}
+// from：这份是什么时候去要的。一份一份存：清单按去要的先后认，晚到的旧清单不盖新的；清单没清完不存它，下次再清
+let line = Promise.resolve();
+function put(cache, key, res, from = Date.now()) {
+  const run = line.catch(() => {}).then(async () => {
+    const u = new URL(key), tree = u.pathname === '/api/tree';
+    if (!tree && await isIncognito(u)) return false;
+    if (tree ? from < treeFrom : from <= forgot.at && ofGone(u)) return false;
+    if (tree) { await forgetGone(cache, key, res.clone()); treeFrom = from; }
+    await cache.put(key, tree ? res : await withoutIncognito(u, res));
+    return true;
+  });
+  line = run;
+  return run;
+}
+
+async function save(key, res, from) {
+  const u = new URL(key);
+  if (u.pathname !== '/api/tree' && await isIncognito(u)) return;
   const now = Date.now();
   // 左栏清单一有变就存（新建的对话马上断网也在里面），别的接口太频繁的隔一阵存一次
-  if (/\/api\//.test(new URL(key).pathname) && new URL(key).pathname !== '/api/tree' && now - (lastPut.get(key) || 0) < NOISY_MS) return;
+  if (/\/api\//.test(u.pathname) && u.pathname !== '/api/tree' && now - (lastPut.get(key) || 0) < NOISY_MS) return;
   lastPut.set(key, now);
   const cache = await caches.open(CACHE);
-  await cache.put(key, res);
+  if (!await put(cache, key, res, from)) lastPut.delete(key);   // 没存进去的不算存过，下一份照样存
   await trim();
 }
 // 生成型页面开过一次：把它那一页文件夹里的都存下
 async function prefetchPage(url) {
   const u = new URL(url);
+  if (await isIncognito(u)) return;
   if (!/^\/raw\/[^/]+\/.*\.catbox\/tabs\//.test(decodeURIComponent(u.pathname))) return;
   if (Date.now() - (lastPrefetch.get(u.pathname) || 0) < PREFETCH_MS) return;
   lastPrefetch.set(u.pathname, Date.now());
@@ -94,17 +218,17 @@ async function prefetchPage(url) {
   const files = r?.ok ? (await r.json().catch(() => ({}))).files || [] : [];
   const cache = await caches.open(CACHE);
   for (const f of files) {
-    const res = await fetch(f, { credentials: 'same-origin' }).catch(() => null);
-    if (cacheable(res)) await cache.put(keyOf(new URL(f, self.location.origin).href), res).catch(() => {});
+    const from = Date.now(), res = await fetch(f, { credentials: 'same-origin' }).catch(() => null);
+    if (cacheable(res)) await put(cache, keyOf(new URL(f, self.location.origin).href), res, from).catch(() => {});
   }
   await trim();
 }
 
-// 没存过的页面离线时的说明页：语言跟外壳给的 ?lang=，深浅色跟系统
+// 没存过的页面离线时的说明页：语言跟外壳给的 ?lang=，深浅色跟皮肤（没存皮肤时跟系统）
 function notSaved(url) {
   const en = url.searchParams.get('lang') === 'en';
   const text = en ? "This page isn't saved on this device yet. Open it again once you're connected to your computer." : '这个页面还没存到这台设备上，连上电脑后再打开。';
-  const html = `<!doctype html><html lang="${en ? 'en' : 'zh-CN'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:#7b7f8c;text-align:center}</style><p id="catbox-not-saved">${text}</p></html>`;
+  const html = `<!doctype html><html lang="${en ? 'en' : 'zh-CN'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent);text-align:center}</style><link rel="stylesheet" href="/theme.css"><p id="catbox-not-saved">${text}</p></html>`;
   return new Response(html, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
@@ -123,8 +247,17 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET' || url.origin !== self.location.origin || url.searchParams.has('probe') || SKIP_PATH.test(url.pathname) || req.headers.has('range') || /text\/event-stream/.test(req.headers.get('accept') || '')) return;
   e.respondWith((async () => {
     const key = keyOf(req.url);
+    const same = await fresh(req, url, key).catch(() => null);
+    if (same) {
+      // 皮肤没有版本号：先用存着的，后台取一份备下次（换皮肤时外壳带 ?t= 重取，不走这里）
+      if (url.pathname === '/theme.css' && Date.now() - themeAt > 5 * 60e3) { themeAt = Date.now(); e.waitUntil(fetch(req).then(r => (cacheable(r) ? save(key, r) : null)).catch(() => {})); }
+      return same;
+    }
+    const tag = await tagOf(req.url, isImage(req, url)).catch(() => '');
     if (req.mode === 'navigate' && url.searchParams.get('boot') === '1') doubt = true;
-    const rawNet = fetch(req);
+    const from = Date.now();
+    keeping.add(key);
+    const rawNet = fetch(req).finally(() => keeping.delete(key));
     const net = rawNet.then(async res => {
       // 页面和静态文件：服务端重启等瞬时 5xx 不覆盖缓存，有存货时优先用存货。
       // 接口：电脑明明回了出错，照实给页面（页面自己说没读到），不拿旧数据冒充现在的
@@ -132,7 +265,7 @@ self.addEventListener('fetch', e => {
       doubt = false; down = false;
       if (cacheable(res)) {
         // 存和顺带存整页文件夹都放后台，不拖慢这次回应（回应先拿了存着的那份时事件已经结束，就不再延寿）
-        const later = Promise.all([save(key, res.clone()), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
+        const later = Promise.all([save(key, tagged(res.clone(), tag), from), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
         try { e.waitUntil(later); } catch { /* 事件已结束：照样在跑 */ }
       }
       return res;

@@ -15,7 +15,7 @@ if (!LAN || !lanPorts.length || !localPorts.length) { console.error('用法：no
 const main = localPorts[0], mainLan = lanPorts[0];
 
 const req = (mod, opts, body) => new Promise(res => {
-  const r = mod.request({ rejectUnauthorized: false, timeout: 5000, ...opts }, x => { let d = ''; x.on('data', c => d += c); x.on('end', () => res({ s: x.statusCode, h: x.headers, b: d })); });
+  const r = mod.request({ rejectUnauthorized: false, timeout: 5000, ...opts }, x => { let d = ''; x.setEncoding('utf8'); x.on('data', c => d += c); x.on('end', () => res({ s: x.statusCode, h: x.headers, b: d })); });
   r.on('error', e => res({ s: 'ERR', h: {}, b: e.code })); r.on('timeout', () => { r.destroy(); res({ s: 'TIMEOUT', h: {}, b: '' }); });
   if (body) r.write(body); r.end();
 });

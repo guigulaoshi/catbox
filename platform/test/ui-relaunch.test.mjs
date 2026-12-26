@@ -39,7 +39,7 @@ test('设置里只显示两个重启按钮，说明放在悬停提示里，确�
       assert.equal(await button.getAttribute('title'), titles[i]);
     }
   };
-  const labels = ['重启猫', '重启服务'];
+  const labels = ['重启猫窝', '重启服务'];
   const titles = ['让电脑上的猫窝 App 退出再自动打开，服务全部重起', '电脑上的猫窝服务全部停掉再起来，App 不动'];
   try {
     const ask = async (page, frame, sel, yes) => {
@@ -103,7 +103,7 @@ test('设置里只显示两个重启按钮，说明放在悬停提示里，确�
     } finally { await appCtx.close(); await plain.close(); }
   } finally {
     box.server.closeAllConnections?.(); box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

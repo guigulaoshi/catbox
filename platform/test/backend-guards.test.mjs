@@ -1,0 +1,354 @@
+// 后端几处「没拿到」不当成「没有」、送不到的隔一会儿再送、断开就收：清单读不了不覆盖，进程表没拿到不当后台没活，
+// 跨对话结果送不进去留着再送，长定时分段定，刚存就到点的照跑，发文件断开就关，换了上级的对话、归档、用量、配图不串不丢
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createCatbox } from '../server.mjs';
+import { createAndroidUpdate } from '../core/android-update.mjs';
+import { createBgResume } from '../core/bg-resume.mjs';
+import { createChats } from '../core/chats.mjs';
+import { createCluster } from '../core/cluster.mjs';
+import { createDev } from '../core/dev.mjs';
+import { createFiles } from '../core/files.mjs';
+import { createLimits } from '../core/limits.mjs';
+import { createRelay } from '../core/relay.mjs';
+import { createSchedules } from '../core/schedules.mjs';
+import { createTokens } from '../core/tokens.mjs';
+import { createTree } from '../core/tree.mjs';
+import { createWaiting } from '../core/waiting.mjs';
+import { waitingProbe } from '../chat-server.mjs';
+import { createAgentHost } from '../lib/agent/host.mjs';
+import { processTable } from '../lib/os.mjs';
+import { sendFile } from '../lib/send-file.mjs';
+
+const put = (f, text = '') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, typeof text === 'string' ? text : JSON.stringify(text)); };
+const temp = t => { const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'catbox-guard-'))); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })); return d; };
+const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 10)); } };
+const listen = async (t, handler) => { const s = http.createServer(handler); await new Promise(r => s.listen(0, '127.0.0.1', r)); t.after(() => { s.closeAllConnections(); s.close(); }); return s.address().port; };
+const reply = res => (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+const js = o => ({ ok: true, status: 200, json: async () => o });
+// 权限挡得住读的只有普通用户的 Mac、Linux
+const noPerm = process.platform === 'win32' || process.getuid?.() === 0 ? '这里去掉读权限也照样读得出来' : false;
+
+async function box(t) {
+  const top = temp(t), home = path.join(top, 'home'), chats = path.join(top, 'chats'), none = path.join(top, 'none'), self = path.join(top, 'self');
+  put(path.join(home, 'roots.json'), '[]'); mkdirSync(chats, { recursive: true }); put(path.join(self, 'catbox.json'), '{}');
+  const b = createCatbox({ home, selfDir: self, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) }, tokenOptions: { claudeRoot: none, codexRoot: none, agyRoot: none, codebuddyRoot: none, gooseDb: none } });
+  await new Promise(r => b.server.listen(0, '127.0.0.1', r));
+  t.after(() => { b.server.closeAllConnections?.(); b.server.close(); });
+  const base = `http://127.0.0.1:${b.server.address().port}`;
+  const post = async (p, body) => { const r = await fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }); return { status: r.status, ...await r.json() }; };
+  const add = async (name, more = {}) => (await post('/api/tree/add', { name, ...more })).id;
+  return { top, home, chats, b, post, add, base };
+}
+
+test('清单在但读不出来：左栏照样打开，新建、改名、移动、补编号都拒绝，原内容一字不变', { skip: noPerm }, async t => {
+  const top = temp(t), chats = path.join(top, 'chats'), data = path.join(chats, '.catbox'), nest = path.join(chats, 'nest');
+  mkdirSync(data, { recursive: true }); mkdirSync(nest, { recursive: true });
+  const broken = [], tree = createTree({ home: data, self: { id: 'catbox', dir: nest, name: 'n' }, rootDir: top, chatsDir: chats, onBroken: x => broken.push(path.basename(x.file)) });
+  await tree.add({ name: 'aa' }); await tree.add({ name: 'bb' });
+  const shut = async (file, fn) => { const was = readFileSync(file, 'utf8'); chmodSync(file, 0); try { await fn(); } finally { chmodSync(file, 0o644); } assert.equal(readFileSync(file, 'utf8'), was, `${file} 原样`); };
+  await shut(tree.rootsFile, async () => {
+    assert.deepEqual((await tree.nodes()).map(n => n.id), ['catbox']);
+    await assert.rejects(tree.add({ name: 'cc' }), /先修好再改/);
+  });
+  const chatJson = path.join(chats, 'aa', '.catbox', 'chat.json');
+  writeFileSync(chatJson, JSON.stringify({ id: 'aa', template: 'x', tabs: [{ name: 'p', url: '/p' }] }));
+  await shut(chatJson, async () => {
+    assert.ok((await tree.nodes()).some(n => n.id === 'aa'), '读不出来的对话还挂着');
+    await assert.rejects(tree.uidFor('aa'), /坏了，先修好再改/);
+    await assert.rejects(tree.rename('aa', '新名字'), /坏了，先修好再改/);
+  });
+  const list = path.join(chats, 'aa', 'catbox.json');
+  put(list, { children: [{ id: 'k1', name: 'k1', dir: 'k1' }] });
+  await shut(list, async () => {
+    assert.ok((await tree.nodes()).some(n => n.id === 'aa'));
+    await assert.rejects(tree.add({ parent: 'aa', name: 'k2' }), /先修好再改/);
+    assert.ok(!existsSync(path.join(chats, 'aa', 'k2')), '没建成就不留目录');
+    await assert.rejects(tree.move({ id: 'bb', parent: 'aa' }), /先修好再改/);
+  });
+  assert.ok(broken.includes('roots.json') && broken.includes('chat.json') && broken.includes('catbox.json'), '都报出来了');
+});
+
+test('Agent 设置文件写坏了：看得到默认的，存的时候拒绝，不拿默认的盖掉', async t => {
+  const { home, base } = await box(t), file = path.join(home, 'agents.json');
+  const bad = '{"current":"claude","custom":[{"id":"mine","command":"mine -p"}]},';
+  put(file, bad);
+  assert.equal((await fetch(`${base}/api/agents`)).status, 200);
+  const r = await fetch(`${base}/api/agents`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ hiddenModels: [] }) });
+  assert.equal(r.status, 500);
+  assert.equal(readFileSync(file, 'utf8'), bad);
+});
+
+test('进程表拿空了再拿一次，还是空的抛错；不支持的系统照旧给空', async () => {
+  const waits = [];
+  assert.equal(await processTable({ once: async ms => { waits.push(ms); return waits.length < 2 ? '' : '1 0 01:00 x'; } }), '1 0 01:00 x');
+  assert.ok(waits[1] > waits[0], '第二次多等一会儿');
+  await assert.rejects(processTable({ once: async () => '' }), /进程表没拿到/);
+  assert.equal(await processTable({ once: null }), '');
+});
+
+test('进程表没拿到：后台在等什么回 503，对话服务当还在等；重启前记下的后台清单不被空的盖掉', async t => {
+  const top = temp(t), sid = '11111111-1111-1111-1111-111111111111';
+  const good = ['10 1 01:00:00 node /fake/platform/chat-server.mjs', `11 10 59:00 claude --resume ${sid}`, '12 11 30:00 /bin/zsh -c eval ffmpeg -i long.mov out.mov'].join('\n');
+  let ok = true;
+  const cluster = createCluster({ tree: { nodes: async () => [{ id: 'c', name: 'c', dir: top }] }, selfDir: '/fake/platform', claudeDir: top, agyDir: top, ps: async () => { if (ok) return good; throw new Error('进程表没拿到'); }, cwdOf: async () => `p11\nn${top}\n` });
+  const w = createWaiting({ cluster });
+  const port = await listen(t, (req, res) => void w.handle({ req, url: new URL(req.url, 'http://x'), send: reply(res) }));
+  const at = p => fetch(`http://127.0.0.1:${port}/api/chat/${p}?id=c`).then(r => r.status);
+  const probe = waitingProbe(`http://127.0.0.1:${port}`);
+  const file = path.join(top, 'bg.json');
+  const resume = createBgResume({ file, gen: async () => 'g1', send: async () => true, waitingAll: async () => { const { nodes } = await cluster.snapshot(); return { c: nodes.filter(n => n.kind === 'job').map(n => ({ kind: n.kind, name: n.name, task: n.task })) }; } });
+  // 路径写法是 Mac、Linux 的
+  if (process.platform !== 'win32') { assert.equal(await at('waiting'), 200); assert.equal(await probe('c'), true); }
+  await resume.tick();
+  const was = readFileSync(file, 'utf8');
+  ok = false;
+  assert.equal(await at('waiting'), 503);
+  assert.equal(await at('waiting/detail'), 503);
+  assert.equal(await probe('c'), true, '查不到不当成没活');
+  await assert.rejects(resume.tick());
+  assert.equal(readFileSync(file, 'utf8'), was);
+});
+
+// 一个派活的 a、一个干活的 b；state 里定 b 做完没有、a 打不打得开
+function relayRig(home, state, opts = {}) {
+  const chat = {
+    ensure: async id => (id === 'a' && state.down ? { ok: false, status: 503 } : { ok: true, kind: 'chat' }),
+    term: async (api, o = {}) => {
+      if (api === 'sessions') return js({ sessions: [{ id: 'b', phase: state.done ? 'done' : 'run' }] });
+      if (api === 'agent/snapshot') return js({ items: state[o.id] });
+      if (api === 'agent/send') { state[o.id].push({ k: 'me', text: o.body.text, at: Date.now() }); if (o.id === 'a' && state.lost) { state.lost = false; return null; } return js({}); }
+      return null;
+    },
+  };
+  return createRelay({ home, tree: { nodes: async () => state.nodes }, talks: { all: async () => ({}) }, chat, pollMs: 5, retryMs: 10, notify: (t, m) => state.notes.push(m), ...opts });
+}
+const relayState = () => ({ nodes: [{ id: 'a', name: '甲', dir: '/x' }, { id: 'b', name: '乙', dir: '/y' }], a: [], b: [], notes: [] });
+const openBook = home => { try { return JSON.parse(readFileSync(path.join(home, 'relays-open.json'), 'utf8')); } catch { return []; } };
+
+test('跨对话结果送不回去：连结果留着隔一会儿再送，主服务重启接着送，只送一遍；对话换了编号跟着走', async t => {
+  const home = temp(t), state = { ...relayState(), down: true };
+  let relay = relayRig(home, state);
+  t.after(() => relay.stopAll());
+  await relay.send({ from: 'a', to: 'b', text: '干活', force: true });
+  assert.equal(relay.isOpen('b'), true);
+  state.b.push({ k: 'ai', text: '结论在这' }); state.done = true;
+  await until(() => openBook(home)[0]?.tries >= 2, '送不成的连结果记着');
+  assert.equal(openBook(home)[0].result.reply, '结论在这');
+  assert.equal(relay.isOpen('b'), false, '只差送回去的不拦着移动');
+  await relay.remap({ a: 'p.a' });
+  relay.stopAll();
+  state.nodes = [{ id: 'p.a', name: '甲', dir: '/x' }];   // 干活的那段后来归档了，结果照样送
+  state['p.a'] = state.a; state.down = false;
+  relay = relayRig(home, state);
+  await relay.resume();
+  await until(() => !openBook(home).length, '送到了划掉');
+  assert.equal(state.a.length, 1);
+  assert.match(state.a[0].text, /^【跨对话回复 #\w+ 来自「乙」（id: b）】[\s\S]*结论在这$/);
+});
+
+test('跨对话结果送进去了但没得到回话：不再送第二遍；一直送不进的到时候作罢并说一声', async t => {
+  const home = temp(t), state = { ...relayState(), lost: true, done: true }, relay = relayRig(home, state);
+  t.after(() => relay.stopAll());
+  state.b.push = function (x) { Array.prototype.push.call(this, x); if (x.k === 'me') Array.prototype.push.call(this, { k: 'ai', text: '好了' }); };
+  await relay.send({ from: 'a', to: 'b', text: '干活', force: true });
+  await until(() => state.a.length && !openBook(home).length, '认出已经送到了');
+  assert.equal(state.a.length, 1);
+
+  const home2 = temp(t), s2 = { ...relayState(), down: true, done: true }, r2 = relayRig(home2, s2, { giveUpMs: 1 });
+  t.after(() => r2.stopAll());
+  s2.b.push = state.b.push;
+  await r2.send({ from: 'a', to: 'b', text: '干活' });
+  await until(() => s2.notes.some(x => /没送回去/.test(x)), '作罢时说一声');
+  await until(() => !openBook(home2).length, '作罢后划掉');
+  assert.equal(s2.a.length, 0);
+});
+
+test('跨对话任务等太久：回一句还没做完；停着的时候做完的不当成超时，对方没了的照实说', async t => {
+  const home = temp(t), state = relayState();
+  let relay = relayRig(home, state, { bgMaxMs: 30 });
+  t.after(() => relay.stopAll());
+  await relay.send({ from: 'a', to: 'b', text: '干活', force: true });
+  await until(() => state.a.length, '回一句');
+  assert.match(state.a[0].text, /还没做完，不再等了，结果看对方对话/);
+  await until(() => !openBook(home).length, '说过就划掉');
+  relay.stopAll();
+  const job = (tag, to) => ({ tag, from: 'a', to, mark: `【跨对话消息 #${tag}`, startedAt: Date.now() - 86400e3, hops: 1 });
+  put(path.join(home, 'relays-open.json'), [job('aaaa', 'b'), job('bbbb', 'gone')]);
+  Object.assign(state, { a: [], b: [{ k: 'me', text: '【跨对话消息 #aaaa 来自' }, { k: 'ai', text: '早做完了' }], done: true });
+  relay = relayRig(home, state, { bgMaxMs: 30 });
+  await relay.resume();
+  await until(() => state.a.length === 2, '两条都有回话');
+  assert.match(state.a.find(x => x.text.includes('#aaaa')).text, /早做完了$/);
+  assert.match(state.a.find(x => x.text.includes('#bbbb')).text, /对方对话已经不在了/);
+});
+
+test('恢复时间在一个月后：定时器分段定，没到点不催；重启后这么久的也还记着', async t => {
+  const dir = temp(t), file = path.join(dir, 'waits.json'), day = 86400e3, real = globalThis.setTimeout;
+  let now = 1_800_000_000_000;
+  const at = now - 1000, resetAt = now + 30 * day, sent = [], armed = [];
+  const chat = { ensure: async () => ({ ok: true }), term: async (api, o) => { if (api === 'sessions') return js({ sessions: [{ id: 'c', phase: 'error', limit: { at, resetAt } }] }); sent.push(now); return js({}); } };
+  const mk = () => createLimits({ chat, agents: { onLimit: async () => ({ mode: 'wait', fallbacks: [] }) }, switcher: {}, store: {}, file, now: () => now, log: () => {} });
+  globalThis.setTimeout = (fn, ms) => { armed.push({ fn, ms }); return { unref() {} }; };
+  try {
+    await mk().check();
+    for (let i = 0; i < 10; i++) { const x = armed.pop(); assert.ok(x.ms > 0 && x.ms < 2 ** 31, `一次定 ${x.ms} 毫秒`); now += x.ms; await x.fn(); }
+    assert.deepEqual(sent, []);
+    // 十天后重启：还没到点的记号不因为旧就扔掉
+    armed.length = 0;
+    await mk().resume();
+    assert.equal(armed.length, 1);
+    for (let i = 0; i < 40 && !sent.length; i++) { const x = armed.pop(); now += x.ms; await x.fn(); }
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0] >= resetAt);
+  } finally { globalThis.setTimeout = real; }
+});
+
+test('刚存的任务没等到下一圈就到点了照跑；直接写进文件、见到时刚过点的一次性任务补跑一次，暂停过、跑过的不补', async t => {
+  const top = temp(t), dir = path.join(top, 'c'), file = path.join(dir, '.catbox', 'schedules.json');
+  mkdirSync(dir);
+  let now = new Date(2026, 11, 20, 11, 49, 50).getTime();
+  const node = { id: 'c', name: 'c', dir }, ran = [];
+  const chat = { ensure: async () => ({ ok: true, kind: 'chat' }), term: async (api, o) => { if (api === 'agent/send') ran.push(/「(.+?)」/.exec(o.body.text)[1]); return js({ sessions: [{ id: 'c', phase: 'done' }], items: ran.map(n => [{ k: 'me', text: '' }, { k: 'ai', text: '好' }]).flat() }); } };
+  const s = createSchedules({ home: top, tree: { nodes: async () => [node], find: async id => (id === 'c' ? node : null) }, chat, now: () => now, notify: () => {}, alerts: { report: async () => {} } });
+  await s.tick();
+  await s.save('c', { name: 'once', when: '2026-12-20 11:50', prompt: 'x' });
+  await s.save('c', { name: 'daily', when: '50 11 * * *', prompt: 'x' });
+  now += 15000;
+  await s.save('c', { id: 'daily', name: 'daily', when: '50 11 * * *', prompt: '改了说法' });   // 到点了、还没轮到时只改内容，不算过这一次
+  await s.tick();
+  assert.deepEqual(ran.sort(), ['daily', 'once']);
+  const list = JSON.parse(readFileSync(file, 'utf8')), once = (id, when, more = {}) => ({ id, name: id, when, prompt: 'x', ...more });
+  put(file, [...list, once('late', '2026-12-20 11:45'), once('old', '2026-12-19 11:45'), once('off', '2026-12-20 11:46', { off: true })]);
+  ran.length = 0;
+  await s.tick();
+  assert.deepEqual(ran, ['late'], '太久的、暂停的不补');
+  put(file, [...list, once('late', '2026-12-20 11:45'), once('off', '2026-12-20 11:46')]);
+  now += 20000; await s.tick(); now += 20000; await s.tick();
+  await s.toggle('c', 'once', true); await s.toggle('c', 'once', false);
+  now += 20000; await s.tick();
+  assert.deepEqual(ran, ['late'], '只补一次；取消暂停的过点任务不跑');
+});
+
+test('发文件：对方中途断开、或还没开始发就走了，文件都关掉', async t => {
+  const top = temp(t), real = fs.createReadStream, opened = [];
+  put(path.join(top, 'v.mp4'), 'x'.repeat(8 << 20)); put(path.join(top, 'run', 'p.png'), 'x'.repeat(8 << 20));
+  put(path.join(top, 'CatBox.apk'), 'x'.repeat(8 << 20)); put(path.join(top, 'CatBox.apk.json'), { packageName: 'local.catbox.workbench', versionCode: 1, size: 8 << 20, sha256: 'x' });
+  fs.createReadStream = (...a) => { const s = real(...a); if (a[0].startsWith(top)) opened.push(s); return s; };
+  syncBuiltinESMExports();
+  try {
+    const node = { id: 'c', name: 'c', dir: top };
+    const files = createFiles({ tree: { nodes: async () => [node], find: async () => node } });
+    const apk = createAndroidUpdate({ selfDir: top, home: top }), host = createAgentHost({ runtimeDir: path.join(top, 'run'), drivers: {}, version: async () => '' });
+    t.after(() => host.closeAll());
+    let hangUp = null, handled = 0;   // hangUp：请求一到就让对方断开，等断干净了才轮到处理
+    const port = await listen(t, async (req, res) => {
+      const url = new URL(req.url, 'http://x'), send = reply(res);
+      if (hangUp) { const gone = new Promise(r => res.once('close', r)); hangUp(); await gone; setImmediate(() => { handled++; }); }
+      if (url.pathname === '/apk') return void apk.streamApk(req, res, send);
+      if (url.pathname.startsWith('/raw/')) return void files.handle({ req, res, url, send });
+      void host.handle({ req, res, url, id: 'c', send });
+    });
+    const get = (p, early) => new Promise(ok => {
+      const q = http.get({ port, path: p, agent: false }, r => { r.on('error', () => {}); r.once('data', () => { q.destroy(); ok(); }); });
+      q.on('error', () => ok()); q.on('close', () => ok());
+      hangUp = early ? () => q.destroy() : null;
+    });
+    const paths = ['/raw/c/v.mp4', '/apk', `/api/agent/image?path=${encodeURIComponent(path.join(top, 'run', 'p.png'))}`];
+    for (const p of paths) await get(p);
+    assert.deepEqual([...new Set(opened.map(s => path.basename(s.path)))].sort(), ['CatBox.apk', 'p.png', 'v.mp4'], '三处都是边读边发');
+    await until(() => opened.every(s => s.closed), '断开了就关');
+    for (const [i, p] of paths.entries()) { await get(p, true); await until(() => handled === i + 1, '断开后才处理'); }
+    await host.handle({ req: { method: 'GET' }, res: { destroyed: true }, url: new URL(paths[2], 'http://x'), id: 'c', send() {} });   // 排在前面的都处理完了
+    await until(() => opened.every(s => s.closed), '人走了才轮到发的也不留着');
+    // 正在打开文件的那一下断开：关掉、不抛错；已经断开的不去打开
+    const mid = new PassThrough();
+    sendFile(mid, path.join(top, 'v.mp4'));
+    mid.destroy();
+    await until(() => opened.at(-1).closed, '打开时断开的也关掉');
+    const n = opened.length;
+    sendFile({ destroyed: true }, path.join(top, 'v.mp4'));
+    assert.equal(opened.length, n);
+  } finally { fs.createReadStream = real; syncBuiltinESMExports(); }
+});
+
+test('最上层的外部目录对话移成下级：接着自己那段会话，不被目录里别的会话顶掉；清空过的也不接回旧的', async t => {
+  const top = temp(t), dir = path.join(top, 'repo'), logs = path.join(top, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'));
+  mkdirSync(dir);
+  const mine = 'aaaaaaaa-1111-1111-1111-111111111111', other = 'bbbbbbbb-2222-2222-2222-222222222222';
+  for (const id of [mine, other]) put(path.join(logs, `${id}.jsonl`), `${JSON.stringify({ cwd: dir })}\n`);
+  const file = path.join(top, 'chats.json'), node = { id: 'p.repo', name: 'repo', dir, parent: 'p' };
+  const chats = createChats({ file, tree: { find: async () => node, trail: async () => [node] }, agents: { shell: async () => ({ id: 'claude', start: 'claude' }) }, home: top });
+  put(file, { 'p.repo': { agent: 'claude', natives: { claude: mine } } });
+  assert.equal((await chats.resolve('p.repo')).spec.resume, mine);
+  assert.equal((await chats.all())['p.repo'].adopted, true);
+  put(file, { 'p.repo': { agent: 'claude', clearedAt: 5, past: [{ at: 5, cleared: true, natives: { claude: mine } }] } });
+  assert.equal((await chats.resolve('p.repo')).spec.resume, undefined);
+  put(file, { 'p.repo': { agent: 'claude' } });
+  assert.ok((await chats.resolve('p.repo')).spec.resume, '没开过的照样接上目录里的');
+});
+
+test('上级移动以后，归档里它的下级恢复到它现在的下面；同名的新上级不沾', async t => {
+  const { chats, b, add, post, base } = await box(t), trash = async () => (await (await fetch(`${base}/api/trash`)).json()).items;
+  const up = await add('up'), kid = await add('kid', { parent: up }), other = await add('other');
+  await b.chats.setAgent(kid, 'codex');
+  assert.equal((await post('/api/tree/remove', { id: kid })).status, 200);
+  const moved = await post('/api/tree/move', { id: up, parent: other });
+  assert.equal(await add('up'), up, '原来的编号又有了新的一段');
+  const [item] = await trash();
+  assert.equal(item.id, `${moved.id}.kid`);
+  assert.equal((await post('/api/trash/restore', { tid: item.tid })).status, 200);
+  const n = await b.tree.find(`${moved.id}.kid`);
+  assert.equal(n.dir, path.join(chats, 'other', 'up', 'kid'));
+  assert.equal(await b.chats.ownAgent(n.id), 'codex');
+  assert.equal(await b.tree.find(`${up}.kid`), null);
+
+  // 上级后来也归档了、又有了同名的一段：先恢复原来的上级，不挂到新的下面
+  const k2 = await add('k2', { parent: up });
+  await post('/api/tree/remove', { id: k2 });
+  await post('/api/tree/remove', { id: up });
+  await add('up');
+  const r = await post('/api/trash/restore', { tid: (await trash()).find(x => x.id === k2).tid });
+  assert.equal(r.status, 400);
+  assert.match(r.error, /先恢复上级/);
+});
+
+test('按编号查用量：编号里的下划线、百分号按字面比，不带进别的对话的下级', async t => {
+  const top = temp(t), none = path.join(top, 'none');
+  const k = createTokens({ home: top, tree: { nodes: async () => [] }, talks: { all: async () => ({}) }, claudeRoot: none, codexRoot: none, agyRoot: none, codebuddyRoot: none, gooseDb: '' });
+  // 先关库再删临时目录：Windows 上开着的文件删不掉
+  try {
+    await k.scan(true);
+    const db = new DatabaseSync(path.join(top, 'catbox.sqlite3'));
+    try { for (const id of ['a-b.kid', 'a_b.kid', 'a_b']) db.prepare("INSERT INTO token_daily (day, talk_id, agent, total_tokens, turns) VALUES ('2026-12-20', ?, 'claude', 1, 1)").run(id); } finally { db.close(); }
+    let got;
+    await k.handle({ req: { method: 'GET' }, url: new URL('http://x/api/tokens?id=a_b'), send: (_s, v) => { got = v; } });
+    assert.deepEqual(Object.keys(got.daily[0].byTalk).sort(), ['a_b', 'a_b.kid']);
+  } finally { k.close(); }
+});
+
+test('待办配图：.local 里的拷进来；不给看的、没有的、不是图的报出来，这条不存', async t => {
+  const top = temp(t), home = path.join(top, 'runtime'), dir = path.join(top, 'demo');
+  const pic = (...p) => { const f = path.join(top, ...p); put(f, 'png'); return f; };
+  const dev = createDev({ home, selfDir: top, tree: { nodes: async () => [{ id: 'demo', name: 'demo', dir }] }, chat: null, todoFile: path.join(top, 'self.json') });
+  const add = images => dev.mutateTodo({ id: 'demo', action: 'add', text: '看图', images });
+  const local = pic('demo', '.local', 'shot.png');
+  const [it] = await add([local, pic('runtime', 'uploads', 'up.png'), pic('demo', 'in.png')]);
+  assert.equal(it.images.length, 3);
+  assert.match(it.images[0], /^\.catbox\/todo-assets\/.*shot\.png$/);
+  assert.ok(existsSync(path.join(dir, it.images[0])));
+  assert.equal(it.images[2], 'in.png');
+  for (const [f, why] of [[pic('signing', 's.png'), /不给看的目录/], [pic('runtime', 'run', 'r.png'), /不给看的目录/], [path.join(top, 'none.png'), /没找到/], [pic('demo', 'a.txt'), /只能是图片/]]) await assert.rejects(add([local, f]), why);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, '.catbox', 'todos.json'), 'utf8')).items.length, 1);
+  // 原来配着的图没了：改别的不受影响
+  rmSync(path.join(dir, 'in.png'));
+  const [edited] = await dev.mutateTodo({ id: 'demo', action: 'edit', itemId: it.id, text: '改了', images: it.images });
+  assert.equal(edited.images.length, 2);
+});

@@ -293,17 +293,29 @@ test('网页登录要外壳：Windows 上也是同一个桌面外壳，提示不
   assert.match(src, /Error\('桌面外壳没开/);
 });
 
-test('安全：/api/connections/token 拒绝直接下发 gmail 令牌，强制走 /api/connections/gmail 代理白名单', async () => {
+test('安全：/api/connections/token 拒绝直接下发 gmail 令牌，且拦截空、大小写与未知 scopes 绕过', async () => {
   const { c, cleanup } = await setup({ tokens: [{ refresh_token: 'rg', scope: 'https://www.googleapis.com/auth/gmail.modify' }] });
-  try {
+  const ask = async qs => {
     let status = 0, payload = null;
     await c.handle({
       req: { method: 'GET', headers: { 'x-catbox': '1' } },
-      url: new URL('http://127.0.0.1:4500/api/connections/token?id=google&scopes=gmail'),
+      url: new URL(`http://127.0.0.1:4500/api/connections/token?id=google${qs}`),
       send: (s, v) => { status = s; payload = v; },
       body: async () => ({}),
     });
-    assert.equal(status, 400, '直接索取 gmail 原始令牌必须被拒绝');
-    assert.match(String(payload?.error || ''), /\/api\/connections\/gmail/, '提示改走受控 Gmail 代理接口');
+    return { status, payload };
+  };
+  try {
+    for (const qs of ['&scopes=gmail', '&scopes=GMAIL', '&scopes=%20Gmail%20']) {
+      const r = await ask(qs);
+      assert.equal(r.status, 400, `直接索取 ${qs} 原始令牌必须被拒绝`);
+      assert.match(String(r.payload?.error || ''), /\/api\/connections\/gmail/, '提示改走受控 Gmail 代理接口');
+    }
+    for (const qs of ['', '&scopes=', '&scopes=foo']) {
+      const r = await ask(qs);
+      assert.equal(r.status, 400, `空或未知 scope (${qs}) 不得绕过拦截拿到索引 0 钥匙`);
+    }
+    await assert.rejects(c.google.access([]), /不认识或未指定/);
+    await assert.rejects(c.google.access(['unknown']), /不认识或未指定/);
   } finally { await cleanup(); }
 });

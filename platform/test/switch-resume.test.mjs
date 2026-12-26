@@ -8,7 +8,7 @@ import { createAgentHost } from '../lib/agent/host.mjs';
 import { createSwitch } from '../lib/agent/switch.mjs';
 import { chatPageServer, openBrowser } from './_browser.mjs';
 
-const tick = (ms = 30) => new Promise(r => setTimeout(r, ms));
+const until = async (check, what) => { for (const end = Date.now() + 10000; !check(); await new Promise(r => setImmediate(r))) if (Date.now() > end) assert.fail(`等不到：${what}`); };
 const browser = await openBrowser();
 test.after(() => browser?.close());
 
@@ -33,7 +33,7 @@ test('同 Agent 正在运行时换模型：不打断当前轮，推送等待切�
     assert.ok(s.snapshot().items.some(x => x.k === 'note' && /将在本轮结束后换成 Sonnet，强度高/.test(x.text)));
     // 本轮结束才真正切到新模型并清空切换提示
     boots[0].emit({ t: 'turn', phase: 'done' });
-    await tick(60);
+    await until(() => boots.length === 2 && s.snapshot().switching === null, '轮末重起好、切换提示清掉');
     assert.equal(boots[0].closed, true);
     assert.equal(boots.length, 2);
     assert.equal(boots[1].opts.model, 'sonnet');
@@ -97,7 +97,7 @@ test('跨 Agent 正在运行时换模型：不打断当前轮也不提前写残�
     // 当前轮完成并产出最终回复
     items.push({ k: 'ai', text: '这是本轮最后的完整结论' });
     running = false;
-    await tick(120);
+    await until(() => ensured.length, '隔一会儿再问，切过去开起来');
     assert.equal(curAgent, 'codex', '本轮结束后自动切到新 Agent');
     assert.equal(closed, 1);
     assert.deepEqual(ensured, ['v']);

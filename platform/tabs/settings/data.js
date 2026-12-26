@@ -116,7 +116,7 @@ function scope() {
     [false, '工具和模型（tools/，能重装）'],
     [false, '钥匙、登录态、日志、缓存（runtime/，丢了重新授权）'],
     [false, '依赖、各对话的 .local/（模板声明要留的除外）'],
-    [false, '视频原片（Google Photos 里有）'],
+    [false, '所有视频文件，成片也算（要留的另存相册或网盘）'],
   ];
   for (const [yes, text] of rows) { const r = el('div', 'bk-scope'); r.append(el('b', yes ? 'yes' : 'no', yes ? '要备' : '不备'), el('span', '', text)); box.append(r); }
   return box;
@@ -150,7 +150,7 @@ function group(title, rows) {
 function head(b) {
   const box = el('div', 'bk-where');
   const kind = b?.target?.kind || 'none';
-  const ok = kind === 'timemachine' || (b?.target?.configured && b?.runs?.backup?.ok !== false);
+  const ok = kind === 'timemachine' || (b?.target?.configured && b?.runs?.backup?.ok !== false && !b?.runs?.backup?.warnings?.length);
   const line = el('div', 'bk-where-main');
   const where = kind === 'drive' ? 'Google Drive · CatBox/snapshots/' : kind === 'folder' ? `${b.target.folder}/catbox-snapshots/` : '';
   line.append(el('i', `bk-dot ${kind === 'none' || !ok ? 'warn' : 'on'}`), where ? noTr(el('b', '', where)) : el('b', '', kind === 'timemachine' ? 'Time Machine 等整机备份' : '还没选备份存到哪'));
@@ -165,6 +165,8 @@ function head(b) {
     }
     box.append(runs);
     if (b.runs?.backup && !b.runs.backup.ok && b.runs.backup.error) box.append(el('p', 'bk-err', b.runs.backup.error));
+    const missed = (b.runs?.backup?.ok && b.runs.backup.warnings) || [];
+    if (missed.length) { const p = el('p', 'bk-err', `上次快照有 ${missed.length} 项没备好，别的都备了`); box.append(p, ...missed.slice(0, 10).map(w => noTr(el('p', 'bk-err', w)))); }
   } else if (kind === 'none') box.append(el('p', 'bk-err', '去「连接 › 备份与仓库」选一个'));
   return box;
 }
@@ -216,15 +218,16 @@ async function drawDataOnce() {
     const cloudPts = (st?.history || []).map(h => ({ t: h.at, v: h.size }));
     const personal = d && !d.error ? [...(d.platform || []), ...(d.archive || []), ...(d.chats || [])].reduce((a, x) => a + (x.size || 0), 0) : null;
     const gc = growth(cloudPts), gl = growth(localPts), g = gc || gl;
+    const repoLabel = kind === 'folder' ? '备份占用' : '云端占用';
     const tiles = [];
     if (st) {
-      tiles.push(stat('云端占用', size(st.repo.size), st.repo.raw ? `压缩前 ${size(st.repo.raw)}` : ''));
+      tiles.push(stat(repoLabel, size(st.repo.size), st.repo.raw ? `压缩前 ${size(st.repo.raw)}` : ''));
       tiles.push(stat('本地要备份', localPts.length ? size(localPts.at(-1).v) : '—', personal != null ? `其中个人数据 ${size(personal)}` : ''));
-      tiles.push(stat(gc ? `云端近 ${gc.span} 天` : gl ? `本地近 ${gl.span} 天` : '增长', g ? signed(g.delta) : '积累中', g ? `约 ${signed(g.perDay)} / 天` : '多拍几张才算得出'));
+      tiles.push(stat(gc ? `${kind === 'folder' ? '备份' : '云端'}近 ${gc.span} 天` : gl ? `本地近 ${gl.span} 天` : '增长', g ? signed(g.delta) : '积累中', g ? `约 ${signed(g.perDay)} / 天` : '多拍几张才算得出'));
       tiles.push(stat('快照', String(st.repo.count), snaps.length ? `最早 ${day(snaps[0].time)}` : ''));
     } else {
       tiles.push(stat('本地个人数据', personal != null ? size(personal) : '—'));
-      tiles.push(stat('云端占用', '—', remote ? '拍完下一张就有，或点「重算」' : ''));
+      tiles.push(stat(repoLabel, '—', remote ? '拍完下一张就有，或点「重算」' : ''));
     }
     $('bk-stats').replaceChildren(...tiles);
 
@@ -234,9 +237,9 @@ async function drawDataOnce() {
       const h = el('div', 'bk-chart-head');
       h.append(el('h2', '', '占用随时间'));
       const legend = el('div', 'bk-legend');
-      for (const [cls, name] of [['local', '本地要备份'], ['cloud', '云端占用']]) { const i = el('span'); i.append(el('i', cls), el('span', '', name)); legend.append(i); }
+      for (const [cls, name] of [['local', '本地要备份'], ['cloud', repoLabel]]) { const i = el('span'); i.append(el('i', cls), el('span', '', name)); legend.append(i); }
       h.append(legend);
-      trend.replaceChildren(h, lineChart([{ name: '本地要备份', cls: 'local', points: localPts }, { name: '云端占用', cls: 'cloud', points: cloudPts }]));
+      trend.replaceChildren(h, lineChart([{ name: '本地要备份', cls: 'local', points: localPts }, { name: repoLabel, cls: 'cloud', points: cloudPts }]));
       trend.hidden = false;
     } else trend.hidden = true;
 
