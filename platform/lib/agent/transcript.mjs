@@ -46,7 +46,19 @@ export function parseLog(lines) {
   const items = [], asks = new Map(), answered = new Set();
   const push = item => {
     const last = items.at(-1);
-    if (item.k === 'tools' && last?.k === 'tools') { last.list.push(...item.list); last.n += item.n; last.at = item.at; return; }
+    if (item.k === 'tools' && last?.k === 'tools') {
+      const prevAts = Array.isArray(last.ats) && last.ats.length === last.list.length
+        ? last.ats
+        : last.list.map((_, i) => (i === last.list.length - 1 ? Number(last.at) || 0 : 0));
+      const addAts = Array.isArray(item.ats) && item.ats.length === item.list.length
+        ? item.ats
+        : item.list.map((_, i) => (i === item.list.length - 1 ? Number(item.at) || 0 : 0));
+      last.list.push(...item.list);
+      last.ats = [...prevAts, ...addAts];
+      last.n += item.n;
+      last.at = item.at;
+      return;
+    }
     if (item.k === 'ai' && last?.k === 'ai' && last.mid && last.mid === item.mid) { last.text += `\n\n${item.text}`; return; }
     items.push(item);
   };
@@ -97,11 +109,11 @@ export function parseLog(lines) {
           const qs = (Array.isArray(b.input?.questions) ? b.input.questions : []).map(q => ({ q: String(q.question || ''), multi: !!q.multiSelect, options: (q.options || []).map(x => String(x.label || '')) }));
           const ask = { k: 'ask', tid: b.id, questions: qs, done: answered.has(b.id), at };
           asks.set(b.id, ask); push(ask);
-        } else if (!QUIET.test(b.name)) push({ k: 'tools', list: [toolLabel(b.name, b.input)], n: 1, at });
+        } else if (!QUIET.test(b.name)) push({ k: 'tools', list: [toolLabel(b.name, b.input)], ats: [at], n: 1, at });
       }
     }
   }
-  for (const it of items) { delete it.mid; if (it.k === 'tools') it.list = it.list.slice(-30); }
+  for (const it of items) { delete it.mid; if (it.k === 'tools') { it.list = it.list.slice(-30); if (Array.isArray(it.ats)) it.ats = it.ats.slice(-30); } }
   return items;
 }
 
@@ -119,10 +131,10 @@ export function parseCodexLog(lines) {
       items.push({ k: p.role === 'user' ? 'me' : 'ai', text: p.role === 'user' ? userText(text) : text, at });
     } else if (['function_call', 'custom_tool_call', 'local_shell_call'].includes(p.type)) {
       const label = String(p.name || 'shell'), last = items.at(-1);
-      if (last?.k === 'tools') { last.list.push(label); last.n++; last.at = at; } else items.push({ k: 'tools', list: [label], n: 1, at });
+      if (last?.k === 'tools') { last.list.push(label); last.ats.push(at); last.n++; last.at = at; } else items.push({ k: 'tools', list: [label], ats: [at], n: 1, at });
     }
   }
-  for (const it of items) if (it.k === 'tools') it.list = it.list.slice(-30);
+  for (const it of items) if (it.k === 'tools') { it.list = it.list.slice(-30); if (Array.isArray(it.ats)) it.ats = it.ats.slice(-30); }
   return items;
 }
 

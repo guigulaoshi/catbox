@@ -23,7 +23,8 @@ test('crash-guard：10 分钟内前 3 次允许自动拉起，第 4 次触发熔
     assert.equal(r1.shouldRestart, true);
     assert.equal(r1.tripped, false);
     assert.equal(sent.length, 1);
-    assert.match(sent[0].text, /开 worktree 修好.*合回 main/);
+    assert.match(sent[0].ask, /开 worktree 修好.*合回 main/);
+    assert.doesNotMatch(sent[0].text, /worktree/, '对 Agent 的要求不混在给用户看的话里');
     assert.match(sent[0].text, /已自动拉起/);
 
     // 第 2、3 次（1 分钟后）：允许重启，冷却期内不重复刷屏派查
@@ -46,7 +47,7 @@ test('crash-guard：10 分钟内前 3 次允许自动拉起，第 4 次触发熔
     assert.equal(r4.tripped, true);
     assert.equal(r4.shouldRestart, false);
     assert.equal(sent.length, 2, '首次触发熔断必须发出通知');
-    assert.match(sent[1].text, /已熔断停止自动拉起/);
+    assert.match(sent[1].text, /已停止自动拉起/);
 
     // 第 5 次（仍在熔断冷却期内）：继续保持熔断，不再刷屏
     t += 60e3;
@@ -79,8 +80,12 @@ test('crash-watch：滑动窗口熔断器与 clean-exit 标记准确识别非正
     assert.equal(fourth.shouldRestart, false);
     t += 60e3;
     assert.equal(b.hit('renderer').repeated, true, '熔断期间的轮询不重复告警或延长窗口');
-    t += 11 * 60e3;
-    assert.equal(b.hit('renderer').shouldRestart, true, '超过窗口后恢复');
+    t += 60 * 60e3;
+    assert.deepEqual([b.hit('renderer').shouldRestart, b.hit('renderer').repeated], [false, true], '停手以后过多久都不自己再起、不再报');
+    b.revive('renderer');
+    assert.equal(b.hit('renderer').shouldRestart, true, '真的又起来过了才从头数');
+    b.revive('renderer');
+    assert.equal(b.hit('renderer').count, 2, '没停手时起来了不清数：反复崩照样累计');
 
     // 首次启动：无旧记录，不算异常退出
     assert.equal(checkAndMarkRunning(dir, () => t).unclean, false);
@@ -130,13 +135,14 @@ test('procs onCrash：托管服务异常退出触发回调，平台主动 stop �
     assert.equal(got.owner, 'demo');
     assert.equal(got.name, '会崩的');
     assert.equal(got.code, 2);
+    assert.ok(got.logFile && got.logFile.endsWith('.log'), 'onCrash 应携带托管服务日志路径');
 
     await procs.start('demo', '正常的');
     for (let i = 0; i < 200 && !existsSync(readyFile); i++) await new Promise(r => setTimeout(r, 50));
     assert.equal(existsSync(readyFile), true, '常驻子进程启动就绪后再停，避免 Windows 下刚起壳就被拆成孤儿');
     await procs.stop('demo', '正常的');
     assert.equal(crashes.filter(x => x.name === '正常的').length, 0, '主动 stop 不触发 onCrash');
-    assert.match(crashPrompt({ label: '测试', count: 1, restarted: true }), /开 worktree 修好/);
+    assert.match(crashPrompt({ label: '测试', count: 1, restarted: true }), /已自动拉起/);
   } finally {
     clearTimeout(keep);
     await procs.stop('demo', '正常的', { hold: false }).catch(() => {});
@@ -216,4 +222,18 @@ test('isPlannedRestart：start.mjs 写下 restarting.json 期间看门狗静默�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('崩溃上报与启动失败页权限：main.mjs 所有 reportCrash 都传 logFile 且支持英文，start-fail 放行剪贴板写入', () => {
+  const plat = path.dirname(import.meta.dirname);
+  const mainSrc = readFileSync(path.join(plat, 'app', 'main.mjs'), 'utf8');
+  assert.match(mainSrc, /permission === 'clipboard-sanitized-write' && isStartFail\(/, 'start-fail.html 的复制报错按钮需要放行 clipboard-sanitized-write');
+  const calls = [...mainSrc.matchAll(/void reportCrash\(([\s\S]*?)\);\n/g)].map(m => m[1]);
+  assert.ok(calls.length >= 4, `应覆盖全部崩溃上报点，实际只找到 ${calls.length} 处`);
+  for (const call of calls) {
+    assert.match(call, /\blogFile\b/, `reportCrash 漏传 logFile：${call.slice(0, 120)}`);
+  }
+  const enPrompt = crashPrompt({ label: 'Service "demo"', count: 1, restarted: true, detail: 'Managed service "demo" (port 4321) exited unexpectedly', code: 2, logFile: '/tmp/demo.log', lang: 'en' });
+  assert.doesNotMatch(enPrompt, /[\u4e00-\u9fff]/, '英文模式崩溃文案不应混入中文');
+  assert.match(enPrompt, /Log: \/tmp\/demo\.log/);
 });

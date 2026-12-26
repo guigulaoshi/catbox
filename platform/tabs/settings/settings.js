@@ -32,7 +32,8 @@ let updates = null, updatesLoaded = false, startingUpdate = '';
 const updateChat = new URLSearchParams(location.search).get('id') || 'catbox';
 
 
-const post = (u, got) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(got) }).then(async r => { const j = await r.json().catch(() => null); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: j?.error || '没连上，稍后再试' }; }, e => { if (!(e instanceof TypeError)) throw e; return { ok: false, error: '没连上，稍后再试' }; });
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = (u, got) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(got) }).then(async r => { const j = await r.json().catch(() => null); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: errOf(r, j, '没连上，稍后再试') }; }, e => { if (!(e instanceof TypeError)) throw e; return { ok: false, error: '没连上，稍后再试' }; });
 // 存设置没成（连不上、服务在重启）：说一声，页面上留着原来的值，不装作存好了
 // 专有名词标了 translate=no、自动翻译不碰，里面夹的中文（「（本地）」「· 高」）先查对照表换好
 const T = s => (window.catboxT ? window.catboxT(s) : s);
@@ -49,6 +50,21 @@ function failBox() {
   return box;
 }
 
+function syncSubtabFade() {
+  const bar = $('subtabs');
+  if (!bar) return;
+  const max = bar.scrollWidth - bar.clientWidth;
+  const left = bar.scrollLeft > 1;
+  const right = max - bar.scrollLeft > 1;
+  const fade = left && right ? 'both' : left ? 'left' : right ? 'right' : '';
+  if (fade) bar.dataset.fade = fade;
+  else bar.removeAttribute('data-fade');
+}
+$('subtabs').addEventListener('scroll', syncSubtabFade, { passive: true });
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncSubtabFade).observe($('subtabs'));
+if (typeof MutationObserver !== 'undefined') {
+  new MutationObserver(syncSubtabFade).observe($('subtabs'), { childList: true, subtree: true, characterData: true });
+}
 function syncTabs() {
   for (const b of $('subtabs').querySelectorAll('button[data-tab]')) {
     b.setAttribute('aria-selected', String(b.dataset.tab === activeTab));
@@ -57,6 +73,7 @@ function syncTabs() {
   $('pane-agent').hidden = activeTab !== 'agent';
   $('pane-conn').hidden = activeTab !== 'conn';
   $('pane-data').hidden = activeTab !== 'data';
+  syncSubtabFade();
   if (activeTab === 'data') void drawData();
   if (activeTab === 'conn') { void drawHosts(); void drawWebAccess(); void drawDevices(); }
 }
@@ -373,6 +390,7 @@ function drawImageModels() {
     box.append(el('div', 'empty', '暂无生图模型'));
     return;
   }
+  const imgEffort = ef => ((window.catboxLang || lang) === 'en' ? (ef === 'medium' ? 'Medium' : 'High') : (ef === 'medium' ? '中' : '高'));
   for (const ag of ids) {
     const list = imgMap[ag];
     const cur = agentInfo?.imageTune?.[ag] || { model: list[0], effort: 'high' };
@@ -380,7 +398,8 @@ function drawImageModels() {
     const head = el('div', 'ag-head');
     const left = el('div');
     const title = el('b', '', T(names.get(ag) || ag)); title.translate = false;
-    left.append(title, el('small', '', `${cur.model} · ${cur.effort === 'medium' ? '中' : '高'}`));
+    const sub = el('small', '', `${cur.model} · ${imgEffort(cur.effort)}`); sub.translate = false;
+    left.append(title, sub);
     head.append(left);
 
     const wrap = el('div', 'ag-models');
@@ -388,8 +407,8 @@ function drawImageModels() {
     const choices = [];
     list.forEach((m, idx) => {
       if (idx === 0) {
-        choices.push({ model: m, effort: 'high', label: `${m} · 高` });
-        choices.push({ model: m, effort: 'medium', label: `${m} · 中` });
+        choices.push({ model: m, effort: 'high', label: `${m} · ${imgEffort('high')}` });
+        choices.push({ model: m, effort: 'medium', label: `${m} · ${imgEffort('medium')}` });
       } else {
         choices.push({ model: m, effort: 'high', label: m });
       }
@@ -398,7 +417,7 @@ function drawImageModels() {
       const active = cur.model === c.model && (cur.effort || 'high') === c.effort;
       const chip = el('button', 'mchip'); chip.type = 'button';
       chip.setAttribute('aria-pressed', String(active));
-      const nm = el('span', '', T(c.label)); nm.translate = false;
+      const nm = el('span', '', c.label); nm.translate = false;
       chip.append(el('i'), nm);
       chip.onclick = async () => {
         if (active) return;
@@ -769,14 +788,16 @@ drawPrefs();
 drawIntegrations();
 drawConnections();
 function drawAskAct() {
-  const cb = $('askact');
-  if (!cb) return;
-  cb.checked = !!agentInfo?.askBeforeAct;
-  cb.onchange = async () => {
-    const saved = await post('/api/agents', { askBeforeAct: cb.checked }).catch(() => null);
-    if (!saved || saved.error) sayFail(saved?.error); else agentInfo = { ...agentInfo, ...saved };
-    cb.checked = !!agentInfo.askBeforeAct;
-  };
+  for (const [id, key] of [['askact', 'askBeforeAct'], ['autocheck', 'autoCheck']]) {
+    const cb = $(id);
+    if (!cb) continue;
+    cb.checked = !!agentInfo?.[key];
+    cb.onchange = async () => {
+      const saved = await post('/api/agents', { [key]: cb.checked }).catch(() => null);
+      if (!saved || saved.error) sayFail(saved?.error); else agentInfo = { ...agentInfo, ...saved };
+      cb.checked = !!agentInfo?.[key];
+    };
+  }
 }
 drawAgentPane();
 void loadUpdates();

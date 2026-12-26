@@ -5,10 +5,11 @@ const box = (() => { try { return window.top.catboxOutbox || null; } catch { ret
 const el = (tag, cls = '', text = '') => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
 const own = (tag, cls, text) => { const e = el(tag, cls, text); e.translate = false; return e; };
 const btn = (text, on, cls = '') => { const b = el('button', `btn ${cls}`.trim(), text); b.type = 'button'; b.onclick = on; return b; };
+const errOf = (r, j, fb = '没处理成，过会儿再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
 const ask = async (path, body) => {
   const r = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(15000), ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) } : {}) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || '没处理成，过会儿再试'), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(errOf(r, j, '没处理成，过会儿再试')), { status: r.status });
   return j;
 };
 let offline = false, at = '', timer = 0, shown = '', seq = 0;
@@ -46,7 +47,7 @@ function drawWrite() {
   // 写着的时候来了要合的：等停笔再换页
   area.onblur = () => { if (nowDoc()?.conflict) void load(); };
   area.oninput = () => { typed = true; clearTimeout(timer); timer = setTimeout(save, 300); };
-  main.replaceChildren(...(list.length > 1 ? [picks(list.map(x => [x.path, x.name || x.path]), at, async k => { await save(); at = k; drawWrite(); })] : []), bar, area);
+  main.replaceChildren(...(list.length > 1 ? [picks(list.map(x => [x.path, x.name || x.path]), at, async k => { await save(); at = k; drawWrite(); }, true)] : []), bar, area);
   drawState();
 }
 // 对话已经不在了的那份：点两下才真删
@@ -54,9 +55,21 @@ function gone(d) {
   const b = btn('删掉这份', () => { if (b.dataset.sure) void box.drop(d.key).then(() => load(true)); else { b.dataset.sure = '1'; b.textContent = '真的删掉'; } });
   return b;
 }
-function picks(list, now, on) {
+function picks(list, now, on, noTranslate = false) {
   const nav = el('div', 'picks'); nav.setAttribute('role', 'tablist');
-  for (const [key, name] of list) { const b = el('button', '', name); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(key === now)); b.onclick = () => on(key); nav.append(b); }
+  const syncFade = () => {
+    const max = nav.scrollWidth - nav.clientWidth;
+    const left = nav.scrollLeft > 1;
+    const right = max - nav.scrollLeft > 1;
+    const fade = left && right ? 'both' : left ? 'left' : right ? 'right' : '';
+    if (fade) nav.dataset.fade = fade;
+    else nav.removeAttribute('data-fade');
+  };
+  for (const [key, name] of list) { const b = el('button', '', name); if (noTranslate) b.translate = false; b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(key === now)); b.onclick = () => on(key); nav.append(b); }
+  nav.addEventListener('scroll', syncFade, { passive: true });
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncFade).observe(nav);
+  if (typeof MutationObserver !== 'undefined') new MutationObserver(syncFade).observe(nav, { childList: true, subtree: true, characterData: true });
+  requestAnimationFrame(syncFade);
   return nav;
 }
 addEventListener('pagehide', () => void save());

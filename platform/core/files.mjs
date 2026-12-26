@@ -4,7 +4,8 @@ import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isClaudeTaskOutput } from '../lib/os.mjs';
+import { SANDBOX_CSP } from '../lib/csp.mjs';
+import { isClaudeTaskOutput, strayNetPath } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
 import { sendFile } from '../lib/send-file.mjs';
 import { sameTag } from '../lib/slim.mjs';
@@ -30,8 +31,8 @@ else if(typeof EventSource!=='undefined')new EventSource('/api/events').addEvent
 // 「页面还没生成」说明页：跟随深浅色与语言；外壳一广播 tree（构建脚本调 /api/ui/reload 时会发），就再取一次，文件有了就换成真页面
 function missingPage(name, rel) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="/i18n.js"></script><title>页面还没生成</title>
-<style>:root{color-scheme:light dark;--ink:#14151a;--mute:#7b7f8c;--wash:#f1f2f5}@media (prefers-color-scheme:dark){:root{--ink:#eceef3;--mute:#9a9cab;--wash:#22242c}}
-body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--ink);background:transparent}
+<style>:root{color-scheme:light dark;--paper:#fff;--ink:#14151a;--mute:#7b7f8c;--wash:#f1f2f5}@media (prefers-color-scheme:dark){:root{--paper:#16171c;--ink:#eceef3;--mute:#9a9cab;--wash:#22242c}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--ink);background:var(--paper)}
 main{max-width:420px;padding:24px;text-align:center}h1{font-size:17px;margin:0 0 8px;white-space:nowrap}p{margin:6px 0;color:var(--mute)}code{display:inline-block;margin-top:6px;padding:3px 9px;border-radius:7px;background:var(--wash);font:12.5px/1.5 Menlo,monospace;color:var(--ink);word-break:break-all}</style><link rel="stylesheet" href="/theme.css" id="theme"></head>
 <body><main><h1>页面还没生成</h1><p><span${name === '猫窝' ? '' : ' translate="no"'}>${esc(name)}</span><span>的这个页面文件还不存在，生成后会自动显示。</span></p><code translate="no">${esc(rel)}</code></main>
 ${swap(name)}</body></html>`;
@@ -137,6 +138,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     }
     return { scopes, designDocs };
   }
+  // 用户登记过的目录：浏览根、程序目录、各对话和它们的模板
+  const knownDirs = async () => [home, chatsDir, agyDir, ...Object.values(roots), ...Object.values(code), ...(await tree.nodes().catch(() => [])).flatMap(n => [n?.dir, n?.templateDir])].filter(Boolean);
   // 校验绝对路径是否落在允许的根目录下（roots、模板程序目录、runtime 放行目录或各对话目录含非敏感 .local），并返回对应的 /raw 或预览链接
   async function resolveAllowed(rawPath) {
     if (!rawPath || typeof rawPath !== 'string') return null;
@@ -148,6 +151,7 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       const frag = h >= 0 ? rawPath.slice(h) : '';
       try { whole = fileURLToPath(u) + frag; } catch { whole = rawPath.replace(/^file:\/\//i, ''); }
     }
+    if (strayNetPath(whole) && strayNetPath(whole, await knownDirs())) return null;
     const hashIdx = whole.lastIndexOf('#');
     const asIs = hashIdx >= 0 && path.isAbsolute(whole) && await stat(whole).then(() => true, () => false);
     const cleanPath = hashIdx >= 0 && !asIs ? whole.slice(0, hashIdx) : whole;
@@ -307,7 +311,7 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       if (url.searchParams.get('raw') === '1') {
         const type = TYPES[ext] || (TEXTY.test(hit.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
         const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}` };
-        if (/svg|html|xml/i.test(type)) headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+        if (/svg|html|xml/i.test(type)) headers['Content-Security-Policy'] = SANDBOX_CSP;
         streamFile(hit.real, res, 200, headers, info.size);
         return true;
       }

@@ -1,7 +1,8 @@
 // 「任务」页下半的定时任务：这段对话和下面各级对话的（猫窝看全部），按下级对话分组可收起；立即运行、暂停 / 恢复、去对话、看记录、删除。数据见 core/schedules.mjs
 // 删除一点就删，原处留一窄行「已删除 xxx · 撤销」；只记在这一页里，不管它的话下次打开就没了
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const post = async (u, data) => { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }); const j = await r.json().catch(() => ({})); if (!r.ok || j?.error) throw new Error(j?.error || '没成功'); return j; };
+const errOf = (r, j, fb = '没成功') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = async (u, data) => { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }); const j = await r.json().catch(() => ({})); if (!r.ok || j?.error) throw new Error(errOf(r, j, '没成功')); return j; };
 const getJson = u => fetch(u).then(r => (r.ok ? r.json() : null)).catch(() => null);
 const T = s => (window.catboxT ? window.catboxT(s) : s);
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -38,13 +39,20 @@ const go = id => { try { window.parent.postMessage({ catbox: 'go', id }, '*'); }
 // hides(编号)：这段对话的定时先不列（藏起了的无痕对话）
 export function mountSched(host, id, hides = () => false) {
   // gone：这一页里刚删的 { t, at }（at 是它在那段对话的定时里排第几），画成一窄行可以撤销
-  const logs = new Map(), gone = new Map();
+  const logs = new Map(), gone = new Map(), pending = new Map();
+  function paintBusy(button, active, label, busyLabel) {
+    button.disabled = !!active;
+    button.textContent = T(active === busyLabel ? busyLabel : label);
+    if (active === busyLabel) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+  }
   let menuOf = '';
   // 点别处或按 Esc 收起「管理」下拉
   const shut = () => { if (!menuOf) return; menuOf = ''; void draw(); };
   document.addEventListener('click', e => { if (!e.target.closest?.('.schedmenu')) shut(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') shut(); });
-  let names = new Map(), oops = '';
+  let names = new Map(), hiddenGroups = new Set(), oops = '';
+  const memFold = {};
   // 重画排队：正在画的时候又要画（点了按钮、服务那边说变了），等这一遍画完再画一遍，不同时画两遍叠出两份
   let drawing = null, again = false;
   function draw() {
@@ -54,7 +62,16 @@ export function mountSched(host, id, hides = () => false) {
   }
   async function drawOnce() {
     const [j, tree] = await Promise.all([getJson(`/api/schedules?id=${encodeURIComponent(id)}`), names.size ? null : getJson('/api/tree')]);
-    if (tree?.nodes) names = new Map(tree.nodes.map(n => [n.id, n.name]));
+    if (tree?.nodes) {
+      names = new Map(tree.nodes.map(n => [n.id, n.name]));
+      const byId = new Map(tree.nodes.map(n => [n.id, n]));
+      const isHid = nid => { for (let c = byId.get(nid), seen = new Set(); c && !seen.has(c.id); c = byId.get(c.parent)) { seen.add(c.id); if (c.hidden) return true; } return false; };
+      hiddenGroups = new Set(tree.nodes.filter(n => isHid(n.id)).map(n => n.id));
+      const f = readFold();
+      let changed = false;
+      for (const k of Object.keys(f)) if (hiddenGroups.has(k)) { delete f[k]; changed = true; }
+      if (changed) writeFold(f);
+    }
     if (j?.tasks) j.tasks = j.tasks.filter(t => !hides(t.owner));
     host.textContent = '';
     const head = el('div', 'gname');
@@ -83,10 +100,14 @@ export function mountSched(host, id, hides = () => false) {
     for (const [g, list] of groups) {
       let box = host;
       if (g) {
-        const d = el('details', 'sgroup'); d.open = !folded[g];
+        const isHidGroup = hiddenGroups.has(g);
+        const d = el('details', 'sgroup'); d.open = !(isHidGroup ? memFold[g] : folded[g]);
         const sum = el('summary'), nm = el('b', '', names.get(g) || list[0]?.ownerName || g); nm.translate = false;
         sum.append(nm, el('small', '', String(list.filter(t => !t.gone).length)));
-        d.ontoggle = () => { const f = readFold(); if (d.open) delete f[g]; else f[g] = 1; writeFold(f); };
+        d.ontoggle = () => {
+          if (isHidGroup) { if (d.open) delete memFold[g]; else memFold[g] = 1; return; }
+          const f = readFold(); if (d.open) delete f[g]; else f[g] = 1; writeFold(f);
+        };
         d.append(sum); host.append(d); box = d;
       }
       for (const t of list) (t.gone ? tomb : row)(t, box, g, j.tasks);
@@ -96,11 +117,17 @@ export function mountSched(host, id, hides = () => false) {
   function tomb(t, box) {
     const key = `${t.owner}/${t.id}`, r = el('div', 'sched gone');
     const nm = el('b', '', t.name); nm.translate = false;
-    const back = el('button', 'btn', '撤销'); back.type = 'button';
+    const back = el('button', 'btn'); back.type = 'button';
+    const label = '撤销', busyLabel = '撤销中…';
+    paintBusy(back, pending.get(key), label, busyLabel);
     back.onclick = async () => {
-      back.disabled = true; oops = '';
+      if (pending.has(key)) return;
+      pending.set(key, busyLabel);
+      paintBusy(back, busyLabel, label, busyLabel);
+      oops = '';
       try { await post('/api/schedules/save', { owner: t.owner, task: { id: t.id, name: t.name, when: t.when, ...(t.order != null ? { order: t.order } : {}), prompt: t.prompt, command: t.command, until: t.until, off: t.off, at: gone.get(key)?.at } }); gone.delete(key); }
       catch (err) { oops = T(err.message); }
+      finally { pending.delete(key); }
       await draw();
     };
     r.append(el('span', '', '已删除'), nm, back);
@@ -124,34 +151,52 @@ export function mountSched(host, id, hides = () => false) {
     toggle.setAttribute('aria-haspopup', 'menu'); toggle.setAttribute('aria-expanded', String(menuOf === key));
     const menu = el('div', 'schedmenu'); menu.setAttribute('role', 'menu'); menu.hidden = menuOf !== key;
     toggle.onclick = e => { e.stopPropagation(); menuOf = menuOf === key ? '' : key; void draw(); };
-    const act = (label, job, cls = '') => {
+    const act = (label, job, cls = '', busyLabel = '') => {
       const x = el('button', cls, label); x.type = 'button'; x.setAttribute('role', 'menuitem');
-      x.onclick = async e => { e.stopPropagation(); x.disabled = true; oops = ''; let keep = false; try { keep = await job() === 'keep'; } catch (err) { oops = T(err.message); } if (!keep) menuOf = ''; await draw(); };
+      if (busyLabel) paintBusy(x, pending.get(key), label, busyLabel);
+      x.onclick = async e => {
+        e.stopPropagation();
+        if (busyLabel && pending.has(key)) return;
+        if (busyLabel) {
+          pending.set(key, busyLabel);
+          paintBusy(x, busyLabel, label, busyLabel);
+        }
+        oops = '';
+        let keep = false;
+        try { keep = await job() === 'keep'; }
+        catch (err) { oops = T(err.message); }
+        finally { if (busyLabel) pending.delete(key); }
+        if (!keep && menuOf === key) menuOf = '';
+        await draw();
+      };
       menu.append(x);
     };
-    if (t.running) act('停止', () => post('/api/schedules/stop', { owner: t.owner, id: t.id }));
-    else act('立即运行', async () => { await post('/api/schedules/run', { owner: t.owner, id: t.id }); logs.set(key, ''); });
-    act(t.off ? '恢复' : '暂停', () => post('/api/schedules/toggle', { owner: t.owner, id: t.id, off: !t.off }));
+    if (t.running) act('停止', () => post('/api/schedules/stop', { owner: t.owner, id: t.id }), '', '停止中…');
+    else act('立即运行', async () => { await post('/api/schedules/run', { owner: t.owner, id: t.id }); if (!t.prompt) logs.set(key, ''); }, '', '运行中…');
+    act(t.off ? '恢复' : '暂停', () => post('/api/schedules/toggle', { owner: t.owner, id: t.id, off: !t.off }), '', t.off ? '恢复中…' : '暂停中…');
     if (t.prompt) act('去对话', async () => go(t.owner));
     else act(logs.has(key) ? '收起记录' : '记录', async () => { if (logs.has(key)) logs.delete(key); else logs.set(key, ''); });
     // 删除一点就删，原处留一窄行能撤销
     act('删除', async () => {
       const at = all.filter(x => x.owner === t.owner).findIndex(x => x.id === t.id);
       await post('/api/schedules/remove', { owner: t.owner, id: t.id });
+      logs.delete(key);
       gone.set(key, { t, at: Math.max(0, at) });
-    }, 'bad');
+    }, 'bad', '删除中…');
     acts.append(toggle, menu);
     if (!menu.hidden) requestAnimationFrame(() => { if (menu.getBoundingClientRect().bottom > innerHeight - 8) menu.classList.add('up'); });
     r.append(el('span', 'lamp'), what, acts);
-    if (logs.has(key)) {
+    if (t.prompt) logs.delete(key);
+    if (!t.prompt && logs.has(key)) {
       const wrap = el('div', 'schedlog'), pre = el('pre', 'schedpre'); pre.translate = false;
       pre.append(el('span', 'cb-loading inline'));
       getJson(`/api/schedules/log?owner=${encodeURIComponent(t.owner)}&id=${encodeURIComponent(t.id)}&run=${encodeURIComponent(logs.get(key))}`).then(res => {
         if (!res) { pre.textContent = T('没连上，稍后再试'); return; }
-        if (res.runs?.length > 1) {
+        const runs = (res.runs || []).filter(x => x.log);
+        if (runs.length > 1 || (res.running && runs.length > 0)) {
           const s = el('select');
           if (res.running) { const o = el('option', '', '正在跑'); o.value = res.run; s.append(o); }
-          for (const x of res.runs) { const o = el('option', '', `${T(atText(x.at))} ${x.ok ? '' : '✗ '}${x.summary ? T(x.summary) : ''}`.slice(0, 80)); o.value = x.log; s.append(o); }
+          for (const x of runs) { const o = el('option', '', `${T(atText(x.at))} ${x.ok ? '' : '✗ '}${x.summary ? T(x.summary) : ''}`.slice(0, 80)); o.value = x.log; s.append(o); }
           s.value = res.run; s.onchange = () => { logs.set(key, s.value); void draw(); }; wrap.prepend(s);
         }
         pre.textContent = res.text || (res.running ? '' : T('还没跑过')); pre.scrollTop = pre.scrollHeight;

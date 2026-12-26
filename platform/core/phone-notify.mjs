@@ -8,13 +8,13 @@ export const STEP_MS = 15000;
 const MAX_WAIT_S = 55;
 const cut = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const WORDS = {
-  zh: { app: '猫窝', idle: '空闲', bg: '后台在跑', thinking: '思考中', replying: '正在回复', ask: '等你回答', done: '干完了', error: '出错停下了', busy: n => `${n} 段对话在忙`, need: n => `${n} 段等你看`, sep: '：' },
-  en: { app: 'CatBox', idle: 'Idle', bg: 'Running in background', thinking: 'Thinking', replying: 'Replying', ask: 'Waiting for your answer', done: 'Finished', error: 'Stopped with an error', busy: n => `${n} chat${n === 1 ? '' : 's'} working`, need: n => `${n} chat${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} you`, sep: ': ' },
+  zh: { app: '猫窝', idle: '空闲', bg: '后台在跑', thinking: '思考中', replying: '正在回复', ask: '等你回答', done: '干完了', notice: '有事要看', error: '出错停下了', busy: n => `${n} 段对话在忙`, need: n => `${n} 段等你看`, sep: '：' },
+  en: { app: 'CatBox', idle: 'Idle', bg: 'Running in background', thinking: 'Thinking', replying: 'Replying', ask: 'Waiting for your answer', done: 'Finished', notice: 'Needs a look', error: 'Stopped with an error', busy: n => `${n} chat${n === 1 ? '' : 's'} working`, need: n => `${n} chat${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} you`, sep: ': ' },
 };
 // Markdown 记号去掉，通知里只剩字；表格在一行字里没法看，整张略过
 const plain = s => String(s || '').replace(/^\s*\|.*\|\s*$/gm, ' ').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*(#{1,6}|[-*>]|\d+\.)\s+/gm, '').replace(/[*`]/g, '');
 
-// list：[{ id, name, phase, doneAt, seenAt, bg }]；snapshot(id) 取整段对话；memo 是这个模块自己留的
+// list：[{ id, name, phase, doneAt, seenAt, bg, notice }]（notice：平台写的留痕，有它就不去读对话）；snapshot(id) 取整段对话；memo 是这个模块自己留的
 export async function digest({ list, snapshot, lang = 'zh', memo }) {
   const w = WORDS[lang] || WORDS.zh, busy = [], attention = [];
   const items = async id => (await snapshot(id).catch(() => null)) || null;
@@ -42,12 +42,12 @@ export async function digest({ list, snapshot, lang = 'zh', memo }) {
       continue;
     }
     // 干完了、出错停下：对话进程闲久了会被收掉、状态跟着没了，所以记着，直到看过、又开始干活或对话没了
-    if ((n.phase === 'done' || n.phase === 'error') && n.doneAt) memo.done.set(n.id, { at: n.doneAt, kind: n.phase });
+    if ((n.phase === 'done' || n.phase === 'error') && n.doneAt) memo.done.set(n.id, { at: n.doneAt, kind: n.notice ? 'notice' : n.phase, notice: n.notice });
     const last = memo.done.get(n.id);
     if (!last) continue;
     if (n.seenAt >= last.at) { memo.done.delete(n.id); continue; }
     const key = `${n.id}:${last.kind}:${last.at}`, say = w[last.kind];
-    attention.push({ key, id: n.id, title: `${n.name}${w.sep}${say}`, text: (await body(key, n.id, all => all.findLast(x => (last.kind === 'error' ? x?.k === 'note' : x?.k === 'ai') && x.text)?.text || '')) || say });
+    attention.push({ key, id: n.id, title: `${n.name}${w.sep}${say}`, text: cut(plain(last.notice), 240) || (await body(key, n.id, all => all.findLast(x => (last.kind === 'error' ? x?.k === 'note' : x?.k === 'ai') && x.text)?.text || '')) || say });
   }
   const live = new Set(attention.map(a => a.key));
   for (const k of memo.text.keys()) if (!live.has(k)) memo.text.delete(k);

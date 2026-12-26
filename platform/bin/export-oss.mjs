@@ -87,9 +87,9 @@ export function exportPack(m, dest, base = root) {
 export function exportSkill(name, dest, { skillsDir = process.env.CATBOX_SKILLS || path.join(root, 'skills'), book = path.join(homeDir(platformDir), 'skill-exports.json') } = {}) {
   const src = path.join(skillsDir, name), to = path.resolve(dest);
   if (!name || /[\\/]|^\.+$/.test(name) || !existsSync(src)) throw new Error(`找不到技能目录：${src}`);
-  const real = realpathSync(src), files = tracked(real, { others: false }).filter(f => !SKIP.test(f));
+  const real = realpathSync.native(src), files = tracked(real, { others: false }).filter(f => !SKIP.test(f));
   if (!files.length) throw new Error(`${src} 里没有 Git 跟踪的文件：先提交再导出`);
-  const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep), at = existsSync(to) ? realpathSync(to) : to;
+  const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep), at = existsSync(to) ? realpathSync.native(to) : to;
   if (inside(at, real) || inside(real, at)) throw new Error('导出目录不能和技能目录套在一起');
   let books = {}; try { books = JSON.parse(readFileSync(book, 'utf8')) || {}; } catch { /* 还没导出过 */ }
   const last = new Set(books[at] || []), there = existsSync(at) ? listFiles(at) : [], foreign = there.filter(f => !last.has(f));
@@ -97,7 +97,7 @@ export function exportSkill(name, dest, { skillsDir = process.env.CATBOX_SKILLS 
   for (const f of there) rmSync(path.join(at, f), { force: true });
   for (const f of files) place(path.join(real, f), path.join(at, f));
   mkdirSync(path.dirname(book), { recursive: true });
-  writeFileSync(book, JSON.stringify({ ...books, [realpathSync(at)]: files }));
+  writeFileSync(book, JSON.stringify({ ...books, [realpathSync.native(at)]: files }));
   return { dest: to, files: files.length, findings: scan(at) };
 }
 const listFiles = (dir, rel = '') => readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap(e => {

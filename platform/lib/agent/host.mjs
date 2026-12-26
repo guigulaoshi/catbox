@@ -16,7 +16,7 @@ import { RESTARTED, takeRestartBy } from '../start-plan.mjs';
 
 export const CUT_NOTE = '上次退出时这一轮被打断了，接着做';
 import { ACP_AGENTS } from './acp-agents.mjs';
-import { killTree, spawnCommand } from '../os.mjs';
+import { killTree, spawnCommand, strayNetPath } from '../os.mjs';
 import { sendFile } from '../send-file.mjs';
 
 // tune：给每段对话的看门参数（测试里调短）
@@ -60,6 +60,7 @@ export async function imageIn(want, roots) {
   // 先照字面找，没有再当成网址编码过的（空格写成 %20）找一次
   let plain = want;
   try { plain = decodeURIComponent(want); } catch { /* 名字里真有 % */ }
+  if (strayNetPath(want, roots) || strayNetPath(plain, roots)) return '';
   const real = await realpath(want).catch(() => realpath(plain)).catch(() => '');
   if (!real || !(await stat(real).catch(() => null))?.isFile()) return '';
   for (const r of roots.filter(Boolean)) { const top = await realpath(r).catch(() => ''); if (top && (real === top || real.startsWith(top + path.sep))) return real; }
@@ -218,9 +219,12 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
         if (starting.get(id)?.s !== s) { s.close(); throw new Error('对话已经关了'); }
         const nat = s.native();
         if (nat) Promise.resolve(onNative(id, spec.agent, nat, where.cwd || '')).catch(() => {});
-        // 版本比测过的旧：在对话里说一句
+        // 版本比测过的旧：在对话里说一句（已提示过的不再重复追加）
         if (!versions.has(spec.agent)) versions.set(spec.agent, Promise.resolve(version(spec.agent)).catch(() => ''));
-        versions.get(spec.agent).then(have => { const t = versionNote(spec.agent, have); if (t && s.phase !== 'gone') s.note(t); });
+        versions.get(spec.agent).then(have => {
+          const t = versionNote(spec.agent, have);
+          if (t && s.phase !== 'gone' && !s.snapshot().items.some(x => x.k === 'note' && x.text === t)) s.note(t);
+        });
         return s;
       }, e => {
         if (sessions.get(id) === s) sessions.delete(id);

@@ -1,4 +1,4 @@
-import { md, resolveRel, slug } from '../context/md.js';
+import { fileImgUrl, md, resolveRel, toHeading } from '../context/md.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -61,16 +61,22 @@ async function openFile(filePath) {
   box.className = '';
   // 换文件：先转圈，不留着上一份或空白
   box.replaceChildren(el('div', 'cb-loading'));
-  const j = await fetch(`/api/file/read?path=${encodeURIComponent(filePath)}`, { cache: 'no-store' })
-    .then(r => (r.ok ? r.json() : null))
-    .catch(() => null);
+  let res;
+  try {
+    res = await fetch(`/api/file/read?path=${encodeURIComponent(filePath)}`, { cache: 'no-store' });
+  } catch {
+    if (curPath !== filePath) return;
+    box.replaceChildren(el('div', 'blank', '没连上，稍后再试'));
+    return;
+  }
+  const j = await res.json().catch(() => null);
   if (curPath !== filePath) return;
-  // 没读到（连不上）不算「没有这个文件」
-  if (!j) { box.replaceChildren(el('div', 'blank', '没连上，稍后再试')); return; }
-  if (!j.exists) {
+  if (res.status === 404 || (j && j.exists === false)) {
     box.replaceChildren(el('div', 'blank', '找不到这个文件'));
     return;
   }
+  // 没读到（连不上）不算「没有这个文件」
+  if (!res.ok || !j) { box.replaceChildren(el('div', 'blank', '没连上，稍后再试')); return; }
   $('path').textContent = j.path;
   $('path').title = j.path;
   if (j.kind === 'image') {
@@ -98,24 +104,18 @@ async function openFile(filePath) {
   if (j.truncated) nodes.push(el('div', 'notice', '仅显示前 512 KB'));
   if (j.kind === 'markdown') {
     const m = el('div', 'md'); m.translate = false;
-    const outside = u => /^([a-z]+:|\/|#)/i.test(u);
-    const imgUrl = src => {
-      if (outside(src)) return src;
-      const abs = resolveRel(j.dir || '', src);
-      return abs ? `/api/file/read?raw=1&path=${encodeURIComponent(abs)}` : src;
-    };
-    m.innerHTML = md(j.text, imgUrl, { github: true });
+    m.innerHTML = md(j.text, fileImgUrl(j.dir || ''), { github: true });
     syncShots(m);
     for (const a of m.querySelectorAll('a[href]')) {
       const h = a.getAttribute('href') || '';
-      if (/^(https?|mailto):/i.test(h)) {
-        a.target = '_blank'; a.rel = 'noopener';
+      if (/^(?:https?|mailto|tel):/i.test(h)) {
+        if (/^tel:/i.test(h)) a.target = '_top';
+        else { a.target = '_blank'; a.rel = 'noopener'; }
       } else if (h.startsWith('#')) {
         // 页内目录：滚到那个标题（标题的锚点带 md- 前缀）
         a.onclick = e => {
           e.preventDefault();
-          let x = h.slice(1); try { x = decodeURIComponent(x); } catch { /* 原样 */ }
-          (document.getElementById(`md-${x}`) || document.getElementById(`md-${slug(x)}`))?.scrollIntoView({ block: 'start' });
+          toHeading(h.slice(1), m);
         };
       } else {
         a.onclick = e => {
@@ -131,6 +131,10 @@ async function openFile(filePath) {
     nodes.push(renderCode(j.text, j.ext, j.lines));
   }
   box.replaceChildren(...nodes);
+  const hashAt = filePath.lastIndexOf('#');
+  if (j.kind === 'markdown' && hashAt >= 0 && !j.path.endsWith(filePath.slice(hashAt))) {
+    toHeading(filePath.slice(hashAt + 1), box);
+  }
 }
 
 let copied = 0;

@@ -135,12 +135,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   process.stdout.write(b.subarray(0, 13), () => setImmediate(() => setTimeout(() => process.stdout.write(b.subarray(13)), 20)));
 });
 `;
-const stubborn = t => { const dir = mkdtempSync(path.join(tmpdir(), 'cb-qwen3-s-')); t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })); const script = path.join(dir, 'w.mjs'); writeFileSync(script, STUBBORN); return { dir, script, python: process.execPath, model: dir }; };
+const stubborn = () => { const dir = mkdtempSync(path.join(tmpdir(), 'cb-qwen3-s-')); const script = path.join(dir, 'w.mjs'); writeFileSync(script, STUBBORN); return { dir, script, python: process.execPath, model: dir }; };
 const until = async (ok, what) => { for (const end = Date.now() + 5000; !ok();) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 5)); } };
 
 test('Qwen3-ASR：旧进程迟到的退出不打掉新起的；一条出错不收进程；中文断在半个字也不乱码', async t => {
-  const o = stubborn(t), w = createQwen3AsrWorker({ ...o, reqTimeoutMs: 200 });
-  t.after(() => w.close());
+  const o = stubborn(), w = createQwen3AsrWorker({ ...o, reqTimeoutMs: 200 });
+  t.after(() => { w.close(); rmSync(o.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
   const got = await Promise.allSettled([w.transcribe('slow'), w.transcribe('b'), w.transcribe('c')]);
   assert.match(got[0].reason.message, /timeout/);
   assert.match(got[1].value, /^pid:/); assert.equal(got[1].value, got[2].value, '排着的在新进程里照常做完');
@@ -153,8 +153,8 @@ test('Qwen3-ASR：旧进程迟到的退出不打掉新起的；一条出错不�
 });
 
 test('Qwen3-ASR：对方断开就停：排着的不做，正在识别的收掉进程，还在起的留给下一条', async t => {
-  const o = stubborn(t), w = createQwen3AsrWorker(o), cut = () => new AbortController();
-  t.after(() => w.close());
+  const o = stubborn(), w = createQwen3AsrWorker(o), cut = () => new AbortController();
+  t.after(() => { w.close(); rmSync(o.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
   writeFileSync(path.join(o.dir, 'hold'), '');
   const a = cut(), first = w.transcribe('a', { signal: a.signal });
   await until(() => w.pid(), '开始起'); const pid = w.pid();
@@ -169,11 +169,11 @@ test('Qwen3-ASR：对方断开就停：排着的不做，正在识别的收掉�
 });
 
 test('语音转写器：并发里一条坏音频只有它自己回退；Qwen 到时限就回退，总时限在对话页放弃之前；对方断开不再回退', async t => {
-  const o = stubborn(t); let name = 'x';
+  const o = stubborn(); let name = 'x', q;
   const calls = [], run = async (cmd, a, opts) => { calls.push(cmd); if (cmd === 'whisper-cli') assert.ok(opts.signal instanceof AbortSignal); return cmd === 'whisper-cli' ? 'W' : ''; };
   const make = more => createVoiceTranscriber({ findQwen3: () => o, findWhisper: () => '/m/w.bin', runFile: run, workerFactory: x => { const w = createQwen3AsrWorker({ ...x, script: o.script }); return { ...w, transcribe: (wav, s) => w.transcribe(name, s) }; }, ...more });
   const v = make(), one = (n, opts) => { const real = name; name = n; return v.transcribe(Buffer.from('a'), 'audio/webm', opts).finally(() => { name = real; }); };
-  t.after(() => v.close());
+  t.after(() => { q?.close(); v.close(); rmSync(o.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
   assert.match(await one('ok'), /^pid:/);
   const pid = await one('ok');
   assert.equal(await one('bad'), 'W');
@@ -184,7 +184,7 @@ test('语音转写器：并发里一条坏音频只有它自己回退；Qwen 到
   assert.ok(!calls.slice(n).includes('whisper-cli'), '没人要了，不再回退');
   assert.ok(VOICE_TOTAL_MS < 90e3);
   name = 'slow';
-  const q = make({ qwenMs: 300 }); t.after(() => q.close());
+  q = make({ qwenMs: 300 });
   assert.equal(await q.transcribe(Buffer.from('a'), 'audio/webm'), 'W', '到时限就回退');
 });
 

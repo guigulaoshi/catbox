@@ -133,7 +133,7 @@ function render(tok, nodes) {
   const hid = hideOn() ? new Set(nodes.filter(n => n.hidden).map(n => n.id)) : new Set();
   const isAll = scopeId === 'catbox';
   const curNode = nodes.find(n => n.id === scopeId);
-  const nameOf = id => (id === '_other' ? '其他历史' : (nodes.find(n => n.id === id)?.name || id));
+  const nameOf = id => (id === '_other' ? '其他历史' : (nodes.find(n => n.id === id)?.name || (id === 'catbox' ? '猫窝' : id)));
   const daily = tok.daily || [];
   const weekly = tok.weekly || [];
   const monthly = tok.monthly || [];
@@ -276,6 +276,7 @@ function render(tok, nodes) {
   pies.append(donutChart('Agent 分布', agSlices, stat.total));
 
   // 饼图 2：项目分布（不显示「其他历史」，仅展示项目树内项目）
+  const isRoot = (id, label) => id === 'catbox' || label === '猫窝';
   let projSlices = [];
   if (mode !== 'all' && picked?.byTalk) {
     if (isAll) {
@@ -288,22 +289,22 @@ function render(tok, nodes) {
       }
       projSlices = [...grouped.entries()]
         .sort((a, b) => b[1] - a[1])
-        .map(([id, value]) => ({ label: nameOf(id), value, noTranslate: true }));
+        .map(([id, value]) => { const label = nameOf(id); return { label, value, noTranslate: !isRoot(id, label) }; });
     } else {
       projSlices = Object.entries(picked.byTalk)
         .filter(([id, v]) => id !== '_other' && !hid.has(id) && v?.total > 0)
         .sort((a, b) => b[1].total - a[1].total)
-        .map(([id, v]) => ({ label: nameOf(id), value: v.total, noTranslate: true }));
+        .map(([id, v]) => { const label = nameOf(id); return { label, value: v.total, noTranslate: !isRoot(id, label) }; });
     }
   } else if (isAll) {
     projSlices = nodes
       .filter(n => n.depth === 0 && !hid.has(n.id) && (tok.byId?.[n.id]?.tree?.total || 0) > 0)
-      .map(n => ({ label: n.name, value: tok.byId[n.id].tree.total, noTranslate: true }))
+      .map(n => ({ label: n.name, value: tok.byId[n.id].tree.total, noTranslate: !isRoot(n.id, n.name) }))
       .sort((a, b) => b.value - a.value);
   } else {
     projSlices = nodes
       .filter(n => !hid.has(n.id) && (n.id === scopeId || n.id.startsWith(`${scopeId}.`)) && (tok.byId?.[n.id]?.own?.total || 0) > 0)
-      .map(n => ({ label: n.name, value: tok.byId[n.id].own.total, noTranslate: true }))
+      .map(n => ({ label: n.name, value: tok.byId[n.id].own.total, noTranslate: !isRoot(n.id, n.name) }))
       .sort((a, b) => b.value - a.value);
   }
   const projTotal = projSlices.reduce((a, b) => a + b.value, 0);

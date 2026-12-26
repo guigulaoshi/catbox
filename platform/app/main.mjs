@@ -18,7 +18,7 @@ import { quitLines } from './quit.mjs';
 import { frameNav } from './nav-guard.mjs';
 import { createLang } from './lang.mjs';
 import { attachContextMenu } from './context-menu.mjs';
-import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit, tailFile } from './crash-watch.mjs';
+import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit, startLogs, tailFile } from './crash-watch.mjs';
 import { appToken, IS_MAC, makeTray, menuHead, nodeBin, nodeEnv, openExternal as openOut, packed, resolveRepoDir, retitle, runStart, userAgent, windowStyle } from './os-shell.mjs';
 import path from 'node:path';
 
@@ -37,8 +37,9 @@ const hostStore = createHostStore({
 // 试用版与无头测试固定连本机，不碰用户的远端主机清单
 const activeHost = () => ((STAGING || HEADLESS) ? hostStore.list().list[0] : hostStore.active());
 const isRemoteMode = () => !activeHost().local;
-const FAIL_URL = pathToFileURL(path.join(here, 'remote-fail.html')).href;
-const isFailPage = url => { const s = String(url || ''); return s === FAIL_URL || s.startsWith(`${FAIL_URL}?`) || s.startsWith(`${FAIL_URL}#`); };
+const FAIL_URL = pathToFileURL(path.join(here, 'remote-fail.html')).href, START_FAIL_URL = pathToFileURL(path.join(here, 'start-fail.html')).href;
+const isPage = (page, url) => { const s = String(url || ''); return s === page || s.startsWith(`${page}?`) || s.startsWith(`${page}#`); };
+const isStartFail = url => isPage(START_FAIL_URL, url), isFailPage = url => isPage(FAIL_URL, url) || isStartFail(url);
 const isActiveOrigin = url => {
   if (!isRemoteMode()) return local(url);
   try { return new URL(url).origin === activeHost().origin; } catch { return false; }
@@ -73,6 +74,8 @@ const upPort = p => new Promise(resolve => { const s = net.connect({ host: '127.
 const up = () => upPort(PORT);
 const CHAT_PORT = Number(process.env.CATBOX_CHAT_PORT || 4501);
 const breaker = createWindowBreaker();
+// 本机服务起了几次都没起来：停手、窗口里写明报错和日志在哪，等用户点重试；不自己接着起
+let startStuck = false;
 let restartingUntil = 0, watchTimer = null, watching = false, closeDesk = () => {};
 function notifyShell(title, body) {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch { /* ignore */ }
@@ -104,12 +107,13 @@ async function startWatchdog() {
     if (booting) return;
     watching = true;
     try {
+      if (startStuck) { if (await up()) { startStuck = false; void loadActiveHost(); } return; }
       for (const [p, kind, label, logName] of [
-        [PORT, 'main-server', `CatBox 主服务 (${PORT})`, 'main.log'],
-        [CHAT_PORT, 'chat-server', `CatBox 对话服务 (${CHAT_PORT})`, 'chat.log'],
+        [PORT, 'main-server', t(`CatBox 主服务 (${PORT})`, `CatBox main server (${PORT})`), 'main.log'],
+        [CHAT_PORT, 'chat-server', t(`CatBox 对话服务 (${CHAT_PORT})`, `CatBox chat server (${CHAT_PORT})`), 'chat.log'],
       ]) {
         if (quitting || isRemoteMode() || Date.now() < restartingUntil || isPlannedRestart(runtimeDir)) break;
-        if (await upPort(p)) continue;
+        if (await upPort(p)) { breaker.revive(kind); continue; }
         // 复查一次，避开瞬间抖动或刚发起的计划内重启
         await new Promise(r => setTimeout(r, 1500));
         if (quitting || isRemoteMode() || Date.now() < restartingUntil || isPlannedRestart(runtimeDir) || await upPort(p)) continue;
@@ -120,12 +124,12 @@ async function startWatchdog() {
         if (hit.shouldRestart) {
           logTo(app.getPath('userData'), `${label} 异常中断（10 分钟内第 ${hit.count} 次），自动拉起`);
           try { services(''); } catch { /* ignore */ }
-          void reportCrash({ kind, label, detail: `端口 ${p} 意外中断`, restarted: true, logTail: tail });
+          void reportCrash({ kind, label, detail: t(`端口 ${p} 意外中断`, `Port ${p} stopped unexpectedly`), restarted: true, logTail: tail, logFile });
           break; // 起停脚本会检查两项服务，一轮只叫一次
         } else {
           logTo(app.getPath('userData'), `${label} 连续异常中断 ${hit.count} 次，已熔断停止自动拉起`);
           notifyShell(t(`${label} 已熔断`, `CatBox service on port ${p} keeps crashing`), t(`10 分钟内连续异常退出 ${hit.count} 次，已停止自动拉起`, `It crashed ${hit.count} times in 10 minutes. Automatic restarts are off.`));
-          void reportCrash({ kind, label, detail: `端口 ${p} 连续意外中断，已熔断`, restarted: false, logTail: tail }, 3000);
+          void reportCrash({ kind, label, detail: t(`端口 ${p} 连续意外中断，已停止自动拉起`, `Port ${p} kept stopping unexpectedly. Automatic restarts are off`), restarted: false, logTail: tail, logFile }, 3000);
         }
       }
     } finally { watching = false; }
@@ -235,11 +239,14 @@ async function loadActiveHost({ pairPath = '', digits = '' } = {}) {
     if (booting || !(await up())) {
       await wc.loadURL(waiting()).catch(() => {});
       if (booting) await booting;
+      // 每 10 秒叫一次，30 秒里最多三次
       for (let i = 0; i < 150 && win && seq === navSeq && !(await up()); i++) {
         startServices();
         await new Promise(r => setTimeout(r, 200));
       }
+      if (win && seq === navSeq && !(await up())) { await showStartFail(wc); return; }
     }
+    startStuck = false;
     if (win && !wc.isDestroyed() && seq === navSeq) await wc.loadURL(HOME).catch(() => {});
     return;
   }
@@ -248,6 +255,21 @@ async function loadActiveHost({ pairPath = '', digits = '' } = {}) {
   pendingPin = digits ? { origin: cur.origin, digits } : null;
   await wc.loadURL(`${cur.origin}${pairPath || '/'}`).catch(() => {});
 }
+// 起不来的报错：主服务日志和起停输出的最后一段，哪份新用哪份在前
+async function startFailInfo() {
+  const files = [path.join(app.getPath('userData'), 'restart.log')];
+  try {
+    const repo = repoDir(), { homeDir } = await import(pathToFileURL(path.join(repo, 'lib', 'home.mjs')).href), logs = path.join(homeDir(repo), 'logs');
+    files.push(path.join(logs, 'main.log'), path.join(logs, 'main.err.log'));
+  } catch { /* 程序目录都读不到：只给起停输出 */ }
+  return startLogs(files);
+}
+async function showStartFail(wc) {
+  startStuck = true;
+  const { log, text } = await startFailInfo();
+  logTo(app.getPath('userData'), '本机服务起了几次都没起来，停止自动重试');
+  if (!wc.isDestroyed()) await wc.loadURL(`${START_FAIL_URL}?${new URLSearchParams({ log, err: text, lang: lang.cur })}`).catch(() => {});
+}
 // 本机服务停着时页面载不出来：回到「正在启动」等服务回来再载；一次只跑一份，这期间又没载成就再来一轮
 let healing = false, failed = false;
 async function healLocal() {
@@ -255,7 +277,7 @@ async function healLocal() {
   if (healing) return;
   healing = true;
   try {
-    while (failed && !quitting && win && !isRemoteMode()) {
+    while (failed && !startStuck && !quitting && win && !isRemoteMode()) {
       failed = false;
       await new Promise(r => setTimeout(r, 300));
       await loadActiveHost();
@@ -311,7 +333,8 @@ async function open() {
   wc.on('render-process-gone', (_, d) => {
     const hit = breaker.hit('renderer');
     if (hit.repeated) return;
-    const detail = `${d?.reason || 'unknown'}，code=${d?.exitCode ?? ''}`;
+    const detail = t(`${d?.reason || 'unknown'}，code=${d?.exitCode ?? ''}`, `${d?.reason || 'unknown'}, code=${d?.exitCode ?? ''}`);
+    const logFile = path.join(app.getPath('userData'), 'app.log');
     logTo(app.getPath('userData'), `渲染进程异常退出（${detail}；10 分钟内第 ${hit.count} 次）`);
     if (hit.shouldRestart) {
       setTimeout(() => { if (!wc.isDestroyed()) wc.reload(); }, 300);
@@ -319,7 +342,7 @@ async function open() {
       logTo(app.getPath('userData'), `渲染进程连续异常退出 ${hit.count} 次，已熔断停止自动重载`);
       notifyShell(t('CatBox 页面已熔断', 'The CatBox page keeps crashing'), t(`10 分钟内渲染进程连续崩溃 ${hit.count} 次，已停止自动刷新`, `It crashed ${hit.count} times in 10 minutes. Automatic reloads are off.`));
     }
-    void reportCrash({ kind: 'renderer', label: 'CatBox 渲染进程', detail, code: d?.exitCode ?? null, restarted: hit.shouldRestart, logTail: tailFile(path.join(app.getPath('userData'), 'app.log'), 1500) });
+    void reportCrash({ kind: 'renderer', label: t('CatBox 渲染进程', 'CatBox renderer'), detail, code: d?.exitCode ?? null, restarted: hit.shouldRestart, logTail: tailFile(logFile, 1500), logFile });
   });
   // 嵌在右栏的本机页面，有的不看 prefers-color-scheme，认的是 <html data-mode="dark"> 和 window.catboxTone（Cupcat那些页面）：载完和换皮肤时照平台的深浅告诉它们
   const toneJs = () => { const m = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'; return `(m => { try { const r = document.documentElement; if (m === 'dark') r.dataset.mode = 'dark'; else delete r.dataset.mode; window.__catboxTone = m; window.catboxTone?.(m); } catch {} })(${JSON.stringify(m)})`; };
@@ -439,10 +462,11 @@ else {
   process.on('uncaughtException', err => logTo(app.getPath('userData'), '主进程未捕获异常', err));
   process.on('unhandledRejection', err => logTo(app.getPath('userData'), '主进程未处理 Promise 拒绝', err));
   app.on('child-process-gone', (_, d) => {
-    const detail = `${d?.type || ''} ${d?.name || ''}：${d?.reason || 'unknown'}，code=${d?.exitCode ?? ''}`;
+    const detail = t(`${d?.type || ''} ${d?.name || ''}：${d?.reason || 'unknown'}，code=${d?.exitCode ?? ''}`, `${d?.type || ''} ${d?.name || ''}: ${d?.reason || 'unknown'}, code=${d?.exitCode ?? ''}`);
+    const logFile = path.join(app.getPath('userData'), 'app.log');
     logTo(app.getPath('userData'), `子进程异常退出（${detail}）`);
     if (d?.reason !== 'clean-exit' && !quitting) {
-      void reportCrash({ kind: `child:${d?.type || 'utility'}`, label: `CatBox 子进程（${d?.name || d?.type || 'utility'}）`, detail, code: d?.exitCode ?? null, restarted: true, logTail: tailFile(path.join(app.getPath('userData'), 'app.log'), 1500) });
+      void reportCrash({ kind: `child:${d?.type || 'utility'}`, label: t(`CatBox 子进程（${d?.name || d?.type || 'utility'}）`, `CatBox child process (${d?.name || d?.type || 'utility'})`), detail, code: d?.exitCode ?? null, restarted: true, logTail: tailFile(logFile, 1500), logFile });
     }
   });
   app.on('second-instance', (_event, _argv, _cwd, data) => {
@@ -532,6 +556,8 @@ else {
       void loadActiveHost();
       return { ok: true };
     });
+    // 起不来那一页：在访达、资源管理器里找到日志。只开平台自己那几份，不收页面给的路径
+    ipcMain.handle('catbox:start-log', async e => { if (!fromPage(e) || !isStartFail(e.senderFrame?.url || '')) return { ok: false }; const { log } = await startFailInfo(); if (log) shell.showItemInFolder(log); return { ok: !!log }; });
     // 页面要选目录：系统的选文件夹对话框，能新建文件夹；只答本机模式下的本机页面
     // 设置里的「重启猫窝」（页面上已经问过了）：本机服务在跑就停掉（绝不碰远端），退出后自己再打开，打开时照常全新起一套
     ipcMain.handle('catbox:relaunch', async e => {
@@ -563,7 +589,10 @@ else {
       }
       done({ responseHeaders: h });
     });
-    session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(isActiveOrigin(details.requestingUrl || wc.getURL())));
+    session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => {
+      const u = details.requestingUrl || wc.getURL();
+      done(isActiveOrigin(u) || (permission === 'clipboard-sanitized-write' && isStartFail(u)));
+    });
     // 右栏的框挪了、藏了、露了（外壳页面报的）：交给各个外壳程序（仅本机模式）
     ipcMain.on('catbox:frames', (e, list) => {
       if (isRemoteMode() || !fromPage(e) || e.senderFrame?.parent || !Array.isArray(list)) return;
@@ -586,6 +615,13 @@ else {
         try { if (b.match(url)) b.on(message, f); } catch (err) { logTo(app.getPath('userData'), `外壳程序处理 ${name} 出错`, err); }
       }
     });
+    // 跨端口本机子框（OOPIF）点击 mailto:/tel: 经此 IPC 复用同一白名单转交系统（严格限定 tel:/mailto:，不放宽白名单）
+    ipcMain.on('catbox:open-external', (e, url) => {
+      const u = String(url || '');
+      const from = e.senderFrame?.url || '';
+      if (!fromPage(e) || !e.senderFrame?.parent || !/^(?:tel|mailto):/i.test(u)) return;
+      if (frameNav({ url: u, from, main: false, origin: activeHost().origin, inside: isActiveOrigin }) === 'external') openExternal(u);
+    });
     setMenu();
     // 没有程序坞的系统：托盘里能把窗口找回来、能退出
     if (!HEADLESS) tray = makeTray({ Tray, Menu, nativeImage, icon: ICON, open: () => void open(), quit: () => app.quit(), t });
@@ -596,12 +632,14 @@ else {
     ensureScreenOverlay();
     void startWatchdog().catch(error => logTo(app.getPath('userData'), '服务看门狗没起来', error));
     if (bootCheck.unclean && !isRemoteMode()) {
+      const logFile = path.join(app.getPath('userData'), 'app.log');
       void reportCrash({
         kind: 'app-unclean-exit',
-        label: 'CatBox 桌面外壳',
-        detail: '上次未正常退出（可能崩溃或被强杀），本次重新启动',
+        label: t('CatBox 桌面外壳', 'CatBox desktop app'),
+        detail: t('上次未正常退出（可能崩溃或被强杀），本次重新启动', 'The app did not exit cleanly last time (it may have crashed or been killed) and has been restarted'),
         restarted: false,
-        logTail: tailFile(path.join(app.getPath('userData'), 'app.log'), 1500),
+        logTail: tailFile(logFile, 1500),
+        logFile,
       }, 30000);
     }
     void open();

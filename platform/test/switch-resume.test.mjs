@@ -204,3 +204,97 @@ test('对话页切换提示条 UI：等待切换、切换中与收起状态显�
     assert.match(en, /Codex GPT-5\.4/);
   } finally { await page.close(); srv.close(); }
 });
+
+test('跨 Agent 切换 reopen 返回 409 失败时：自动回滚原 Agent 与模型强度，并清除 switching 状态', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sw-fail-'));
+  let curAgent = 'claude';
+  const tunes = { claude: { model: 'opus', effort: 'high' } };
+  let handoff = null;
+  const switchingEvents = [];
+  const chat = {
+    term: async (what, o = {}) => {
+      if (what === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'v', kind: 'chat', agent: curAgent, phase: 'done' }] }) };
+      if (what === 'close') return { ok: true, json: async () => ({ held: false }) };
+      if (what === 'agent/snapshot') return { ok: true, json: async () => ({ agent: curAgent, native: 'nat-1', items: [{ k: 'me', text: '继续' }] }) };
+      if (what === 'agent/switching') { switchingEvents.push(o.body); return { ok: true, json: async () => ({ ok: true }) }; }
+      return { ok: false, json: async () => ({}) };
+    },
+    ensure: async () => ({ ok: false, status: 409, error: '目标 Agent 不可用' }),
+  };
+  const agents = {
+    names: async () => [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }],
+    choices: async a => ({ models: a === 'claude' ? [{ id: 'opus', name: 'Opus', efforts: ['high'] }] : [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['high'] }], efforts: ['high'] }),
+    shell: async a => {
+      const id = a || curAgent;
+      return { id, tune: tunes[id] || { model: id === 'claude' ? 'opus' : 'gpt-5.4', effort: 'high' } };
+    },
+    save: async () => {},
+  };
+  const store = {
+    find: async () => ({ id: 'v', title: '测试对话' }),
+    resolve: async () => ({ cwd: top }),
+    ownAgent: async () => curAgent,
+    ownTunes: async () => ({ ...tunes }),
+    setAgent: async (_id, a) => { curAgent = a; },
+    setTune: async (_id, a, t) => { tunes[a] = { ...t }; },
+    parkedOf: async () => ({}),
+    setHandoff: async (_id, h) => { handoff = h; },
+    doneHandoff: async () => { handoff = null; },
+  };
+  try {
+    const sw = createSwitch({ agents, chat, store, dir: top, wait: 0, holdMs: 30 });
+    await assert.rejects(
+      () => sw.move('v', 'codex', { model: 'gpt-5.4', effort: 'high' }),
+      /目标 Agent 不可用/,
+    );
+    assert.equal(curAgent, 'claude', '失败后回滚为原 Agent');
+    assert.deepEqual(tunes.claude, { model: 'opus', effort: 'high' }, '原 Agent 的模型与强度保持不变');
+    assert.equal(handoff, null, '失败后清除残留交接稿标记');
+    assert.ok(switchingEvents.some(e => e.state === 'switching'), '切换开始时曾推送 switching 状态');
+    assert.deepEqual(switchingEvents.at(-1), { clear: true }, '失败后必须清除 switching 状态');
+  } finally {
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});
+
+test('同 Agent 延后重开失败恢复旧模型，过时的失败不会影响随后确认的选择', async () => {
+  for (const replace of [false, true]) {
+    const original = { model: 'opus', effort: 'high' };
+    let tune = original, attempts = 0;
+    const oldEnsure = Promise.withResolvers(), retryStarted = Promise.withResolvers(), notes = [];
+    const agents = {
+      names: async () => [{ id: 'claude', name: 'Claude' }],
+      choices: async () => ({ models: ['opus', 'sonnet', 'haiku'].map(id => ({ id, name: id, efforts: ['high'] })) }),
+      shell: async agent => ({ id: agent || 'claude', tune: agent ? tune : original }),
+      save: async () => {},
+    };
+    const store = {
+      find: async () => ({ id: 'v' }), ownAgent: async () => 'claude', ownTunes: async () => ({ claude: tune }),
+      setTune: async (_id, _agent, value) => { tune = value; },
+    };
+    const response = body => ({ ok: true, json: async () => body });
+    const chat = {
+      term: async (action, opts) => {
+        if (action === 'sessions') return response({ sessions: [] });
+        if (action === 'close') return response({ held: attempts++ === 0, reason: 'bg' });
+        if (action === 'agent/switching') notes.push(opts.body);
+        return { ok: false };
+      },
+      ensure: async () => {
+        if (attempts > 2) return { ok: true };
+        retryStarted.resolve();
+        return oldEnsure.promise;
+      },
+    };
+    const sw = createSwitch({ agents, chat, store, dir: tmpdir(), wait: 0, holdMs: 1 });
+    const queued = await sw.retune('v', { model: 'sonnet', effort: 'high' });
+    assert.equal(queued.held, true);
+    await until(() => attempts === 2, '等待回调开始重开');
+    await retryStarted.promise;
+    if (replace) await sw.choose('v', { agent: 'claude', model: 'haiku', effort: 'high' });
+    oldEnsure.resolve({ ok: false, status: 409, error: '目标模型启动失败' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(tune, replace ? { model: 'haiku', effort: 'high' } : original);
+    assert.deepEqual(notes, replace ? [] : [{ clear: true }]);
+  }
+});

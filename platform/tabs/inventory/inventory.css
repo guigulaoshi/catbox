@@ -1,6 +1,6 @@
 /* 「存储」页：上面磁盘还剩多少，下面平台、各项目一段一段，段里分组，一行一样：名字、干什么的、多大、能不能删 */
-:root { --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #6a4ce2; --s5: #ee7fac; --s6: #008a17; --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-deep: #fde9b0; --bad: #d64541; color-scheme: light dark; }
-@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; --honey-deep: #5b4a1c; --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #9887ef; --s5: #e24d8b; --s6: #0aac23; } }
+:root { --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #6a4ce2; --s5: #ee7fac; --s6: #008a17; --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-deep: #fde9b0; --bad: #c62828; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; --honey-deep: #5b4a1c; --bad: #f87171; --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #9887ef; --s5: #e24d8b; --s6: #0aac23; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
 main { padding: 18px 22px 48px; max-width: 760px; }
@@ -12,9 +12,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sub { margin: 2px 0 0; color: var(--mute); font-variant-numeric: tabular-nums; }
 .again { flex: none; height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); white-space: nowrap; }
 .again:hover { border-color: var(--honey); }
-.again.busy { position: relative; color: transparent; }
-.again.busy .cb-loading { position: absolute; inset: 0; margin: auto; justify-content: center; }
 .again:disabled { color: var(--mute); cursor: default; border-color: var(--line); }
+.again.busy, .again.busy:disabled { position: relative; color: transparent; }
+.again.busy .cb-loading { position: absolute; inset: 0; margin: auto; justify-content: center; }
 .owner { margin: 26px 0 10px; display: flex; align-items: baseline; gap: 10px; font-size: 17px; font-weight: 700; }
 .owner:first-child { margin-top: 0; }
 .owner small, .gname small { color: var(--mute); font-weight: 500; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -29,7 +29,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .row .size { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .row .drop { height: 24px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); font-size: 12px; white-space: nowrap; }
 .row .drop:hover { border-color: var(--bad); color: var(--bad); }
-.row .drop.sure, .row .drop.sure:hover { border-color: var(--bad); background: var(--bad); color: #fff; font-weight: 600; }
+.row .drop.sure, .row .drop.sure:hover { border-color: var(--bad); background: var(--bad); color: var(--paper); font-weight: 600; }
 .wait { color: var(--mute); }
 .pies { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 18px 22px; margin-top: 16px; }
 .pie { margin: 0; min-width: 0; }

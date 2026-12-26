@@ -76,6 +76,56 @@ test('对话里的 Markdown（marked）：列表按缩进保留层级，编号�
   assert.match(md0('> 小王，发你：\n>\n> 1. 链接：https://a.com'), /^<div class="quotebox" data-copy="小王，发你：\n\n1\. 链接：https:\/\/a\.com"><blockquote>/);
 });
 
+test('对话里的 Markdown：脚注与 HTML 注释、HTML 块配合不露反斜杠，不破坏行内样式，不误伤代码和未定义脚注', async () => {
+  await import('../web/vendor/marked.umd.js');
+  const a = src.indexOf('const esc ='), b = src.indexOf('// —— 复制按钮');
+  const md0 = new Function('q', 'window', `${src.slice(a, b)}; return md;`)('?id=p', globalThis);
+  const md = t => md0(t).replace(/\n/g, '');
+  // 行首 HTML 注释 + 正文 + HTML 注释 + 脚注：无注释、无反斜杠
+  assert.equal(
+    md('<!-- 隐藏注释A -->正文前面<!-- 隐藏注释B -->正文后面[^1]\n\n[^1]: 这是脚注 1 的解释说明。'),
+    '<p>正文前面正文后面[1]</p><p>[1] 这是脚注 1 的解释说明。</p>',
+  );
+  // 行首单行/多行 HTML 注释 + Markdown 语法：不被拖成 HTML Block，加粗与链接正常渲染
+  assert.equal(
+    md('<!-- 注释 -->**加粗**和[链接](https://a.com)'),
+    '<p><strong>加粗</strong>和<a href="https://a.com" target="_blank" rel="noreferrer">链接</a></p>',
+  );
+  assert.equal(
+    md('<!-- 多行\n注释 -->正文**强调**[^1]\n\n[^1]: 说明'),
+    '<p>正文<strong>强调</strong>[1]</p><p>[1] 说明</p>',
+  );
+  // 注释里夹反引号不影响剥离
+  assert.equal(
+    md('<!-- `code` -->正文[^1]\n\n[^1]: 说明'),
+    '<p>正文[1]</p><p>[1] 说明</p>',
+  );
+  // HTML 块内脚注不露反斜杠、不出现转义实体
+  assert.equal(
+    md('<div>正文[^1]</div>\n\n[^1]: 说明'),
+    '&lt;div&gt;正文[1]&lt;/div&gt;<p>[1] 说明</p>',
+  );
+  // 普通段落、列表、引用块（含 data-copy）里的脚注正常显示为 [1]，且不触发同名引用链接
+  const mixed = md0('段落[^1]\n\n- 列表[^1]\n\n> 引用[^1]\n\n[1]: https://example.com\n\n[^1]: 来源');
+  assert.match(mixed, /<p>段落\[1\]<\/p>/);
+  assert.match(mixed, /<li>列表\[1\]<\/li>/);
+  assert.match(mixed, /data-copy="引用\[1\]"/);
+  assert.match(mixed, /<blockquote>\n?<p>引用\[1\]<\/p>/);
+  assert.doesNotMatch(mixed, /example\.com/, '脚注不触发同名 Markdown 引用链接');
+  assert.doesNotMatch(mixed, /\\\[1\\\]/, '任何上下文都不露反斜杠');
+  // 行内代码（含双反引号嵌套单反引号）与围栏代码块里的脚注和注释原样保留
+  const code = md0('行内 `[^1]` 与 ``a `[^1]` b`` 与 `<!-- 留着 -->`\n\n```html\n<!-- 留着 -->\n[^1]\n```\n\n[^1]: 来源');
+  assert.match(code, /<code>\[\^1\]<\/code>/);
+  assert.match(code, /<code>a `\[\^1\]` b<\/code>/);
+  assert.match(code, /<code>&lt;!-- 留着 --&gt;<\/code>/);
+  assert.match(code, /<pre><code>&lt;!-- 留着 --&gt;\n\[\^1\]<\/code><\/pre>/);
+  // 未定义脚注原样保留，注释里的假定义不算已定义
+  assert.equal(
+    md('未定义[^unknown] 与假定义[^fake]\n\n<!-- [^fake]: 注释里的定义 -->'),
+    '<p>未定义[^unknown] 与假定义[^fake]</p>',
+  );
+});
+
 test('模型下拉标签一律带强度，没有强度的模型只写名字', () => {
   const a = src.indexOf('const { EFFORT'), b = src.indexOf('function drawPick()');
   const body = src.slice(a, b).replace(/^const vendorBox[^\n]*\n/m, '').replace(/^const opt = [^\n]*\n/m, '');
@@ -585,4 +635,141 @@ test('快捷回复：名字里带字母的选项（B 站、A 股）不当成编�
 test('快捷回复：确认问句后面只跟一条列表项，确认按钮照出；两条以上连着的列表不抽一条当确认题', () => {
   assert.deepEqual(opts('改好了，要不要现在推送？\n- 推之前我会再跑一遍测试'), [YN]);
   assert.deepEqual(opts('我改好了。\n- 要不要现在推送？\n- 不急的话明天再说'), []);
+});
+
+test('快捷回复：引号内问号不算题干问句，无字母子项里的数字比例（3:4 / 16:9）不被劈开（FP-1）', () => {
+  // 题干里的问号在引号中，下面要点不是选项
+  const quotedQ = [
+    '改完两处：',
+    '1. 按钮文案改成「怎么用？」',
+    '   - 悬停时展开帮助卡片。',
+    '   - 点击外部自动收起。',
+  ].join('\n');
+  assert.deepEqual(quickRepliesFor(quotedQ), []);
+
+  // 真正的问句题干下，数字比例 3:4 / 16:9 完整保留，不劈成「3」「16」
+  const ratioQ = [
+    '1. 封面比例选哪个？',
+    '   - 3:4 竖版封面。',
+    '   - 16:9 横版：适合宽屏展示',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(ratioQ)), [
+    ['封面比例选哪个', ['3:4 竖版封面', '16:9 横版']],
+  ]);
+});
+
+test('快捷回复：开放题含「哪几 / 其中几」不拆成选项芯片（FP-2）', () => {
+  assert.deepEqual(quickRepliesFor('全部加上，还是去掉哪几号？'), []);
+  assert.deepEqual(quickRepliesFor('全部保留，还是只留其中几个？'), []);
+});
+
+test('快捷回复：嵌套多题中的批量确认项降级为「可以 / 先不要」，带推荐的照常单选（FP-3）', () => {
+  const mixed = [
+    '1. **以下几项要不要一起执行？**',
+    '   - A. 清理过期缓存',
+    '   - B. 重建本地索引',
+    '2. **监听端口用哪个？**',
+    '   - A（推荐）. 8080',
+    '   - B. 9090',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(mixed)), [
+    ['以下几项要不要一起执行', ['可以', '先不要']],
+    ['监听端口用哪个', ['A：8080*', 'B：9090']],
+  ]);
+
+  // 子项有推荐标记时，仍按单选处理
+  const withRec = [
+    '1. **上面这些要不要全部执行？**',
+    '   - A（推荐）. 全部执行并归档',
+    '   - B. 仅清理缓存',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(withRec)), [
+    ['上面这些要不要全部执行', ['A：全部执行并归档*', 'B：仅清理缓存']],
+  ]);
+});
+
+test('快捷回复：仅末条编号项下挂同缩进字母子项时退回扁平提取（Q-1）', () => {
+  const flatAfterList = [
+    '已完成两项准备：',
+    '1. 整理好配置文件',
+    '2. 补齐了回归用例',
+    '下一步选哪个？',
+    '- A（推荐）：立即发布',
+    '- B：先观察一天',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(flatAfterList)), [
+    ['', ['选 A：立即发布*', '选 B：先观察一天']],
+  ]);
+
+  // 前面两条纯陈述编号项紧跟同缩进字母选项（中间无问句，末行提问）：退回扁平选项而非挂到第 2 项下
+  const sameInd = [
+    '1. 配置文件已就绪',
+    '2. 回归用例已补齐',
+    '- A：立即发布',
+    '- B：先观察一天',
+    '你选哪个？',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(sameInd)), [
+    ['', ['选 A：立即发布', '选 B：先观察一天']],
+  ]);
+});
+
+test('快捷回复：首段加粗仅为单字母/单数字序号时跳过、取后续正文（Q-2）', () => {
+  const text = [
+    '有两个方案：',
+    '1. **A.** 保留旧结构',
+    '2. **B.** 切换新结构',
+    '你选哪个？',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text)), [
+    ['', ['选 1：保留旧结构', '选 2：切换新结构']],
+  ]);
+});
+
+test('快捷回复：人称反转支持副词前缀与短句内「帮/给/替你」（Q-3）', () => {
+  const sends = t => quickRepliesFor(t).flatMap(g => g.options.map(o => o.send));
+  assert.deepEqual(sends('要我先帮你备份，还是直接给你覆盖？'), ['先帮我备份', '直接给我覆盖']);
+  assert.deepEqual(sends('改完顺便替你跑一遍测试，或者你自己跑？'), ['改完顺便替我跑一遍测试', '你自己跑']);
+});
+
+test('快捷回复：标题前缀编号题（### 1.）与末尾纯分隔线不计入附注行数（FN-1）', () => {
+  const text = [
+    '### 1. 配色用哪套？',
+    '- A（推荐）：浅色方案',
+    '- B：深色方案',
+    '### 2. 字体用哪套？',
+    '- A（推荐）：无衬线',
+    '- B：等宽字体',
+    '---',
+    '选好后我立刻应用。',
+    '改完会自动刷新预览。',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text)), [
+    ['配色用哪套', ['A：浅色方案*', 'B：深色方案']],
+    ['字体用哪套', ['A：无衬线*', 'B：等宽字体']],
+  ]);
+});
+
+test('快捷回复：分号后紧跟「还是 / 或者」保留前半选项（FN-2）', () => {
+  assert.deepEqual(opts('先发这一版；还是做完再发？'), [['先发这一版', '做完再发']]);
+  assert.deepEqual(opts('背景说明：保留旧接口; 或者直接切新接口？'), [['保留旧接口', '直接切新接口']]);
+});
+
+test('快捷回复：「能不能」出确认、「哪种 / 哪一步 / 选一项」触发方案选择（FN-3）', () => {
+  assert.deepEqual(opts('现在能不能直接合并到主分支？'), [YN]);
+  assert.deepEqual(show(quickRepliesFor('1. 改接口\n2. 改界面\n先做哪一步')), [['', ['选 1：改接口', '选 2：改界面']]]);
+  assert.deepEqual(show(quickRepliesFor('1. 方案甲\n2. 方案乙\n选一项告诉我')), [['', ['选 1：方案甲', '选 2：方案乙']]]);
+  assert.deepEqual(show(quickRepliesFor('1. 紧凑布局\n2. 宽松布局\n你看哪种合适')), [['', ['选 1：紧凑布局', '选 2：宽松布局']]]);
+});
+
+test('快捷回复：末尾旁白行（*(另：/（另/注：）及 100 字以内附注允许回退看上一行确认问句（FN-5）', () => {
+  assert.deepEqual(opts(
+    '现在要不要把改动推送到远端？\n*(另：本次改动只涉及前端样式与单元测试，不影响任何后台常驻服务，也不需要重启现有守护进程，推送前会自动跑完一轮全部回归用例确保零失败，耗时约三十秒，你也可以先在本地预览页再看一眼。)*',
+  ), [YN]);
+  assert.deepEqual(opts(
+    '要不要顺手把旧备份清理掉？\n注：清理只会移除三十天前的临时归档，不会影响最近七天的增量快照和当前工作目录中的任何文件。',
+  ), [YN]);
+  assert.deepEqual(opts(
+    '现在开始导出吗？\n导出过程大约需要两分钟，期间会在临时目录生成校验包并自动比对清单，全部通过后再提示你进行下一步操作，中间无需人工干预。',
+  ), [YN]);
 });

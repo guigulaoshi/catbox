@@ -14,13 +14,13 @@ import { codeStamp, recordTestRun, testHome } from '../core/dev.mjs';
 import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, calmMedian, consumePendingRun, findPendingRun, patchStamp, platformTouched, templateTests } from '../core/test-plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const main = (() => { try { return realpathSync(path.resolve(root, execFileSync('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim(), '..')); } catch { return root; } })();
+const main = (() => { try { return realpathSync.native(path.resolve(root, execFileSync('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim(), '..')); } catch { return root; } })();
 const [name, ...flags] = process.argv.slice(2);
 if (!name || name.startsWith('-') || /[\\/]|^\.\.?$/.test(name) || name.includes('..')) { console.error('用法：worktree-done.mjs <名> [--no-merge] [--no-test]'); process.exit(2); }
 const wt = path.join(main, '.worktrees', name);
 if (!existsSync(wt)) { console.error(`没有这个工作树：${wt}`); process.exit(1); }
 const git = (...a) => execFileSync('git', ['-C', main, '-c', 'core.quotePath=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const real = p => { try { return realpathSync(p); } catch { return p; } };
+const real = p => { try { return realpathSync.native(p); } catch { return p; } };
 const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
 const wtReal = real(wt), wtN = norm(wt), wtRealN = norm(wtReal);
 const inside = p => { const n = norm(p); return !!n && (n === wtN || n === wtRealN || n.startsWith(`${wtN}/`) || n.startsWith(`${wtRealN}/`)); };

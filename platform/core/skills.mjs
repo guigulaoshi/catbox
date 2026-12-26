@@ -6,6 +6,7 @@
 // POST /api/skills/sync → 同步共享技能软链到三家 Agent（主服务开机和技能目录变了时也自动同步）；
 // POST /api/skills/remove → 把共享技能目录挪进废纸篓并清掉三家软链。
 import { lstat, mkdir, readdir, readFile, readlink, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { SANDBOX_CSP } from '../lib/csp.mjs';
 import { linkDir } from '../lib/os.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -394,7 +395,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     if (!real || !real.startsWith(root + path.sep) || !/\.md$/i.test(real)) throw new Error('没有这份文件');
     const st = await stat(real);
     if (!st.isFile() || st.size > 1024 * 1024) throw new Error('没有这份文件');
-    return { src, rel: path.relative(root, real), text: await readFile(real, 'utf8') };
+    return { src, rel: path.relative(root, real), dir: path.dirname(real), text: await readFile(real, 'utf8') };
   }
   const shown = dir => { const h = homedir(); const d = path.resolve(dir); return d === h || d.startsWith(h + path.sep) ? `~${d.slice(h.length)}` : d; };
   // 简介 README：优先找开源根（oss/root，含 GitHub 同款配图与中英双版），其次找包根/模板根目录
@@ -640,7 +641,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const tag = etagOf(buf);
       if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
       const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
-      if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      if (ext === '.svg') headers['Content-Security-Policy'] = SANDBOX_CSP;
       res.writeHead(200, headers);
       res.end(buf);
       return true;
@@ -669,7 +670,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const tag = etagOf(buf);
       if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
       const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
-      if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      if (ext === '.svg') headers['Content-Security-Policy'] = SANDBOX_CSP;
       res.writeHead(200, headers);
       res.end(buf);
       return true;

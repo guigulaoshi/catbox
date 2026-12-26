@@ -117,3 +117,51 @@ test('文档页头一次就读不到：说没连上、给重试，不一直转�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('简介页：/api/compat 与 /api/files/scopes 挂起时不阻塞头部、页面与文档列表首屏渲染，返回后独立填入', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const f = await fixture(), home = path.join(f.top, 'home'), nest = path.join(f.chats, '猫窝');
+  await mkdir(home, { recursive: true });
+  await mkdir(nest, { recursive: true });
+  await writeFile(path.join(nest, 'AGENTS.md'), '# 猫窝\n\n## 规范\n\n- 稳步推进\n');
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: f.chats, catboxDir: nest, skillsDir: f.skills, templatesDir: path.join(f.root, 'templates'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const page = await browser.newPage({ viewport: { width: 900, height: 900 } });
+  let releaseCompat, releaseScopes;
+  const heldCompat = new Promise(r => { releaseCompat = r; });
+  const heldScopes = new Promise(r => { releaseScopes = r; });
+  await page.route('**/api/compat', async r => {
+    await heldCompat;
+    await r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        hosts: [{ id: 'catbox', name: 'CatBox' }],
+        templates: [{ id: 'demo', name: '示例模板', hosts: [{ id: 'catbox', status: 'ok', tested: '2026-12-26', issues: '' }] }],
+        caps: { chat: '对话' },
+        agents: [{ name: 'Claude', status: 'ok', tested: '2026-12-26', caps: { chat: true }, notes: '' }],
+      }),
+    });
+  });
+  await page.route('**/api/files/scopes*', async r => { await heldScopes; await r.continue(); });
+  try {
+    await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=catbox&lang=zh`);
+    // /api/compat 和 /api/files/scopes 仍挂起：简介头部/README、页面列表、本级文档列表已立刻渲染，兼容区显示转圈
+    await page.waitForFunction(() => document.querySelectorAll('#tabs .row').length > 0 && document.querySelectorAll('#levels details').length > 0, null, { timeout: 5000 });
+    await page.waitForSelector('#compat:not([hidden]) .cb-loading', { timeout: 5000 });
+    assert.equal(await page.$eval('#compat-head', e => e.hidden), false, '兼容标题可见');
+    assert.equal(await page.$eval('#head', e => !e.querySelector('.cb-loading')), true, '首屏头部不在转圈等待 /api/compat');
+    // 放行 /api/compat 与 /api/files/scopes：兼容总表独立填入，转圈消失
+    releaseCompat();
+    releaseScopes();
+    await page.waitForFunction(() => document.querySelectorAll('#compat table.cbt').length === 2 && !document.querySelector('#compat .cb-loading'), null, { timeout: 5000 });
+    assert.match(await page.textContent('#compat'), /示例模板/);
+  } finally {
+    releaseCompat?.();
+    releaseScopes?.();
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(f.top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

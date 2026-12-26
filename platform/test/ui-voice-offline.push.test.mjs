@@ -70,6 +70,8 @@ test('离线加附件：没传上去的连上了自动再传；按发送时有�
     await page.evaluate(() => window.postMessage({ catbox: 'offline', on: true }, '*'));
     await page.setInputFiles('#filein', { name: '票.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 票') });
     await page.waitForSelector('#pics .pic[data-bad]');
+    const retryCard = await page.$eval('#pics .pic[data-bad]', e => ({ bad: e.dataset.bad, retry: e.dataset.retry || '', cursor: getComputedStyle(e).cursor }));
+    assert.deepEqual(retryCard, { bad: '1', retry: '1', cursor: 'pointer' }, '断网失败卡片具备可重试标识与手型光标');
     // 断网一下子又好（外壳没判离线）：按发送先再传，还没传上就不发
     await page.evaluate(() => window.postMessage({ catbox: 'offline', on: false }, '*'));
     await page.waitForFunction(() => !document.querySelector('#pics .pic[data-wait]'));
@@ -119,6 +121,12 @@ test('附件服务器明说不收（太大）：说出原因、不再重传；�
     await page.waitForSelector('#filein', { state: 'attached' });
     await page.setInputFiles('#filein', { name: '视频.mp4', mimeType: 'video/mp4', buffer: Buffer.from('fake') });
     await page.waitForSelector('#pics .pic[data-bad]');
+    const rejectedCard = await page.$eval('#pics .pic[data-bad]', e => ({ bad: e.dataset.bad, retry: e.dataset.retry || '', cursor: getComputedStyle(e).cursor, after: getComputedStyle(e, '::after').content, title: e.title }));
+    assert.equal(rejectedCard.bad, '1');
+    assert.equal(rejectedCard.retry, '', '413 拒收卡片不标可重试');
+    assert.notEqual(rejectedCard.cursor, 'pointer', '413 拒收卡片不显示手型光标');
+    assert.equal(rejectedCard.after, 'none', '413 拒收卡片不显示重试箭头');
+    assert.match(rejectedCard.title, /文件太大/, '悬停提示出错原因');
     for (let i = 0; i < 20 && !dialogs.length; i++) await page.waitForTimeout(100);
     assert.deepEqual(dialogs, ['文件太大（最多 2 GB）'], '说出原因');
     await page.fill('#text', '看看这个');
@@ -259,8 +267,8 @@ test('Agent 回话里的脚注（[^1] 和底下的「[^1]: 来源」）：内容
   } finally { await page.close(); srv.close(); }
 });
 
-test('Agent 回话里 ```` 套着 ``` 的代码块：里面的原样不动；HTML 注释不显示', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
-  const text = '````markdown\n```js\n![别动](/tmp/a b.png) [^1]\n```\n````\n\n<!-- 写给自己的注释 -->\n\n正文[^1]\n\n[^1]: 来源';
+test('Agent 回话里 ```` 套着 ``` 的代码块：里面的原样不动；HTML 注释不显示，同行脚注与加粗、HTML 块内脚注正常', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const text = '````markdown\n```js\n![别动](/tmp/a b.png) [^1]\n```\n````\n\n<!-- 写给自己的注释 -->\n\n<!-- a --> 中间可见 <!-- b -->**加粗**[^1]\n\n<div>块内[^1]</div>\n\n正文[^1] 与 `[^1]` 与 [^unknown]\n\n[^1]: 来源';
   const srv = await chatPageServer(async (req, res, p) => {
     if (p === '/api/chat/list') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ chats: [{ id: 'x', name: 'x' }] })); }
     if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
@@ -274,7 +282,15 @@ test('Agent 回话里 ```` 套着 ``` 的代码块：里面的原样不动；HTM
     assert.equal(await page.$eval('.ai pre', e => e.textContent), '```js\n![别动](/tmp/a b.png) [^1]\n```');
     const body = await page.$eval('.ai .aibody', e => e.innerText);
     assert.doesNotMatch(body, /注释/);
-    assert.match(body, /正文\[1\]/);
+    assert.doesNotMatch(body, /<!--/);
+    assert.doesNotMatch(body, /\\\[1\\\]/, '脚注不露反斜杠');
+    assert.match(body, /中间可见\s*加粗\[1\]/);
+    assert.equal(await page.$eval('.ai .aibody strong', e => e.textContent), '加粗');
+    assert.match(body, /<div>块内\[1\]<\/div>/);
+    assert.match(body, /正文\[1\] 与 \[\^1\] 与 \[\^unknown\]/);
+    const copyStyle = await page.$eval('.ai .codebox .copybtn', e => { const s = getComputedStyle(e); return { opacity: s.opacity, boxShadow: s.boxShadow }; });
+    assert.equal(copyStyle.opacity, '1', '代码块复制按钮底色不透明');
+    assert.match(copyStyle.boxShadow, /7px 0px 0px 2px/, '代码块复制按钮右侧阴影遮住 7px 缝隙');
   } finally { await page.close(); srv.close(); }
 });
 
@@ -305,12 +321,11 @@ test('手机上左右滑着看一张宽表：滚到头也不顺带切栏；表�
       await page.waitForFunction(() => window.__probe === 1);
       return page.evaluate(() => window.__sw.splice(0));
     };
-    const t = await fr.$eval('.ai .tblin', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2, room: e.scrollWidth - e.clientWidth }; });
-    assert.ok(t.room > 20, '表比屏幕宽');
+    // 只剩 120 像素没滚：手指划的 250 像素自己就够到头，不靠松手后的惯性（机器忙时没有惯性）
+    const t = await fr.$eval('.ai .tblin', e => { e.scrollTo({ left: Math.max(0, e.scrollWidth - e.clientWidth - 120), behavior: 'instant' }); const r = e.getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2, room: e.scrollWidth - e.clientWidth - e.scrollLeft }; });
+    assert.ok(t.room > 20, '右边还有没滚到的');
     assert.deepEqual(await swipe(t.x, t.y), [], '这一滑在滚表，滚到头也不切栏');
-    // 松手后表还会顺势滑一段：等它滚到头（下一滑要从头上开始）
-    await fr.waitForFunction(() => { const e = document.querySelector('.ai .tblin'); return e.scrollLeft + e.clientWidth >= e.scrollWidth - 2; });
-    assert.ok(await fr.$eval('.ai .tblin', e => e.scrollLeft > 20), '表滚过去了');
+    await fr.waitForFunction(() => { const e = document.querySelector('.ai .tblin'); return e.scrollLeft + e.clientWidth >= e.scrollWidth - 2; });   // 下一滑要从头上开始
     assert.deepEqual(await swipe(t.x, t.y), ['next'], '表已经在头上，再滑才切栏');
     const p = await fr.$eval('.ai p', e => { const r = e.getBoundingClientRect(); return { x: r.x + r.width - 20, y: r.y + r.height / 2 }; });
     assert.deepEqual(await swipe(p.x, p.y), ['next'], '正文上滑照样切栏');

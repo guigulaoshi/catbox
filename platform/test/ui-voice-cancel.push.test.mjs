@@ -100,3 +100,59 @@ test('麦克风打不开：再试一次；还不行说原因，绝不换成手�
     assert.deepEqual(await page.evaluate(() => native.filter(m => /speech/.test(m))), []);
   } finally { await page.close(); srv.close(); }
 });
+
+test('320px/390px 手机语音转写与失败态：收起左侧模型条与附件钮，#recbusy 不压盖、不溢出且取消后恢复', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  try {
+    for (const [width, lang] of [[320, 'zh'], [320, 'en'], [390, 'zh'], [390, 'en']]) {
+      const page = await browser.newPage({ viewport: { width, height: 700 } });
+      try {
+        await page.goto(`${srv.base}/term/chat?id=x&phone=1&lang=${lang}`);
+        await page.waitForFunction(() => document.getElementById('cover').hidden);
+        await page.evaluate(() => window.postMessage({
+          catbox: 'tune',
+          agent: 'claude',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          models: [{ agent: 'claude', model: 'claude-opus-4-6', name: 'Claude Opus 4.6', group: 'Claude', efforts: ['high'] }],
+        }, '*'));
+        await page.waitForSelector('#mmodel:visible');
+        await page.waitForSelector('#addfile:visible');
+
+        for (const failed of [false, true]) {
+          await page.evaluate(f => voiceBusy(true, f), failed);
+          await page.waitForSelector('#recbusy:visible');
+          const check = await page.evaluate(() => {
+            const box = document.querySelector('.say .toolsbar').getBoundingClientRect();
+            const mmodel = document.getElementById('mmodel').getBoundingClientRect();
+            const addfile = document.getElementById('addfile').getBoundingClientRect();
+            const visible = ['#recbusy', '#recretry', '#recstop', '#mic', '#go']
+              .map(s => [s, document.querySelector(s)])
+              .filter(([, el]) => el && el.offsetWidth > 0)
+              .map(([s, el]) => ({ s, r: el.getBoundingClientRect() }));
+            const btns = visible.filter(x => x.s !== '#recbusy');
+            const overlaps = [];
+            for (let i = 0; i < btns.length; i++) {
+              for (let j = i + 1; j < btns.length; j++) {
+                if (btns[i].r.right > btns[j].r.left + 0.5 && btns[j].r.right > btns[i].r.left + 0.5) overlaps.push([btns[i].s, btns[j].s]);
+              }
+            }
+            const outOfBounds = visible.filter(x => x.r.left < box.left - 0.5 || x.r.right > innerWidth + 0.5).map(x => x.s);
+            return { mmodelW: mmodel.width, addfileW: addfile.width, overlaps, outOfBounds };
+          });
+          assert.equal(check.mmodelW, 0, `${width}px ${lang} failed=${failed}: #mmodel 应收起`);
+          assert.equal(check.addfileW, 0, `${width}px ${lang} failed=${failed}: #addfile 应收起`);
+          assert.deepEqual(check.overlaps, [], `${width}px ${lang} failed=${failed}: 右侧控件不应重叠`);
+          assert.deepEqual(check.outOfBounds, [], `${width}px ${lang} failed=${failed}: 右侧控件不应溢出`);
+        }
+
+        await page.evaluate(() => voiceBusy(false));
+        await page.waitForSelector('#mmodel:visible');
+        await page.waitForSelector('#addfile:visible');
+      } finally { await page.close(); }
+    }
+  } finally { srv.close(); }
+});

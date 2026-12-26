@@ -18,7 +18,7 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, w
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { drillPart, excludeArgs, keepArgs, keepCopies, pickSnapshot, resticLiteral, restoreKeeps, snapshotPaths, thinHistory, unbackedDirs } from '../core/snapshot-plan.mjs';
+import { drillPart, excludeArgs, keepArgs, keepCopies, pickSnapshot, resticLiteral, restoreKeeps, snapshotPaths, thinHistory } from '../core/snapshot-plan.mjs';
 import { findCommand, withPath } from '../lib/os.mjs';
 import { belongsToBackupRepo, readTarget, repoOf, targetFile } from '../core/backup-target.mjs';
 
@@ -78,11 +78,11 @@ async function driveEnv() {
     RCLONE_CONFIG_CBDRIVE_TOKEN: JSON.stringify({ access_token: a.access_token, token_type: 'Bearer', refresh_token: t.refresh_token, expiry: new Date(a.expires_at).toISOString() }),
   };
 }
-const runEnv = { ...env, ...(await driveEnv()), RESTIC_PASSWORD: PASSWORD, RESTIC_REPOSITORY: REPO, RESTIC_CACHE_DIR: path.join(home, 'cache', 'restic') };
-const opts = rclone ? ['-o', `rclone.program=${rclone}`] : [];
+// rclone 由 restic 按 PATH 自己找（把 rclone 所在目录拼在 PATH 前面）：-o rclone.program 会按命令行拆，Windows 路径的反斜杠和空格会把它拆断
+const runEnv = { ...(rclone ? withPath(env, { first: [path.dirname(rclone)] }) : env), ...(await driveEnv()), RESTIC_PASSWORD: PASSWORD, RESTIC_REPOSITORY: REPO, RESTIC_CACHE_DIR: path.join(home, 'cache', 'restic') };
 const r = (args, { json = false, quiet = false, again = null, ok = [0] } = {}) => {
   // again：上一回已经跑过、失败了的结果，直接拿它报错，不再跑一遍
-  const p = again || spawnSync(restic, [...opts, ...args, ...(json ? ['--json'] : [])], { env: runEnv, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  const p = again || spawnSync(restic, [...args, ...(json ? ['--json'] : [])], { env: runEnv, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (!ok.includes(p.status) && !quiet) {
     const detail = p.stderr || p.stdout || p.error?.message || p.signal || '';
     throw new Error(`restic ${args[0]} 出错了：${detail.trim().split('\n').slice(-3).join(' / ').slice(0, 400)}`);
@@ -93,6 +93,16 @@ const lines = s => String(s || '').split('\n').filter(Boolean).map(l => { try { 
 // 快照里的路径一律是 / 开头的（Windows 的 C:\x 记成 /C/x）：查、恢复都用这种写法，给 C:\x 的话 restic 查不了、恢复出 0 个文件还不报错
 const inRepo = p => String(p || '').replace(/^([A-Za-z]):/, '/$1').replace(/\\/g, '/').replace(/\/+$/, '');
 const mb = n => `${(Number(n || 0) / 1048576).toFixed(1)} MB`;
+// 恢复：只因为链接建不了（Windows 普通用户没这个权限）的不算失败，技能链接平台启动时会重建；别的错照常报
+const restoreFrom = args => {
+  const p = r(['restore', ...args], { quiet: true });
+  if (p.status === 0) return;
+  const stderrLines = (p.stderr || '').split(/\r?\n/);
+  const errs = stderrLines.filter(l => l.startsWith('ignoring error for '));
+  const hasFatal = stderrLines.some(l => /^Fatal:/.test(l) && !/^Fatal:\s+There were \d+ errors?$/.test(l.trim()));
+  if (hasFatal || !errs.length || errs.some(l => !/: symlink /.test(l))) r(['restore', ...args], { again: p });
+  console.error(`有 ${errs.length} 个链接没建成（系统不让普通用户建），文件都恢复了；技能链接猫窝启动时会自己补上`);
+};
 const snapshots = () => JSON.parse(r(['snapshots'], { json: true }).stdout || '[]');
 // 拍快照、清理的进程被半路收掉（重启、退出 CatBox）会在仓库里留一把锁，之后要独占的清理一直拿不到锁。
 // 动手前先清掉死锁：restic unlock 只删过期的（半小时没续、或本机上那个进程已经没了），正在跑的不碰
@@ -150,7 +160,7 @@ async function runCommand() {
     const warnings = [];
     await keepCopies({ onWarn: w => warnings.push(w), chatsDir, templatesDir: process.env.CATBOX_TEMPLATES || path.join(root, 'templates'), root, dataDir });
     const paths = snapshotPaths({ root, home: userHome, chatsDir, dataDir, extra: [process.env.CATBOX_TEMPLATES, process.env.CATBOX_SKILLS] });
-    const p = r(['backup', '--retry-lock', RETRY, '--host', 'catbox', '--tag', 'catbox', ...excludeArgs(root), ...unbackedDirs([chatsDir, ...paths]).flatMap(d => ['--exclude', resticLiteral(d)]), ...paths], { json: true, ok: [0, 3] });
+    const p = r(['backup', '--retry-lock', RETRY, '--host', 'catbox', '--tag', 'catbox', ...excludeArgs(root, [chatsDir, ...paths]), ...paths], { json: true, ok: [0, 3] });
     const s = lines(p.stdout).find(x => x.message_type === 'summary') || {};
     // 退出码 3：快照拍成了，有文件没读到（没权限、被占着）。扫到一半正好删掉的不算
     if (p.status === 3) {
@@ -182,11 +192,10 @@ async function runCommand() {
     if (!listed.length) fail(`恢复演练：快照里找不到 ${want} 下的文件`);   // 不在下面的 try 里：直接 throw 会带堆栈退出、也不记进 snapshot-status.json
     const tmp = mkdtempSync(path.join(tmpdir(), 'catbox-drill-'));
     try {
-      r(['restore', last.id, '--target', tmp, '--include', resticLiteral(inRepo(want))]);
+      restoreFrom([`${last.id}:${wantPosix}`, '--target', tmp]);
       let n = 0, size = 0;
       const walk = d => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (e.isFile()) { n++; size += statSync(f).size; } } };
-      const got = path.join(tmp, ...wantPosix.split('/').filter(Boolean));
-      if (existsSync(got)) walk(got);
+      walk(tmp);
       const wantSize = listed.reduce((a, x) => a + (x.size || 0), 0);
       if (n !== listed.length || size !== wantSize) throw new Error(`恢复演练对不上：快照里 ${listed.length} 个文件 ${mb(wantSize)}，恢复出来 ${n} 个 ${mb(size)}`);
       const summary = `恢复演练通过：抽查了一部分数据块，从 ${last.time.slice(0, 16).replace('T', ' ')} 那张恢复出 ${n} 个文件（${mb(size)}），和快照里记的一致`;
@@ -200,12 +209,18 @@ async function runCommand() {
     const args = rest.filter((_, i) => i !== atI && i !== atI + 1 || atI < 0);
     const [target, ...only] = args;
     if (!target) fail('用法：snapshot.mjs restore <目标目录> [--at "YYYY-MM-DD HH:mm"] [路径…]');
+    const dest = path.resolve(target);
+    if (existsSync(dest) && !statSync(dest).isDirectory()) fail(`目标路径不是目录：${dest}`);
     const s = pickSnapshot(snapshots(), at ? at.replace(' ', 'T') : null);
     if (!s) fail(at ? `${at} 以前没有快照` : '仓库里还没有快照');
     for (const p of only) if (!lines(r(['ls', s.id, inRepo(path.resolve(p))], { json: true }).stdout).some(x => x.struct_type === 'node' || x.type)) fail(`这张快照里没有 ${path.resolve(p)}，什么都没恢复`);
-    r(['restore', s.id, '--target', path.resolve(target), ...only.flatMap(p => ['--include', resticLiteral(inRepo(path.resolve(p)))])]);
-    for (const p of restoreKeeps(path.resolve(target))) console.log(`拷回 ${p}`);
-    console.log(`恢复好了：${new Date(s.time).toLocaleString('zh-CN', { hour12: false })} 那张（${s.short_id}）→ ${path.resolve(target)}（里面按原来的绝对路径摆）`);
+    // 一处一处从它的上级目录里取：整张恢复会连 C:\Users 这种系统目录的权限一起还原，还原不了就算失败
+    for (const p of only.length ? only.map(x => path.resolve(x)) : s.paths) {
+      const { dir, base } = path.posix.parse(inRepo(p));
+      restoreFrom([`${s.id}:${dir}`, '--target', path.join(dest, dir), '--include', resticLiteral(`/${base}`)]);
+    }
+    for (const p of restoreKeeps(dest)) console.log(`拷回 ${p}`);
+    console.log(`恢复好了：${new Date(s.time).toLocaleString('zh-CN', { hour12: false })} 那张（${s.short_id}）→ ${dest}（里面按原来的绝对路径摆）`);
   } else if (op === 'stats') {
     ensureRepo();
     const st = writeStats();
@@ -232,7 +247,7 @@ async function runCommand() {
     const tmp = `${dest}.pulling-${process.pid}`;
     rmSync(tmp, { recursive: true, force: true });
     try {
-      r(['restore', `${hit.id}:${hit.path}`, '--target', tmp]);
+      restoreFrom([`${hit.id}:${hit.path}`, '--target', tmp]);
       restoreKeeps(tmp);
       const { mkdirSync } = await import('node:fs');
       const { renameRetrySync } = await import('../lib/portable.mjs');

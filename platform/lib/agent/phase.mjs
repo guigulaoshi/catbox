@@ -6,6 +6,7 @@
 // 读不出来（不是 Claude、没有对话记录）回 null，调用的一方照终端屏幕有没有在动来猜。
 
 import path from 'node:path';
+import { strayNetPath } from '../os.mjs';
 
 // 前台一条命令跑了这么久还没回来，就算在等它
 export const SLOW_MS = 20000;
@@ -70,11 +71,11 @@ export function claudeScanner() {
         open.delete(b.tool_use_id);
         if (use && STOPS.has(use.name) && !b.is_error) bg.delete(use.input.task_id || use.input.shell_id || '');
         if (use?.name === 'ScheduleWakeup') { const s = /\(in (\d+)s\)/.exec(text); st.wake = use.input.stop ? 0 : s ? at + Number(s[1]) * 1000 : st.wake; st.wakeSet = at; }
-        const id = !b.is_error && startedId(use, text);
+        const id = !b.is_error && startedId(use, text), written = /written to:\s*(.+?\.output)(?![\w.-])/.exec(text)?.[1] || '';
         // 后台命令的输出文件（“Output is being written to: …/<编号>.output”）：对话页点开看详情用
         // Monitor 开的时候写了多久到期（“expires in 30m”）：过了就不算还在盯，哪怕到期通知没记下来
         const ttl = /expires in (\d+(?:\.\d+)?)\s*(ms|s|m|h)\b/.exec(text), unit = { ms: 1, s: 1e3, m: 60e3, h: 3600e3 };
-        if (id) bg.set(id, { name: use?.name || '', input: use?.input || {}, at, out: /written to:\s*(.+?\.output)(?![\w.-])/.exec(text)?.[1] || '', ...(ttl ? { until: at + Number(ttl[1]) * unit[ttl[2]] } : {}) });
+        if (id) bg.set(id, { name: use?.name || '', input: use?.input || {}, at, out: strayNetPath(written) ? '' : written, ...(ttl ? { until: at + Number(ttl[1]) * unit[ttl[2]] } : {}) });
         // 干活中途送进来的通知会接在别的工具返回后面
         else if (text.includes('<task-notification>')) finished(text, bg);
         st.ended = false;

@@ -181,6 +181,7 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     const webSecText = await sp.textContent('#sec-web');
     assert.match(webSecText, /Web access/);
     assert.match(webSecText, /Copy link & password/);
+    assert.match(webSecText, /Turn off/);
     assert.match(webSecText, /Reset password/);
     assert.doesNotMatch(webSecText, /[\u4e00-\u9fff]/, '英文设置页网页版卡片不留中文');
     await sp.close();

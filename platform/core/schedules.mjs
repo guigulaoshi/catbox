@@ -90,10 +90,12 @@ async function logEnds(file) {
 }
 const firstLine = text => String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split('\n').map(s => s.trim()).find(Boolean)?.slice(0, 240) || '';
 // 命令出错时给人看的一句：认得出的原因直接说怎么办；不然挑报错那一行（Python 的最后一行、Node 的 Error: 那行），不露堆栈
-export function failLine(out) {
+export function failLine(out, en = false) {
   const lines = String(out || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split('\n').map(x => x.trim()).filter(Boolean);
   const all = lines.join('\n');
-  if (/invalid_grant|Token has been expired or revoked|Google 授权失效/.test(all) || (/connections\/token/.test(all) && /HTTP(Error| Error)/.test(all))) return 'Google 授权过期了，去「设置 › 连接」重新授权';
+  if (/invalid_grant|Token has been expired or revoked|Google 授权失效/.test(all) || (/connections\/token/.test(all) && /HTTP(Error| Error)/.test(all))) {
+    return en ? 'Google authorization expired; re-authorize in Settings > Connections' : 'Google 授权过期了，去「设置 › 连接」重新授权';
+  }
   const stack = /^(at |File "|Traceback|Node\.js v|\^+$|raise |return |[a-z_]+\s*=|with |\{|\}|file:\/\/)/;
   const err = [...lines].reverse().find(x => /^(Uncaught )?([\w.]*(Error|Exception))(:|$)/.test(x));
   const pick = err || [...lines].reverse().find(x => !stack.test(x)) || lines.at(-1) || '';
@@ -104,8 +106,10 @@ export function failLine(out) {
 // chat：对话服务（server.mjs 给）：ensure(项目) 打开那段对话，term(接口, { method, id, body }) 调它的 /api/…
 // wake(项目)：开跑前叫醒它要的服务（服务按需起停，见 core/procs.mjs）
 // alerts：按时跑出错时报进对话（core/alerts.mjs）；不给就照 chat、notify 自己造一个
+// notices：命令跑完说有事要看（第一行 ⚠️）时，在那段对话里记一行、左栏亮黄点（core/notices.mjs）
 // logMax：一次的输出最多多大，超了收掉（卡在循环里一直打印的命令不把硬盘写满）
-export function createSchedules({ home, tree, chat, wake = async () => {}, shell = shellArgv(), notify = osNotify, now = Date.now, onChange = null, alerts = null, logMax = LOG_MAX }) {
+export function createSchedules({ home, tree, chat, wake = async () => {}, shell = shellArgv(), notify = osNotify, now = Date.now, onChange = null, alerts = null, notices = null, lang = async () => 'zh', logMax = LOG_MAX }) {
+  const isEn = async () => (await Promise.resolve().then(lang).catch(() => 'zh')) === 'en';
   // 记下的进程号还是不是当初起的那个：进程死了没写退出码、号又被别的程序拿去，不能把别人当成还在跑的定时任务收掉（born 是真时钟，now 在测试里可能是假的）
   const ours = r => (r.born ? sameProc({ pid: r.pid, at: r.born }, { alive, startedAt }) : alive(r.pid));
   alerts ||= createAlerts({ chat, notify, now });
@@ -144,9 +148,17 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     if (!broken) { told.delete(file); return { list: withIds(j.filter(t => t && typeof t === 'object' && (t.prompt || t.command))), broken: '' }; }
     if (told.get(file) !== raw) {
       told.set(file, raw);
-      alerts.report({ key: `schedules-json:${file}:${raw.length}`, to: n.id, toName: n.name, title: `${n.name} · 定时任务文件坏了`, text: [
-        `⚠️【这段对话的定时任务文件读不懂：${broken}】`, `文件：${file}`, '',
-        '平台发来的：这个文件读不懂，里面的定时任务一条都不会按时跑，「任务」页面上也看不到。照原来的意思把它修成一个数组（每条 { id, name, when, prompt 或 command, until?, off? }），修好就照常跑。第一行以 ⚠️ 开头回一句。'].join('\n') }).catch(() => {});
+      const en = await isEn();
+      alerts.report({
+        key: `schedules-json:${file}:${raw.length}`, to: n.id, toName: n.name,
+        title: en ? `${n.name} · Scheduled tasks file is broken` : `${n.name} · 定时任务文件坏了`,
+        text: en
+          ? [`⚠️ [Cannot parse scheduled tasks file: ${broken}]`, `File: ${file}`, 'None of the scheduled tasks in this chat will run or appear on the Tasks page.'].join('\n')
+          : [`⚠️【这段对话的定时任务文件读不懂：${broken}】`, `文件：${file}`, '里面的定时任务一条都不会按时跑，「任务」页面上也看不到。'].join('\n'),
+        ask: en
+          ? 'Triggered by CatBox: fix this file into a valid JSON array matching its original intent (each item { id, name, when, prompt or command, until?, off? }) so tasks resume running. Start the first line of your reply with ⚠️.'
+          : '平台发来的：照原来的意思把这个文件修成一个数组（每条 { id, name, when, prompt 或 command, until?, off? }），修好就照常跑。第一行以 ⚠️ 开头回一句。',
+      }).catch(() => {});
     }
     return { list: [], broken };
   }
@@ -175,7 +187,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     }
     return out;
   }
-  async function find(owner, id) { const n = await tree.find(owner); if (!n) throw new Error('没有这段对话'); const t = (await tasksOf(n)).find(x => x.id === id); if (!t) throw new Error('没有这个定时任务'); return { n, t }; }
+  async function find(owner, id, { write = false } = {}) { const n = await tree.find(owner); if (!n) throw new Error('没有这段对话'); const t = (await (write ? tasksToWrite(n) : tasksOf(n))).find(x => x.id === id); if (!t) throw new Error('没有这个定时任务'); return { n, t }; }
 
   // 存、删排着队来：同时存几条、开关几条（手机电脑各点一下）不互相盖掉
   let tasksQueue = Promise.resolve();
@@ -220,7 +232,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     return { id };
   }
   async function removeNow(owner, id) {
-    const { n, t } = await find(owner, id);
+    const { n } = await find(owner, id, { write: true });
     await stop(owner, id).catch(() => {});
     await writeTasks(n, (await tasksToWrite(n)).filter(x => x.id !== id));
     await change(st => {
@@ -235,7 +247,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     await rm(dirOf(keyOf(owner, id)), { recursive: true, force: true });
   }
   const toggle = tasksLine(async (owner, id, off) => {
-    const { t } = await find(owner, id);
+    const { t } = await find(owner, id, { write: true });
     return saveNow(owner, { ...t, name: t.name || t.id, off: !!off });
   });
 
@@ -246,12 +258,22 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     ? `${said(t, at)}平台按时发来的，没有人在旁边等着：不要问问题、不要等人确认，照下面做完。`
     : `${said(t, at)}用户手动点了运行，照下面做。`,
   '做完时最后一条回答的第一行写一句话的结论；需要用户知道或决定的，这一行以 ⚠️ 开头（平台会发通知），没事就平平常常写一行。', '', t.prompt].join('\n');
-  // 按时跑的出错了：发进这段对话（Agent 看一眼日志回一句，左栏亮黄点，早上起来就看得到），发不进去就发进猫窝；系统通知也发一份。
+  // 按时跑的出错了：经 alerts 报给这段对话（记进「任务」，左栏亮黄点；开了出错自动排查的才发给 Agent），不成就报给猫窝；系统通知也发一份。
   // 手动点的不发：结果当场就看得到，也免得 Agent 修完重跑又错、来回发
   async function report(n, t, summary, logFile = '') {
-    const text = [`⚠️【定时任务「${t?.name || t?.id}」按时跑出错了】${summary}`, ...(logFile ? [`日志：${logFile}`] : []), ...(t?.command ? [`命令（在 ${n?.dir} 里跑）：${t.command}`] : []), '',
-      '平台发来的，没有人在旁边等着：看日志查清原因；能直接修好的（比如路径、配置写错）修好再手动跑一次这条定时任务确认；修不了的写清楚要用户做什么。回答第一行写一句话结论，以 ⚠️ 开头。'].join('\n');
-    return alerts.report({ key: `schedule:${n?.id}:${t?.id}`, to: n?.id, toName: n?.name, title: `${n?.name || '?'} · ${t?.name || t?.id || '?'}`, text });
+    const en = await isEn();
+    const name = t?.name || t?.id;
+    const text = en
+      ? [
+          `⚠️ [Scheduled task "${name}" failed]${summary ? ` ${summary}` : ''}`,
+          ...(logFile ? [`Log: ${logFile}`] : []),
+          ...(t?.command ? [`Command (in ${n?.dir}): ${t.command}`] : []),
+        ].join('\n')
+      : [`⚠️【定时任务「${name}」按时跑出错了】${summary}`, ...(logFile ? [`日志：${logFile}`] : []), ...(t?.command ? [`命令（在 ${n?.dir} 里跑）：${t.command}`] : [])].join('\n');
+    const ask = en
+      ? 'Triggered by CatBox with nobody watching: check the log to find the root cause; if it can be fixed directly (e.g. wrong path or config), fix it and manually re-run this scheduled task to verify; otherwise clearly state what the user needs to do. Start the first line of your reply with ⚠️ and a one-line conclusion.'
+      : '平台发来的，没有人在旁边等着：看日志查清原因；能直接修好的（比如路径、配置写错）修好再手动跑一次这条定时任务确认；修不了的写清楚要用户做什么。回答第一行写一句话结论，以 ⚠️ 开头。';
+    return alerts.report({ key: `schedule:${n?.id}:${t?.id}`, to: n?.id, toName: n?.name, title: `${n?.name || '?'} · ${name || '?'}`, text, ask });
   }
   const record = async (key, entry) => change(st => { const s = (st[key] ||= {}); delete s.run; (s.history ||= []).unshift(entry); s.history.length = Math.min(s.history.length, KEEP_HISTORY); });
 
@@ -302,13 +324,13 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     });
   }
   // 发进对话的那一次做完没有：对话里这一条后面，Agent 停下来了（不在干、不在等你）就算做完，最后一条回答的第一行当结论
-  async function talkDone(key, r) {
+  async function talkDone(key, r, en = false) {
     // 还没发进去（对话正在打开）：不算做完；十分钟还没发进去的当没成（主服务中途停过）
-    if (!r.sent) return now() - r.at > 600e3 ? { ok: false, summary: '没能发进对话' } : null;
+    if (!r.sent) return now() - r.at > 600e3 ? { ok: false, summary: en ? 'Failed to send to chat' : '没能发进对话' } : null;
     const owner = key.split('/')[0];
     const res = await chat.term('agent/snapshot', { id: owner }).catch(() => null);
     // 对话已经收掉了（没人看、闲了很久）：结果在对话记录里
-    if (res?.status === 404) return { ok: true, summary: '做完了，结果在对话里' };
+    if (res?.status === 404) return { ok: true, summary: en ? 'Done; see chat for details' : '做完了，结果在对话里' };
     const j = res?.ok ? await res.json().catch(() => null) : null;
     if (!j) return null;
     const items = j.items || [], from = items.map(x => x.k === 'me' && String(x.text || '').startsWith(r.mark)).lastIndexOf(true);
@@ -318,8 +340,11 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     if (!sJson || !Array.isArray(sJson.sessions)) return null;
     const phase = sJson.sessions.find(x => x.id === owner)?.phase;
     if (phase === 'run' || phase === 'ask' || (!answer && now() - r.at < 60e3 && phase !== 'gone' && phase !== 'error')) return null;
-    if (phase === 'error' && !answer) return { ok: false, summary: `出错了：${firstLine(after.filter(x => x.k === 'note').pop()?.text || '')}`.replace(/：$/, '') };
-    return { ok: true, summary: firstLine(answer?.text) || '做完了，结果在对话里' };
+    if (phase === 'error' && !answer) {
+      const errLine = firstLine(after.filter(x => x.k === 'note').pop()?.text || '');
+      return { ok: false, summary: en ? (errLine ? `Failed: ${errLine}` : 'Failed') : `出错了：${errLine}`.replace(/：$/, '') };
+    }
+    return { ok: true, summary: firstLine(answer?.text) || (en ? 'Done; see chat for details' : '做完了，结果在对话里') };
   }
   async function stop(owner, id) {
     const st0 = (await readJson(stateFile, {})) || {}, r0 = st0[keyOf(owner, id)]?.run;
@@ -382,7 +407,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
 
   // 正在跑的跑完了没有：跑完的记一笔，要提醒的发通知；太久的收掉
   async function check({ pump = true } = {}) {
-    const done = [];
+    const done = [], en = await isEn();
     await change(async st => {
       for (const [key, s] of Object.entries(st)) {
         if (key.startsWith('__')) continue;
@@ -390,7 +415,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         if (!r) continue;
         if (r.talk) {
           // 对话里的这一轮不替用户收掉：太久了只是不再等它
-          const got = r.stopped ? { ok: false, summary: '手动停了' } : now() - r.at > LONGEST ? { ok: true, summary: '过了 90 分钟还在做，不再等了，结果看对话' } : chat ? await talkDone(key, r) : null;
+          const got = r.stopped ? { ok: false, summary: en ? 'Stopped manually' : '手动停了' } : now() - r.at > LONGEST ? { ok: true, summary: en ? 'Still running after 90 minutes; stopped waiting, see chat' : '过了 90 分钟还在做，不再等了，结果看对话' } : chat ? await talkDone(key, r, en) : null;
           if (!got) continue;
           (s.history ||= []).unshift({ at: r.at, end: now(), ...got, talk: true });
           s.history.length = Math.min(s.history.length, KEEP_HISTORY);
@@ -408,11 +433,20 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         }
         const out = await logEnds(path.join(dir, `${r.log}.log`));
         const exit = written ? Number(codeText.trim()) : -1;
-        const summary = r.late ? '跑了太久，收掉了' : r.huge ? `输出太多（超过 ${Math.round(logMax / 1024 ** 2)} MB），收掉了` : r.stopped ? '手动停了' : exit === 0 ? firstLine(out.head) : `出错了：${failLine(out.tail)}`.replace(/：$/, '');
+        const fail = exit === 0 ? '' : failLine(out.tail, en);
+        const summary = r.late
+          ? (en ? 'Timed out and stopped' : '跑了太久，收掉了')
+          : r.huge
+            ? (en ? `Output too large (over ${Math.round(logMax / 1024 ** 2)} MB), stopped` : `输出太多（超过 ${Math.round(logMax / 1024 ** 2)} MB），收掉了`)
+            : r.stopped
+              ? (en ? 'Stopped manually' : '手动停了')
+              : exit === 0
+                ? firstLine(out.head)
+                : en ? (fail ? `Failed: ${fail}` : 'Failed') : `出错了：${fail}`.replace(/：$/, '');
         (s.history ||= []).unshift({ at: r.at, end: now(), ok: exit === 0 && !r.stopped, summary, log: r.log });
         s.history.length = Math.min(s.history.length, KEEP_HISTORY);
         delete s.run;
-        done.push({ key, summary, alert: exit === 0 && /^⚠️/.test(summary), failed: r.timer && (r.late || r.huge || (!r.stopped && exit !== 0)) ? path.join(dir, `${r.log}.log`) : '' });
+        done.push({ key, summary, alert: exit === 0 && /^⚠️/.test(summary), log: r.timer ? path.join(dir, `${r.log}.log`) : '', failed: r.timer && (r.late || r.huge || (!r.stopped && exit !== 0)) ? path.join(dir, `${r.log}.log`) : '' });
         // 旧的记录只留最近几份
         const files = (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.log')).sort().reverse();
         for (const f of files.slice(KEEP_LOGS)) for (const ext of ['.log', '.code', '.prompt']) await rm(path.join(dir, f.replace(/\.log$/, ext)), { force: true });
@@ -426,7 +460,15 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     }
     for (const d of done.filter(x => x.alert)) {
       const [owner, id] = d.key.split('/'), n = await tree.find(owner).catch(() => null), t = n && (await tasksOf(n)).find(x => x.id === id);
-      notify(`${n?.name || owner} · ${t?.name || id}`, d.summary.replace(/^⚠️\s*/, ''));
+      const said = d.summary.replace(/^⚠️\s*/, '');
+      notify(`${n?.name || owner} · ${t?.name || id}`, said);
+      // 命令的结果不在对话里：按时跑的写一行进去、亮黄点，不叫 Agent。手动点的当场看得到；交给对话的本来就在对话里
+      if (n && d.log) {
+        const noticeText = en
+          ? `⚠️ [Scheduled task "${t?.name || id}"] ${said}\nLog: ${d.log}`
+          : `⚠️【定时任务「${t?.name || id}」】${said}\n日志：${d.log}`;
+        await notices?.post(n.id, noticeText).catch(e => console.error(`定时任务的提醒没写进对话：${e.message}`));
+      }
     }
     if (pump && done.length) await pumpNightly();
     return done;

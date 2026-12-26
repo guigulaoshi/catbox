@@ -50,3 +50,70 @@ test('页签栏放不下时两头按能滑的方向淡出', { skip: browser ? fa
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('开发/设置/文档子导航与系统二级导航溢出时按方向挂 data-fade 渐隐，放得下不挂', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-subfade-'));
+  const home = path.join(top, 'home');
+  const nest = path.join(top, 'nest');
+  await mkdir(path.join(nest, '.catbox'), { recursive: true });
+  await mkdir(home, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: nest, agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const page = await browser.newPage({ viewport: { width: 360, height: 700 } });
+  const fadeOf = sel => page.$eval(sel, el => el.getAttribute('data-fade'));
+  const maskOf = sel => page.$eval(sel, el => getComputedStyle(el).maskImage || getComputedStyle(el).webkitMaskImage);
+  try {
+    // 1. Dev 顶部 .subtabs（英文）：窄宽溢出 -> right / both / left；宽屏放得下 -> 无渐隐
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&lang=en`);
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'right');
+    assert.equal(await fadeOf('#subtabs'), 'right', 'Dev 窄宽最左侧应挂右侧渐隐');
+    assert.notEqual(await maskOf('#subtabs'), 'none', 'Dev 溢出时应启用 mask-image');
+
+    await page.$eval('#subtabs', b => { b.scrollLeft = Math.max(10, Math.floor((b.scrollWidth - b.clientWidth) / 2)); });
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'both');
+    assert.equal(await fadeOf('#subtabs'), 'both', 'Dev 滚到中间应两边渐隐');
+
+    await page.$eval('#subtabs', b => { b.scrollLeft = b.scrollWidth; });
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'left');
+    assert.equal(await fadeOf('#subtabs'), 'left', 'Dev 滚到底应只留左侧渐隐');
+
+    await page.setViewportSize({ width: 900, height: 700 });
+    await page.waitForFunction(() => !document.querySelector('#subtabs')?.hasAttribute('data-fade'));
+    assert.equal(await fadeOf('#subtabs'), null, 'Dev 宽屏放得下不应挂渐隐');
+    assert.equal(await maskOf('#subtabs'), 'none', 'Dev 不溢出时不应带 mask-image');
+
+    // 2. Settings 顶部 .subtabs（英文）：超窄宽溢出 -> right / left；宽屏 -> 无渐隐
+    await page.setViewportSize({ width: 260, height: 700 });
+    await page.goto(`${base}/raw/catbox/tabs/settings/index.html?id=catbox&lang=en`);
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'right');
+    await page.$eval('#subtabs', b => { b.scrollLeft = b.scrollWidth; });
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'left');
+    await page.setViewportSize({ width: 700, height: 700 });
+    await page.waitForFunction(() => !document.querySelector('#subtabs')?.hasAttribute('data-fade'));
+
+    // 3. Context 顶部 .subtabs（英文）：超窄宽溢出 -> right / left；宽屏 -> 无渐隐
+    await page.setViewportSize({ width: 180, height: 700 });
+    await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=catbox&lang=en`);
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'right');
+    await page.$eval('#subtabs', b => { b.scrollLeft = b.scrollWidth; });
+    await page.waitForFunction(() => document.querySelector('#subtabs')?.getAttribute('data-fade') === 'left');
+    await page.setViewportSize({ width: 700, height: 700 });
+    await page.waitForFunction(() => !document.querySelector('#subtabs')?.hasAttribute('data-fade'));
+
+    // 4. 外壳「系统」二级导航 .setnav（英文）：窄宽溢出 -> right / left；宽屏 -> 无渐隐
+    await page.setViewportSize({ width: 280, height: 700 });
+    await page.goto(`${base}/?lang=en`);
+    await page.waitForSelector('.setnav button');
+    await page.waitForFunction(() => document.querySelector('.setnav')?.getAttribute('data-fade') === 'right');
+    await page.$eval('.setnav', b => { b.scrollLeft = b.scrollWidth; });
+    await page.waitForFunction(() => document.querySelector('.setnav')?.getAttribute('data-fade') === 'left');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForFunction(() => !document.querySelector('.setnav')?.hasAttribute('data-fade'));
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

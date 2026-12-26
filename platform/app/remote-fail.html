@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CatBox</title>
 <style>
-:root { --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-ink: #2b1f00; color-scheme: light dark; }
+:root { --paper: #fff; --ink: #14151a; --mute: #5f6370; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-ink: #2b1f00; color-scheme: light dark; }
 @media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; } }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--paper); color: var(--ink); font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; -webkit-app-region: drag; }
@@ -16,6 +16,7 @@ h1 { margin: 0 0 6px; font-size: 18px; font-weight: 700; overflow-wrap: anywhere
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .btn { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
 .btn:hover:not(:disabled) { border-color: var(--honey); }
+.btn:active:not(:disabled) { opacity: .7; }
 .btn.main { border-color: var(--honey); background: var(--honey); color: var(--honey-ink); font-weight: 600; }
 .btn:disabled { opacity: .55; cursor: default; }
 .others { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -29,7 +30,7 @@ h1 { margin: 0 0 6px; font-size: 18px; font-weight: 700; overflow-wrap: anywhere
 <body>
 <main>
   <h1 id="title">连不上这台电脑</h1>
-  <p id="url" class="url"></p>
+  <p id="url" class="url" translate="no"></p>
   <p id="err" class="err"></p>
   <div class="acts">
     <button id="retry" type="button" class="btn main">重试</button>
@@ -44,17 +45,54 @@ const url = p.get('url') || '';
 const reason = p.get('err') || '';
 const langParam = (p.get('lang') || '').toLowerCase();
 const en = !(langParam || navigator.language || '').toLowerCase().startsWith('zh');
-const t = s => (en ? ({ '连不上这台电脑': "Can't reach this computer", '重试': 'Retry', '切回本机': 'Switch to this computer', '切换到其他电脑': 'Switch to another computer', '切换': 'Switch' }[s] || s) : s);
+const t = s => (en ? ({
+  '连不上这台电脑': "Can't reach this computer",
+  '重试': 'Retry',
+  '正在重试…': 'Retrying…',
+  '切回本机': 'Switch to this computer',
+  '正在切回…': 'Switching…',
+  '切换到其他电脑': 'Switch to another computer',
+  '切换': 'Switch',
+  '正在切换…': 'Switching…',
+}[s] || s) : s);
 if (en) document.documentElement.lang = 'en';
-document.getElementById('title').textContent = name ? (en ? `Can't reach ${name}` : `连不上「${name}」`) : t('连不上这台电脑');
+const titleEl = document.getElementById('title');
+if (name) {
+  titleEl.textContent = '';
+  const host = document.createElement('span');
+  host.setAttribute('translate', 'no');
+  host.textContent = name;
+  if (en) titleEl.append("Can't reach ", host);
+  else titleEl.append('连不上「', host, '」');
+} else {
+  titleEl.textContent = t('连不上这台电脑');
+}
 document.getElementById('url').textContent = url;
 document.getElementById('err').textContent = reason;
-document.getElementById('retry').textContent = t('重试');
-document.getElementById('local').textContent = t('切回本机');
+const retryBtn = document.getElementById('retry');
+const localBtn = document.getElementById('local');
+retryBtn.textContent = t('重试');
+localBtn.textContent = t('切回本机');
 
 const api = window.catbox?.hosts;
-document.getElementById('retry').onclick = () => api?.retry?.();
-document.getElementById('local').onclick = () => api?.use?.('local');
+let busy = false;
+const allBtns = () => [...document.querySelectorAll('button.btn')];
+const runAction = async (btn, busyText, fn) => {
+  if (busy || typeof fn !== 'function') return;
+  busy = true;
+  const orig = btn.textContent;
+  for (const b of allBtns()) b.disabled = true;
+  btn.textContent = busyText;
+  try {
+    await fn();
+  } catch {} finally {
+    busy = false;
+    btn.textContent = orig;
+    for (const b of allBtns()) b.disabled = false;
+  }
+};
+retryBtn.onclick = () => runAction(retryBtn, t('正在重试…'), () => api?.retry?.());
+localBtn.onclick = () => runAction(localBtn, t('正在切回…'), () => api?.use?.('local'));
 
 if (api?.list) {
   api.list().then(j => {
@@ -70,12 +108,13 @@ if (api?.list) {
       row.className = 'hrow';
       const info = document.createElement('div');
       info.className = 'hinfo';
-      const b = document.createElement('b'); b.textContent = h.name;
-      const s = document.createElement('span'); s.textContent = h.origin;
+      const b = document.createElement('b'); b.setAttribute('translate', 'no'); b.textContent = h.name;
+      const s = document.createElement('span'); s.setAttribute('translate', 'no'); s.textContent = h.origin;
       info.append(b, s);
       const go = document.createElement('button');
       go.type = 'button'; go.className = 'btn'; go.textContent = t('切换');
-      go.onclick = () => api.use(h.id);
+      if (busy) go.disabled = true;
+      go.onclick = () => runAction(go, t('正在切换…'), () => api.use(h.id));
       row.append(info, go);
       box.append(row);
     }

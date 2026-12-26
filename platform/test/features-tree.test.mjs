@@ -357,7 +357,8 @@ test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展
     assert.match(shellJs, /\/cat-default\.svg/, '未自定义图标的一级项目应默认显示空纸箱图标');
     assert.match(appMainJs, /CATBOX_HEADLESS/, 'Mac 外壳应支持 CATBOX_HEADLESS=1 后台静默测试不抢焦点');
     assert.match(appMainJs, /app\.dock\?\.hide\(\)/, '静默测试模式应隐藏 Dock 图标');
-    assert.equal(/\[data-phase="run"\]\s+\.dot/.test(shellCss), false, '运行中（run）只扫光，不应显示黄点');
+    const normalShellCss = shellCss.replace(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g, '');
+    assert.equal(/\[data-phase="run"\]\s+\.dot/.test(normalShellCss), false, '常态运行中（run）只扫光，不应显示黄点');
     assert.match(shellCss, /\[data-phase="done"\]\s+\.dot/, '后台完成后待看（done）应显示黄点');
     assert.match(shellJs, /seenDone/, '点击查看已完成项目应记录已读并消掉黄点');
     assert.equal(tr.nodes.find(n => n.id === 'catbox')?.name, '猫窝', '顶部标题应为猫窝');

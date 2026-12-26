@@ -41,10 +41,11 @@
 const $ = id => document.getElementById(id);
 const T = s => (window.catboxT ? window.catboxT(s) : s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
 const post = async (u, got) => {
   const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(got) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; });
   const j = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(j?.error || '没连上，稍后再试');
+  if (!r.ok) throw new Error(errOf(r, j, '没连上，稍后再试'));
   return j;
 };
 if ('BroadcastChannel' in window) new BroadcastChannel('catbox-theme').onmessage = () => { const t = $('theme'); if (t) t.href = `/theme.css?t=${Date.now()}`; };

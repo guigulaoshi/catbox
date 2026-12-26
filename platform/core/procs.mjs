@@ -115,7 +115,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
       child.once('exit', (code, signal) => {
         onChange?.({ owner, name });
         if (onCrash && !stopped.delete(child.pid) && !expectStop.has(key) && !held.has(key) && (code !== 0 || signal)) {
-          Promise.resolve(onCrash({ owner, name, port: Number(s.port) || 0, code, signal })).catch(() => {});
+          Promise.resolve(onCrash({ owner, name, port: Number(s.port) || 0, code, signal, logFile: logOf(key) })).catch(() => {});
         }
       });
       // 端口也记下：收工时连端口上在听的一起收（脚本自己脱离了也逃不掉）
@@ -204,7 +204,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
       }
       return out;
     });
-    for (const g of gone) { const i = g.key.indexOf('/'); await Promise.resolve(onCrash({ owner: g.key.slice(0, i), name: g.key.slice(i + 1), port: g.port, code: g.code, signal: null })).catch(() => {}); }
+    for (const g of gone) { const i = g.key.indexOf('/'); await Promise.resolve(onCrash({ owner: g.key.slice(0, i), name: g.key.slice(i + 1), port: g.port, code: g.code, signal: null, logFile: logOf(g.key) })).catch(() => {}); }
   }
   // 每半分钟一次：用它的对话在跑就叫醒；醒着的看有没有人在用，闲够了就收
   let lastUp = '';

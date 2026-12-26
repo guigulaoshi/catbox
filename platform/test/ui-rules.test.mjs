@@ -26,8 +26,10 @@ test('平台各页的按钮不用单个汉字', () => {
   assert.deepEqual(bad, []);
 });
 
-test('表格左右两个按钮的提示跟界面语言走（表格常在不翻的正文里）', () => {
-  assert.match(read('web/tables.js'), /setAttribute\('aria-label', window\.catboxT \? window\.catboxT\(name\) : name\)/);
+test('表格放不下时靠两边淡出提示，不放箭头和按钮（看着像能点）', () => {
+  const src = read('web/tables.js');
+  assert.match(src, /mask-image: var\(--tblfade\)/);
+  assert.doesNotMatch(src, /createElement\('button'\)|<button|rotate\(/);
 });
 
 test('连不上电脑的页面：中文界面出中文，别的语言一律英文', () => {
@@ -35,4 +37,15 @@ test('连不上电脑的页面：中文界面出中文，别的语言一律英�
   const en = (param, nav) => vm.runInNewContext(`${line}; en`, { p: new URLSearchParams(param ? { lang: param } : {}), navigator: { language: nav } });
   assert.deepEqual([en('zh', 'en-US'), en('en', 'zh-CN'), en('', 'zh-TW'), en('', 'fr'), en('', '')], [false, true, false, true, true]);
   assert.match(read('app/main.mjs'), /lang: lang\.cur \}\)/, '打开时带上外壳的语言');
+});
+
+test('#split2 拖拽上限与 CSS 右栏 262px 保底对齐，任务页 .todo-where 与 .todo-target 对比度一致', () => {
+  const css = read('web/shell.css'), js = read('web/shell.js');
+  const cssReserve = /100%\s*-\s*var\(--l\)\s*-\s*(\d+)px/.exec(css)?.[1];
+  const jsReserve = /innerWidth\s*-\s*leftW\s*-\s*(\d+)/.exec(js)?.[1];
+  assert.equal(cssReserve, '262');
+  assert.equal(jsReserve, cssReserve, '#split2 拖拽上限应与 CSS 右栏保底像素一致');
+  const devCss = read('tabs/dev/dev.css');
+  const whereRule = /\.todo-where\s*\{[^}]+\}/.exec(devCss)?.[0] || '';
+  assert.match(whereRule, /color:\s*color-mix\(in oklab,\s*var\(--honey\)\s*65%,\s*var\(--ink\)\)/, '.todo-where 应使用高对比度混色');
 });

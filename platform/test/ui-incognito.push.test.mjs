@@ -7,7 +7,26 @@ import { shellBox } from './_shell.mjs';
 const browser = await openBrowser(), ui = { skip: browser ? false : '这台机器没装 Playwright' };
 test.after(() => browser?.close());
 const traces = id => Object.entries(localStorage).filter(([k, v]) => k.includes(id) || v.includes(id)).map(([k]) => k);
-const old = id => { if (localStorage.seeded) return; localStorage.seeded = '1'; for (const k of ['catbox-said:', 'catbox-items:', 'catbox.tune.']) localStorage.setItem(k + id, '[]'); localStorage.setItem(`catbox-draft:${id}`, JSON.stringify({ text: '没发的话', at: 1 })); localStorage.setItem('catbox-items', JSON.stringify([`catbox-items:${id}`])); };
+const oldChat = id => {
+  if (localStorage.seeded) return;
+  localStorage.seeded = '1';
+  for (const k of ['catbox-said:', 'catbox-items:', 'catbox.tune.']) localStorage.setItem(k + id, '[]');
+  localStorage.setItem(`catbox-draft:${id}`, JSON.stringify({ text: '没发的话', at: 1 }));
+  localStorage.setItem('catbox-items', JSON.stringify([`catbox-items:${id}`]));
+};
+const oldShell = id => {
+  if (localStorage.seeded) return;
+  localStorage.seeded = '1';
+  for (const k of ['catbox-said:', 'catbox-items:', 'catbox.tune.', 'catbox.tab.', 'catbox.set.', 'catbox.todoSeen.', 'catbox-proj-dev-tab:']) localStorage.setItem(k + id, '"x"');
+  localStorage.setItem(`catbox-draft:${id}`, JSON.stringify({ text: '没发的话', at: 1 }));
+  localStorage.setItem('catbox-items', JSON.stringify([`catbox-items:${id}`, 'catbox-items:aa']));
+  localStorage.setItem('catbox.pick', JSON.stringify(id));
+  localStorage.setItem('catbox.lastView', JSON.stringify({ pick: id, pane: 'mid', full: false, at: Date.now() }));
+  localStorage.setItem('catbox.seenDone', JSON.stringify({ [id]: 123, aa: 456 }));
+  localStorage.setItem('catbox.closed', JSON.stringify([id, 'aa']));
+  localStorage.setItem('catbox.lastTpl', JSON.stringify({ '': 'blank', [id]: 'blank', aa: 'blank' }));
+  localStorage.setItem('catbox-sched-fold', JSON.stringify({ [id]: 1, aa: 1 }));
+};
 
 test('无痕对话页：旧的清掉、草稿放回来，发一句、再打一句，localStorage 里什么都没有；重新载入草稿还在', ui, async () => {
   const srv = await chatPageServer(async (req, res, p) => {
@@ -16,7 +35,7 @@ test('无痕对话页：旧的清掉、草稿放回来，发一句、再打一�
   });
   const page = await browser.newPage();
   try {
-    await page.addInitScript(`(${old})('zzhid')`);
+    await page.addInitScript(`(${oldChat})('zzhid')`);
     const url = `${srv.base}/term/chat?id=zzhid&hidden=1`;
     await page.goto(url);
     await page.waitForFunction(() => document.getElementById('cover').hidden);
@@ -37,13 +56,83 @@ test('无痕对话页：旧的清掉、草稿放回来，发一句、再打一�
   } finally { await page.close(); srv.close(); }
 });
 
-test('外壳：左栏里有无痕对话，以前按它的编号存下的话、草稿、记录一并清掉', ui, async () => {
+test('外壳：左栏里有无痕对话，以前按它的编号存下的话、草稿、记录、页签和聚合键一并清掉', ui, async () => {
   const b = await shellBox([{ id: 'zzhid', name: '悄悄', hidden: true }, { id: 'aa', name: '甲' }]), page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   try {
-    await page.addInitScript(`(${old})('zzhid')`);
+    await page.addInitScript(`(${oldShell})('zzhid')`);
     await page.goto(b.base);
     await page.waitForSelector('.node[data-id="zzhid"]', { state: 'attached' });
     assert.deepEqual(await page.evaluate(`(${traces})('zzhid')`), []);
     assert.match(await page.evaluate(() => sessionStorage.getItem('catbox-draft:zzhid')), /没发的话/);
+    // 同名聚合对象里其他正常对话和根级模板记忆未被误删
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.lastTpl'))['']), 'blank');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.seenDone')).aa), 456);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.closed'))), ['aa']);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox-sched-fold')).aa), 1);
+  } finally { await page.close(); await b.close(); }
+});
+
+test('外壳：无痕对话选中、切页签/设置/任务/开发子页、进出全屏与彻底删除全程零 localStorage 残留', ui, async () => {
+  const b = await shellBox([
+    { id: 'zzhid', name: '悄悄', hidden: true, tabs: [{ name: '概览', url: '/raw/catbox/tabs/context/index.html?id=zzhid' }] },
+    { id: 'aa', name: '甲' },
+  ]);
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  try {
+    await page.goto(b.base);
+    await page.waitForSelector('.node[data-id="aa"]');
+    await page.click('.node[data-id="aa"]');
+    await page.waitForFunction(() => localStorage.getItem('catbox.pick') === '"aa"');
+
+    // 选中无痕对话：不覆写 catbox.pick，不写任何含 zzhid 的键
+    await page.click('.node[data-id="zzhid"]');
+    await page.waitForSelector('.node[data-id="zzhid"][aria-current="true"]');
+    assert.equal(await page.evaluate(() => localStorage.getItem('catbox.pick')), '"aa"');
+    assert.deepEqual(await page.evaluate(`(${traces})('zzhid')`), []);
+
+    // 切右栏页签（系统 -> 任务 -> 开发 -> 开发内子页 -> 文档）与进出全屏
+    const curSet = '.view.settings:not([data-off])';
+    await page.click('#tabs [data-tkey="settings"]');
+    await page.waitForSelector(`${curSet} .setnav [data-skey="todo"]`);
+    await page.click(`${curSet} .setnav [data-skey="todo"]`);
+    await page.click(`${curSet} .setnav [data-skey="dev"]`);
+    const devFrame = page.frameLocator(`${curSet} iframe[src*="tabs/dev/index.html?id=zzhid&hidden=1"]`);
+    await devFrame.locator('#subtabs button[data-tab="procs"]').click();
+    await page.click(`${curSet} .setnav [data-skey="about"]`);
+    await page.click('#desk-full');
+    await page.waitForSelector('#full-exit:not([hidden])');
+    await page.click('#full-exit');
+    await page.waitForSelector('#full-exit[hidden]', { state: 'attached' });
+    assert.deepEqual(await page.evaluate(`(${traces})('zzhid')`), []);
+
+    // 切走再切回：当前会话内仍记住右栏系统子页，且 localStorage 仍无痕迹
+    await page.click('.node[data-id="aa"]');
+    await page.waitForSelector('.node[data-id="aa"][aria-current="true"]');
+    await page.click('.node[data-id="zzhid"]');
+    await page.waitForSelector('.node[data-id="zzhid"][aria-current="true"]');
+    await page.waitForSelector('.view.settings:not([data-off]) .setnav [data-skey="about"][aria-current="page"]');
+    assert.deepEqual(await page.evaluate(`(${traces})('zzhid')`), []);
+
+    // 彻底删除无痕对话：localStorage 与 sessionStorage 均 0 残留
+    await page.evaluate(() => sessionStorage.setItem('catbox-draft:zzhid', JSON.stringify({ text: '临时草稿', at: 1 })));
+    await page.click('.node[data-id="zzhid"]', { button: 'right' });
+    await page.waitForSelector('#drop');
+    await page.click('#drop');
+    await page.waitForSelector('#notice-yes');
+    await page.click('#notice-yes');
+    await page.waitForSelector('.node[data-id="zzhid"]', { state: 'detached' });
+    assert.deepEqual(await page.evaluate(`(${traces})('zzhid')`), []);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('catbox-draft:zzhid')), null);
+  } finally { await page.close(); await b.close(); }
+});
+
+test('外壳：已消失的对话编号在启动定时清理时彻底清除所有按编号键与聚合键残留', ui, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]), page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  try {
+    await page.addInitScript(`(${oldShell})('zzgone')`);
+    await page.goto(b.base);
+    await page.waitForSelector('.node[data-id="aa"]');
+    assert.deepEqual(await page.evaluate(`(${traces})('zzgone')`), []);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.lastTpl'))['']), 'blank');
   } finally { await page.close(); await b.close(); }
 });

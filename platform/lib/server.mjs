@@ -9,6 +9,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { deviceName, reachHosts } from './devices.mjs';
 import { computerName } from './os.mjs';
+import { frameCsp } from './csp.mjs';
 import { etagOf, gzipResponse, sameTag } from './slim.mjs';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
@@ -46,6 +47,8 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
     // HEAD 照 GET 走：保留 req.isHead 供大文件下载接口跳过正文读取
     if (req.method === 'HEAD') { req.isHead = true; req.method = 'GET'; }
     if (remote) gzipResponse(req, res);
+    // 不管哪条路由发的（/raw、说明页、转发的服务页）默认都不许别的网站嵌；自己写了 CSP 的以它为准
+    res.setHeader('Content-Security-Policy', frameCsp(remote));
     let url;
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); }
     catch { res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify({ error: '请求格式不正确' })); return; }
@@ -59,7 +62,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       res.end(data);
     };
     const send = (status, value) => {
-      if (status >= 400 && status !== 403 && status !== 404) {
+      if (status >= 400 && status !== 403 && status !== 404 && status !== 429) {
         try { onError(new Error(String(value?.error || `HTTP ${status}`)), { method: req.method, path: url.pathname, status, remote }); } catch { /* logging must not break the response */ }
       }
       // 系统的原始报错（带本机路径、英文堆栈）只进日志，不发给页面

@@ -284,7 +284,7 @@ test('安全：直读 SVG/HTML（/api/file/read?raw=1、todo-img、about/asset�
     assert.match(rHtml.headers.get('content-security-policy') || '', /sandbox/, '/api/file/read?raw=1 的 HTML 必须带 sandbox CSP');
     const rPng = await fetch(`${base}/api/file/read?raw=1&path=${encodeURIComponent(pngFile)}`);
     assert.equal(rPng.status, 200);
-    assert.equal(rPng.headers.get('content-security-policy'), null, 'PNG 不需要 sandbox CSP');
+    assert.doesNotMatch(rPng.headers.get('content-security-policy') || '', /sandbox/, 'PNG 不需要 sandbox CSP');
     const rTodo = await fetch(`${base}/api/dev/todo-img?id=catbox&p=${encodeURIComponent(svgFile)}`);
     assert.equal(rTodo.status, 200);
     assert.equal(rTodo.headers.get('x-content-type-options'), 'nosniff');

@@ -92,9 +92,15 @@ async function start() {
     writeFileSync(path.join(home, 'roots.json'), JSON.stringify(seed()));
   }
   if (after('--copy')) { const r = JSON.parse(readFileSync(path.join(home, 'roots.json'), 'utf8')), c = await copyIn(after('--copy')); writeFileSync(path.join(home, 'roots.json'), JSON.stringify([c, ...r.filter(x => x.id !== c.id)])); }
+  const portClash = res => {
+    if (/占着/.test(`${res.stderr}${res.stdout}`)) return true;
+    for (const f of ['main.log', 'chat.log']) try { if (/EADDRINUSE/.test(readFileSync(path.join(home, 'logs', f), 'utf8'))) return true; } catch { /* 还没写日志 */ }
+    return false;
+  };
   let r = service([], env(p, { real }));
-  for (let i = 0; i < 4 && r.status !== 0 && /占着/.test(`${r.stderr}${r.stdout}`); i++) {
+  for (let i = 0; i < 4 && r.status !== 0 && portClash(r); i++) {
     service(['stop'], env(p));   // 起了一半的收掉（别人的不会动）
+    for (const f of ['main.log', 'chat.log']) rmSync(path.join(home, 'logs', f), { force: true });
     p = await ports(true); note();
     r = service([], env(p, { real }));
   }

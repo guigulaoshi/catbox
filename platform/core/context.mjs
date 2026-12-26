@@ -51,7 +51,7 @@ export function createContext({ tree, chatsDir = '', projectsDir = '', rootDir =
       follow(l.dir);
       const file = chatAgentsFile(l.dir, topChatsDir);
       const text = await readFile(file, 'utf8').catch(() => null);
-      return { index: i, name: l.name, id: l.id, path: short(file), exists: text != null, text: text || '', docs: await docsOf(l.dir), own: i === list.length - 1 };
+      return { index: i, name: l.name, id: l.id, path: short(file), dir: path.dirname(file), exists: text != null, text: text || '', docs: await docsOf(l.dir), own: i === list.length - 1 };
     }));
   }
   // 「简介 › 规范」：这段对话的 Agent 读到的规范，按继承顺序（总目录 → 全部对话 → 一路上级 → 本级）：
@@ -66,12 +66,12 @@ export function createContext({ tree, chatsDir = '', projectsDir = '', rootDir =
     const levelOf = async (level, dir, node = null) => {
       if (!dir || seenDir.has(dir)) return;
       seenDir.add(dir);
-      for (const name of RULE_NAMES) { const got = await read(path.join(dir, name)); if (got) { out.push({ level, kind: 'agents', name: path.basename(got.real), path: short(got.real), text: got.text }); break; } }
+      for (const name of RULE_NAMES) { const got = await read(path.join(dir, name)); if (got) { out.push({ level, kind: 'agents', name: path.basename(got.real), path: short(got.real), dir: path.dirname(got.real), text: got.text }); break; } }
       // 猫窝的「模板」就是平台本身：平台的 AGENTS.md（对话目录里软链过去的同一份只算一次）
-      if (node?.id === 'catbox' && platformDir) { const got = await read(path.join(platformDir, 'AGENTS.md')); if (got) out.push({ level, kind: 'agents', name: 'AGENTS.md', path: short(got.real), text: got.text }); }
-      if (node?.templateDir) { const got = await read(path.join(node.templateDir, 'SKILL.md')); if (got) out.push({ level, kind: 'template', name: 'SKILL.md', path: short(got.real), text: got.text }); }
+      if (node?.id === 'catbox' && platformDir) { const got = await read(path.join(platformDir, 'AGENTS.md')); if (got) out.push({ level, kind: 'agents', name: 'AGENTS.md', path: short(got.real), dir: path.dirname(got.real), text: got.text }); }
+      if (node?.templateDir) { const got = await read(path.join(node.templateDir, 'SKILL.md')); if (got) out.push({ level, kind: 'template', name: 'SKILL.md', path: short(got.real), dir: path.dirname(got.real), text: got.text }); }
       const own = await read(path.join(dir, '.catbox', 'AGENTS.md'));
-      if (own) out.push({ level, kind: 'agents', name: 'AGENTS.md', path: short(own.real), text: own.text });
+      if (own) out.push({ level, kind: 'agents', name: 'AGENTS.md', path: short(own.real), dir: path.dirname(own.real), text: own.text });
     };
     if (topRoot) await levelOf('总目录', topRoot);
     if (topChatsDir) await levelOf('全部对话', topChatsDir);
@@ -82,7 +82,7 @@ export function createContext({ tree, chatsDir = '', projectsDir = '', rootDir =
       const have = new Set((await readdir(skillsDir, { withFileTypes: true }).catch(() => [])).filter(e => !e.name.startsWith('.')).map(e => e.name));
       const names = [];
       for (const r of out) for (const m of r.text.matchAll(/skills\/([a-z0-9][\w-]*)|`([a-z0-9][\w-]*)`/g)) { const n = m[1] || m[2]; if (have.has(n) && !names.includes(n)) names.push(n); }
-      for (const name of names) { const got = await read(path.join(skillsDir, name, 'SKILL.md')); if (got) out.push({ level: '技能', kind: 'skill', name, path: short(got.real), text: got.text }); }
+      for (const name of names) { const got = await read(path.join(skillsDir, name, 'SKILL.md')); if (got) out.push({ level: '技能', kind: 'skill', name, path: short(got.real), dir: path.dirname(got.real), text: got.text }); }
     }
     return out;
   }
@@ -96,7 +96,7 @@ export function createContext({ tree, chatsDir = '', projectsDir = '', rootDir =
     if (!real || !real.startsWith(root + path.sep) || !DOC_EXT.test(real)) throw new Error('没有这份文档');
     const st = await stat(real);
     if (st.size > MAX_DOC) throw new Error('文档太大');
-    return { rel: path.relative(root, real), path: short(real), text: await readFile(real, 'utf8') };
+    return { rel: path.relative(root, real), path: short(real), dir: path.dirname(real), text: await readFile(real, 'utf8') };
   }
   async function handle({ req, url, send, body }) {
     if (req.method !== 'GET' || !url.pathname.startsWith('/api/context')) return false;

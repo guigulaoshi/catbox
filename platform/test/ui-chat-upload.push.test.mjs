@@ -1,4 +1,4 @@
-// 附件和离线的话：传的时候看得到进度，点了发送就等传完自动发；离线连点两下只存一条；没听出内容说一声、录音留着
+// 附件和离线的话：传的时候看得到进度，点了发送就等传完自动发；离线连点两下只存一条；没听出内容就当没录过
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chatPageServer, openBrowser } from './_browser.mjs';
@@ -55,12 +55,18 @@ test('离线连点两下发送：只存一条', { skip: SKIP }, async () => {
   } finally { await close(); }
 });
 
-test('识别出来是空的：说没听出内容、能重试；320 宽英文下发送键不被挤出去', { skip: SKIP }, async () => {
-  const { page, close } = await open(async (req, res, p) => { if (p === '/term/api/voice') { req.resume(); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"text":""}'); } }, { width: 320, height: 640 }, 'en');
+test('识别出来是空的：当没录过，不提示、不给重试和取消，打好的字留着；真出错了才能重试，320 宽英文下发送键不被挤出去', { skip: SKIP }, async () => {
+  let broken = false;
+  const { page, close } = await open(async (req, res, p) => { if (p === '/term/api/voice') { req.resume(); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(broken ? '{"error":"识别程序坏了"}' : '{"text":" "}'); } }, { width: 320, height: 640 }, 'en');
   try {
+    const said = []; page.on('dialog', d => said.push(d.message()));
+    await page.fill('#text', '打了一半');
+    await page.evaluate(() => transcribe(new Blob([new Uint8Array(500)], { type: 'audio/webm' })));
+    assert.deepEqual(await page.evaluate(() => [document.getElementById('recbusy').checkVisibility(), document.getElementById('recretry').checkVisibility(), document.getElementById('text').value, 'wait' in micBtn.dataset, !!heldVoice]), [false, false, '打了一半', false, false]);
+    assert.deepEqual(said, []);
+    broken = true;
     await page.evaluate(() => transcribe(new Blob([new Uint8Array(500)], { type: 'audio/webm' })));
     await page.waitForSelector('#recretry:visible');
-    assert.match(await page.textContent('#recsay'), /No speech|没听出内容/);
     assert.ok(await page.evaluate(() => [...document.querySelectorAll('.say .tright button')].filter(b => b.offsetWidth).every(b => b.getBoundingClientRect().right <= innerWidth)));
   } finally { await close(); }
 });

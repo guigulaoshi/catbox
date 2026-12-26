@@ -196,3 +196,150 @@ test('新建对话：建好之前左栏有「正在建」；停在离线新建�
     assert.ok(seen.every(x => x.includes('飞机上的')), seen.join(' → '));
   } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await page.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true }); }
 });
+
+test('离线新建+排队发话恢复在线：SSE tree 抢在 /api/sync/push 返回前到达，直接迁到正式对话不跳回猫窝', { skip }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sse-race-')), home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  for (const d of [home, chats]) await mkdir(d, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  try {
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/?lang=zh`);
+    await page.waitForSelector('.node[data-id="catbox"], #home');
+    // 先断掉 /api/sync/push，模拟离线新建对话并排队发一条话
+    let block = true, pushDone, releasePush;
+    const pushArrived = new Promise(r => { pushDone = r; });
+    const pushGate = new Promise(r => { releasePush = r; });
+    await page.route('**/api/sync/push', async r => {
+      if (block) return r.abort();
+      const res = await r.fetch();
+      pushDone();
+      await pushGate;
+      return r.fulfill({ response: res });
+    });
+    const { id } = await page.evaluate(async () => {
+      const made = await window.catboxOutbox.newChat({ name: '抢跑测试' });
+      await window.catboxOutbox.say({ id: made.id, uid: made.uid, text: '离线排队消息' });
+      return made;
+    });
+    await page.click(`.node[data-id="${id}"] button.name`);
+    await page.waitForSelector(`.node[aria-current="true"][data-id="${id}"]`);
+
+    // 持续采样当前选中项，抓任何跳回猫窝的瞬间
+    await page.evaluate(() => {
+      window.__raceSeen = [];
+      window.__raceTimer = setInterval(() => {
+        const c = document.querySelector('.node[aria-current="true"], .home[aria-current="true"]');
+        const label = c?.id === 'home' ? '猫窝' : (c?.dataset.id || '') + ':' + (c?.querySelector('.name')?.textContent?.replace('还没上传', '') || '');
+        if (window.__raceSeen[window.__raceSeen.length - 1] !== label) window.__raceSeen.push(label);
+      }, 5);
+    });
+
+    // 恢复在线并触发提交：服务端建好对话即推 SSE tree，但 /api/sync/push 响应被故意扣住
+    block = false;
+    const flushP = page.evaluate(() => window.catboxOutbox.flush());
+    await pushArrived;
+    // 在 /api/sync/push 返回前，SSE tree 已到达并应把当前对话无缝切到正式节点
+    await page.waitForSelector('.node[aria-current="true"]:not([data-id^="local-"]):has-text("抢跑测试")', { timeout: 10000 });
+    const beforePushReturn = await page.evaluate(() => [...window.__raceSeen]);
+    assert.ok(!beforePushReturn.includes('猫窝'), `SSE 抢跑时跳回了猫窝: ${beforePushReturn.join(' → ')}`);
+
+    // 放行 /api/sync/push 响应，等 outbox 收尾后仍应稳稳停在正式新对话
+    releasePush();
+    await flushP;
+    await page.waitForFunction(() => window.catboxOutbox.chats().length === 0, null, { timeout: 5000 });
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const seen = await page.evaluate(() => { clearInterval(window.__raceTimer); return [...window.__raceSeen]; });
+    assert.ok(!seen.includes('猫窝'), `恢复在线全过程跳回了猫窝: ${seen.join(' → ')}`);
+    assert.ok(await page.locator('.node[aria-current="true"]:not([data-id^="local-"]):has-text("抢跑测试")').isVisible(), '最终应停在正式新对话');
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.close();
+    box.server.closeAllConnections?.();
+    await new Promise(r => box.server.close(r));
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('多文稿经 IndexedDB 重载保持模板顺序；写稿页文稿页签 translate="no"，合稿页系统标签可翻译', { timeout: 120000, skip }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-write-order-')), home = path.join(top, 'home'), chats = path.join(top, 'chats'), tpl = path.join(top, 'templates', 'multi');
+  for (const d of [home, chats, tpl]) await mkdir(d, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  await writeFile(path.join(tpl, 'template.json'), JSON.stringify({
+    name: '多稿片',
+    offline: { docs: [{ path: 'script.txt', name: '口播稿' }, { path: 'outline.txt', name: '大纲' }] },
+  }));
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), templatesDir: path.dirname(tpl), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const id = await box.tree.add({ name: '顺序片', template: 'multi' }), dir = (await box.tree.find(id)).dir;
+  const scriptFile = path.join(dir, 'script.txt'), outlineFile = path.join(dir, 'outline.txt');
+  const scriptBase = '口播稿正文。今天说三件事。第一件很简单。最后总结。';
+  const scriptLocal = scriptBase.replace('最后总结。', '最后总结一下。离线加的一句。');
+  await writeFile(scriptFile, scriptBase);
+  await writeFile(outlineFile, '大纲正文。');
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  let page = await ctx.newPage();
+  const writer = async () => (await (await page.waitForSelector('#views iframe:not([data-off])[src*="tabs/write/"]')).contentFrame());
+  try {
+    await page.goto(`${base}/?lang=en`);
+    await page.waitForFunction(i => window.catboxOutbox?.docs(window.catboxOutbox.uidOf(i)).length === 2, id, { timeout: 15000 });
+    // 关闭重开，验证从 IndexedDB 重载后仍保持模板声明顺序（script.txt 在 outline.txt 前）
+    await page.close();
+    page = await ctx.newPage();
+    await page.goto(`${base}/?lang=en`);
+    await page.waitForFunction(i => window.catboxOutbox?.docs(window.catboxOutbox.uidOf(i)).length === 2, id, { timeout: 15000 });
+    const paths = await page.evaluate(i => window.catboxOutbox.docs(window.catboxOutbox.uidOf(i)).map(d => d.path), id);
+    assert.deepEqual(paths, ['script.txt', 'outline.txt'], 'IndexedDB 重载后保持模板声明顺序');
+
+    // 拦截补交并记一笔未交改动，使写稿页签可见；打开写稿页验证页签顺序、默认落焦与 translate="no"
+    let blockPush = true;
+    await page.route('**/api/sync/push', r => (blockPush ? r.abort() : r.continue()));
+    await page.evaluate(async ([i, next, prev]) => {
+      const uid = window.catboxOutbox.uidOf(i);
+      await window.catboxOutbox.edit({ uid, id: i, path: 'script.txt' }, next, prev);
+    }, [id, scriptLocal, scriptBase]);
+    await page.click(`.node[data-id="${id}"] button.name`);
+    await page.click('#tabs [data-tkey="write"]');
+    let w = await writer();
+    await w.waitForSelector('.picks [role="tab"]');
+    const writeTabs = await w.evaluate(() => [...document.querySelectorAll('.picks [role="tab"]')].map(b => ({
+      text: b.textContent,
+      selected: b.getAttribute('aria-selected'),
+      translateAttr: b.getAttribute('translate'),
+      translateProp: b.translate,
+    })));
+    assert.deepEqual(writeTabs, [
+      { text: '口播稿', selected: 'true', translateAttr: 'no', translateProp: false },
+      { text: '大纲', selected: 'false', translateAttr: 'no', translateProp: false },
+    ]);
+    assert.equal(await w.inputValue('textarea'), scriptLocal, '默认落焦模板第一篇文稿');
+
+    // 制造不重叠冲突进入合稿页：验证合稿页系统标签保持可翻译（不带 translate="no"，且英文模式下已翻译）
+    await writeFile(scriptFile, scriptBase.replace('今天说三件事', '今天聊三件事'));
+    blockPush = false;
+    await page.evaluate(async () => { await window.catboxOutbox.flush(); });
+    await page.waitForSelector(`.node[data-id="${id}"] .tag.sync`, { timeout: 15000 });
+    w = await writer();
+    await w.waitForSelector('mark.client', { timeout: 15000 });
+    const mergeTabs = await w.evaluate(() => [...document.querySelectorAll('.picks [role="tab"]')].map(b => ({
+      text: b.textContent,
+      translateAttr: b.getAttribute('translate'),
+      translateProp: b.translate,
+    })));
+    assert.equal(mergeTabs.length, 4, '合稿页应有 4 个系统切换标签（合并稿/离线版/电脑版/原稿）');
+    for (const tab of mergeTabs) {
+      assert.notEqual(tab.translateAttr, 'no', `合稿页系统标签不应设 translate="no": ${tab.text}`);
+      assert.equal(tab.translateProp, true, `合稿页系统标签应保持可翻译: ${tab.text}`);
+      assert.ok(!/[\u4e00-\u9fff]/.test(tab.text), `英文模式下合稿页系统标签应已翻译: ${tab.text}`);
+    }
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+    await ctx.close();
+    box.server.closeAllConnections?.();
+    await new Promise(r => box.server.close(r));
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

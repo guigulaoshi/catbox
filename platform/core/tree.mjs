@@ -60,18 +60,35 @@ const runList = (command, cwd) => new Promise(resolve => execShell(command, { cw
 // 看不见的字（零宽空格、BOM、改文字方向的控制符）去掉：名字只剩它们就是空的，留着会让左栏那一行看着是空白或倒过来；表情里连字用的 \u200d 留着
 const cleanName = name => String(name || '').replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g, '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim();
 // 名字变成目录名：Mac、Windows 都放得下（换电脑、从备份恢复到另一种系统也一样）——Windows 不收的字符换成 -，
-// 去掉开头的点（点开头的目录左栏不认）和结尾的点、空格，CON、NUL 这类 Windows 保留名和快照按名字排除的（依赖目录名、.log、视频后缀）后面补个 -
+// 去掉开头的点、空格和连字符（点开头的目录左栏不认，连字符开头的目录命令行容易误当选项）和结尾的点、空格，CON、NUL 这类 Windows 保留名和快照按名字排除的（依赖目录名、.log、视频后缀）后面补个 -
 // 目录名按字节截短：一个文件名各系统最多 255 字节（一个汉字 3 字节），还得给后面编号「 2」和 Windows 整条路径留地方；名字本身照旧整个记在 chat.json
 const DIR_BYTES = 120;
 const dirStem = name => {
-  let s = String(name || '').replace(/[<>:"\/\\|?*\u0000-\u001f]/g, '-').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
+  let s = String(name || '').replace(/[<>:"\/\\|?*\u0000-\u001f]/g, '-').replace(/^[.\s-]+/, '').replace(/[.\s]+$/, '');
   if (Buffer.byteLength(s) > DIR_BYTES) { let cut = [...s]; while (Buffer.byteLength(cut.join('')) > DIR_BYTES) cut.pop(); s = cut.join('').replace(/[.\s]+$/, ''); }
   return /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(s) || backupSkipsName(s) ? `${s}-` : s;
 };
 
 export function createTree({ home, rootsFile = path.join(home, 'roots.json'), self, rootDir = '', chatsDir = '', skills = null, trash = path.join(homedir(), '.Trash'), listMs = 30000, onBroken = null, onNoTemplate = null, deny = null }) {
   const baseRoot = rootDir ? path.resolve(untilde(rootDir)) : '';
+  const resolvedChatsDir = chatsDir ? path.resolve(untilde(chatsDir)) : '';
   const resolveRoot = d => { const u = untilde(String(d || '')); return path.isAbsolute(u) || !baseRoot ? path.resolve(u) : path.resolve(baseRoot, u); };
+  // 新建对话传入 dir 时：外部目录必须写完整路径（绝对路径或 ~/...）；相对路径不能通过 .. 跳出基准目录
+  const resolveAddDir = (base, raw) => {
+    const u = untilde(String(raw || ''));
+    if (path.isAbsolute(u)) return path.resolve(u);
+    if (!base) {
+      const norm = path.normalize(u);
+      if (norm === '..' || norm.startsWith(`..${path.sep}`)) throw new Error('相对目录不能跳出工作区，要用别处请填完整路径');
+      return path.resolve(u);
+    }
+    const target = path.resolve(base, u);
+    const rel = path.relative(base, target);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error('相对目录不能跳出工作区，要用别处请填完整路径');
+    }
+    return target;
+  };
   const storeRoot = real => (baseRoot && (real === baseRoot || real.startsWith(baseRoot + path.sep)) ? path.relative(baseRoot, real).split(path.sep).join('/') : real);
   // 哪些目录不许挂（试用版不碰正式版的）：对真正要用的那个目录判断，不看用户写的样子（~、相对路径）
   const allowed = dir => { const why = deny?.(dir); if (why) throw new Error(why); };
@@ -195,7 +212,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     return { templateId, tplBase, templateDir, skillFiles };
   }
 
-  async function expand(out, { id, dir, base, parent, depth, src, sameDir, listedChildren = src ? [] : base.children, parentHidden = false }) {
+  async function expand(out, { id, dir, base, parent, depth, src, sameDir, listedChildren = src ? [] : base.children, parentHidden = false, fallbackName = '' }) {
     if (depth > 8 || out.some(n => n.id === id)) return;
     // 猫窝的清单（catbox.json）跟着平台代码走，个人数据目录在 chats/ 下：self.manifest 指着它；用户在猫窝下面建的下级记在个人目录那份里
     const selfManifest = id === self.id && self.manifest;
@@ -213,7 +230,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       if (!reported.has(key)) { reported.add(key); try { onNoTemplate?.({ id, dir, template: templateId, name: chatMeta?.name || path.basename(dir) }); } catch {} }
     }
     const m = { ...tplBase, ...base, ...own, ...(chatMeta?.name ? { name: chatMeta.name } : {}), ...(typeof chatMeta?.icon === 'string' && chatMeta.icon.trim() ? { icon: chatMeta.icon.trim() } : {}), ...(chatMeta?.backup ? { backup: chatMeta.backup } : {}), ...(Array.isArray(chatMeta?.tabs) ? { tabs: [...(Array.isArray(tplBase.tabs) ? tplBase.tabs : []), ...chatMeta.tabs] } : {}) };
-    const name = String(m.name || (id === self.id && self.name) || (dir && !base.auto ? path.basename(dir) : '') || id.split('.').at(-1));   // 名字跟目录名一样时 chat.json 不写 name
+    const name = String(m.name || (id === self.id && self.name) || (missing && fallbackName) || (dir && !base.auto ? path.basename(dir) : '') || id.split('.').at(-1));   // 名字跟目录名一样时 chat.json 不写 name
     const fill = (u, tabId = '') => u
       .replace(/\{dir\}/g, encodeURIComponent(dir))
       .replace(/\{name\}/g, encodeURIComponent(name))
@@ -365,7 +382,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
   async function nodes() {
     const out = [], rs = await roots();
     claimed = new Set(rs.map(r => (r.id === self.id ? path.resolve(untilde(r.dir)) : resolveRoot(r.dir))));
-    for (const r of rs) await expand(out, { id: r.id, dir: r.id === self.id ? path.resolve(untilde(r.dir)) : resolveRoot(r.dir), base: {}, parent: '', depth: 0, src: { file: rootsFile, trail: [r.id] }, sameDir: false });
+    for (const r of rs) await expand(out, { id: r.id, dir: r.id === self.id ? path.resolve(untilde(r.dir)) : resolveRoot(r.dir), base: {}, parent: '', depth: 0, src: { file: rootsFile, trail: [r.id] }, sameDir: false, fallbackName: typeof r.name === 'string' ? r.name.trim() : '' });
     known = new Map(out.map(n => [n.id, n.dir]));
     return out;
   }
@@ -410,7 +427,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     if (!parent) {
       // 没给目录：放在对话总目录下，目录名照名字起（跟下级对话同一套规矩），那里已经是对话了就往后编号
       if (!dir && !chatsDir) throw new Error('最上层的对话要给目录');
-      let real = dir ? resolveRoot(dir) : path.join(chatsDir, dirStem(name) || part);
+      let real = dir ? resolveAddDir(baseRoot || resolvedChatsDir, dir) : path.join(chatsDir, dirStem(name) || part);
       // 没给目录时，那里已经有目录（别的对话、或删掉的对话没收走的残留）就往后编号，新对话不接上别人的记录
       if (!dir) for (let i = 2; all.some(n => n.dir && path.resolve(n.dir) === real) || await stat(real).then(() => true, () => false); i++) real = path.join(chatsDir, `${dirStem(name) || part} ${i}`);
       allowed(real);
@@ -420,7 +437,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       let id = part; for (let i = 2; rs.some(r => r.id === id); i++) id = `${part}-${i}`;
       await mkdir(real, { recursive: true });
       await mkdir(path.join(real, '.catbox'), { recursive: true });
-      await ensureChatAgents(real, chatsDir, name);
+      await ensureChatAgents(real, chatsDir, name, { skipRoot: baseRoot });
       await writeChat(real, { uid, id, ...(name !== path.basename(real) ? { name } : {}), ...(tplId ? { template: tplId } : {}), ...(isHidden ? { hidden: true } : {}) });
       if (isHidden) await writeFile(path.join(real, NO_BACKUP_MARK), '');
       if (Array.isArray(tplCfg?.dirs)) {
@@ -432,14 +449,14 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       if (tplId) await skills?.syncChatSkills?.(real, tplId);
       await withRoots(async () => {
         const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
-        await writeJson(rootsFile, [...cur, { id, dir: storeRoot(real) }]);
+        await writeJson(rootsFile, [...cur, { id, dir: storeRoot(real), name }]);
       });
       return id;
     }
     let id = part; for (let i = 2; all.some(n => n.id === `${parent}.${id}`); i++) id = `${part}-${i}`;
     const useChildrenIn = !plain && p.childrenIn && (p.suggests.length ? p.suggests.includes(tplId) : true);
-    // 目录名：斜杠冒号换成 -，去掉开头的点（点开头的目录左栏不认，建了就看不见）；那里已经是一段对话了就往后编号，不跟它共用一个目录
-    let real = dir ? path.resolve(p.dir, untilde(dir)) : '';
+    // 目录名：斜杠冒号换成 -，去掉开头的点、空格和连字符；那里已经是一段对话了就往后编号，不跟它共用一个目录
+    let real = dir ? resolveAddDir(p.dir, dir) : '';
     if (!real) {
       const stem = dirStem(name) || part, under = path.join(p.dir, useChildrenIn ? p.childrenIn : '');
       real = path.join(under, stem);
@@ -452,7 +469,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     if (real === p.dir) throw new Error('下级对话要有自己的目录');
     const rel = real.startsWith(p.dir + path.sep) ? path.relative(p.dir, real) : real;
     await mkdir(path.join(real, '.catbox'), { recursive: true });
-    await ensureChatAgents(real, chatsDir, name);
+    await ensureChatAgents(real, chatsDir, name, { skipRoot: baseRoot });
     if (!dir || isHidden) await writeChat(real, { uid, id, ...(name !== path.basename(real) ? { name } : {}), ...(tplId ? { template: tplId } : {}), ...(isHidden ? { hidden: true } : {}) });
     else if (tplId) await writeChat(real, { id, ...(name !== path.basename(real) ? { name } : {}), template: tplId });
     if (isHidden) await writeFile(path.join(real, NO_BACKUP_MARK), '');
@@ -569,6 +586,13 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       if (await chatOf(n.dir)) await writeChat(n.dir, { name: next });
       const own = await readOwn(n.dir);
       if (own.name || !(await chatOf(n.dir))) await save(manifestOf(n.dir), { ...own, name: next });
+      if (!n.parent) {
+        await withRoots(async () => {
+          const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
+          const hit = cur.find(r => r?.id === id);
+          if (hit) { hit.name = next; await writeJson(rootsFile, cur); }
+        });
+      }
     } else {
       const m = await fixedOf(n.src.file, {}), at = walk(m, n.src.trail);
       if (!at?.hit) throw new Error('清单里找不到这一条');
@@ -742,7 +766,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       await withRoots(async () => {
         const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
         const rest = cur.filter(r => r?.id !== part);
-        const entry = { id: part, dir: storeRoot(nextDir) };
+        const entry = { id: part, dir: storeRoot(nextDir), ...(n.name ? { name: n.name } : {}) };
         const idx = beforeId ? rest.findIndex(r => r?.id === beforeId) : -1;
         if (idx >= 0) rest.splice(idx, 0, entry);
         else rest.push(entry);

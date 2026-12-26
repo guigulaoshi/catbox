@@ -5,10 +5,24 @@ import { parseTriage } from './triage.js';
 import { pushSummary, commitsSinceLabel, commitsSincePushLabel, isManualTier, issuesFoundLabel, summaryLine } from './summary.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => null); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: j?.error || '没连上，稍后再试' }; });
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => null); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: errOf(r, j, '没连上，稍后再试') }; });
 const postOk = async (u, data = {}) => { const x = await post(u, data); if (x?.error) throw new Error(x.error); return x; };
 // 待办的勾选、删除、清掉已完成：没成（连不上、服务在重启）要说一声，不是点了没反应
 const todoPost = body => post('/api/dev/todos', body).then(j => { if (j?.error) throw new Error(j.error); return j; }).catch(e => { const m = e instanceof SyntaxError || !e?.message ? '没连上，稍后再试' : e.message; alert(window.catboxT ? window.catboxT(m) : m); return null; });
+async function runBusy(btn, busyLabel, fn) {
+  if (btn.disabled) return;
+  const was = btn.textContent;
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  if (busyLabel) btn.textContent = T0(busyLabel);
+  try { return await fn(); }
+  finally {
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+    if (busyLabel) btn.textContent = was;
+  }
+}
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
 
 const msText = ms => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`);
@@ -30,15 +44,17 @@ const reportDevError = (source, error, detail = '') => {
 window.addEventListener('error', e => reportDevError('开发页面脚本', e.error || e.message, `${e.filename || ''}:${e.lineno || 0}:${e.colno || 0}`));
 window.addEventListener('unhandledrejection', e => reportDevError('开发页面异步脚本', e.reason));
 const isPlatform = scopeId === 'catbox';
+const isIncognito = params.get('hidden') === '1';
 // 「系统 › 任务」（view=todo）单独一页；「开发」里放代码、后台（在跑的 Agent、临时进程）、资源（独享的设备谁占着谁在等、共用的服务）、数据库、日志、依赖。
 // 旧地址 view=procs 打开「开发」停在「后台」
 const view = params.get('view') === 'todo' ? 'todo' : '';
 const single = !!view;
 const allowedTabs = view ? [view] : ['tests', 'procs', 'res', 'dbs', 'logs', 'deps'];
 const tabKey = isPlatform ? 'catbox-dev-tab' : `catbox-proj-dev-tab:${scopeId}`;
+if (isIncognito) { try { localStorage.removeItem(tabKey); } catch { /* 忽略 */ } }
 
 const hashTab = params.get('view') === 'procs' ? 'procs' : location.hash.slice(1);
-let activeTab = view || (allowedTabs.includes(hashTab) ? hashTab : (() => { try { return localStorage.getItem(tabKey) || 'tests'; } catch { return 'tests'; } })());
+let activeTab = view || (allowedTabs.includes(hashTab) ? hashTab : (isIncognito ? 'tests' : (() => { try { return localStorage.getItem(tabKey) || 'tests'; } catch { return 'tests'; } })()));
 if (!allowedTabs.includes(activeTab)) activeTab = allowedTabs[0];
 // 切走了就不往 body 里画（读得慢时别盖掉别的子页）
 const deps = createDeps({ scopeId, container: () => (activeTab === 'deps' ? $('body') : null) });
@@ -57,13 +73,38 @@ function offline(retry) {
   box.append(el('span', '', '没连上，稍后再试'), ' ', again);
   return box;
 }
+// 页签放不下时哪边还有没露出来的，哪边就挂上渐隐提示（data-fade="left|right|both"）
+function syncSubtabFade() {
+  const bar = $('subtabs');
+  if (!bar || bar.hidden) { bar?.removeAttribute('data-fade'); return; }
+  const max = bar.scrollWidth - bar.clientWidth;
+  const left = bar.scrollLeft > 1;
+  const right = max - bar.scrollLeft > 1;
+  const fade = left && right ? 'both' : left ? 'left' : right ? 'right' : '';
+  if (fade) bar.dataset.fade = fade;
+  else bar.removeAttribute('data-fade');
+}
+$('subtabs').addEventListener('scroll', syncSubtabFade, { passive: true });
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncSubtabFade).observe($('subtabs'));
+if (typeof MutationObserver !== 'undefined') {
+  new MutationObserver(syncSubtabFade).observe($('subtabs'), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
+}
 // 页签显示哪几个、选中哪个：一开始就定下来，不等数据
+let lastSyncedTab = '';
 function syncTabs() {
   $("subtabs").hidden = single;
+  let activeBtn = null;
   for (const b of $('subtabs').querySelectorAll('button[data-tab]')) {
     b.hidden = !allowedTabs.includes(b.dataset.tab);
-    b.setAttribute('aria-selected', String(b.dataset.tab === activeTab));
+    const on = b.dataset.tab === activeTab;
+    b.setAttribute('aria-selected', String(on));
+    if (on && !b.hidden) activeBtn = b;
   }
+  if (!single && activeBtn && lastSyncedTab !== activeTab) {
+    lastSyncedTab = activeTab;
+    activeBtn.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+  }
+  syncSubtabFade();
 }
 let lastData = null;
 const selectedIds = new Set();
@@ -423,11 +464,22 @@ const renderThread = (thread, { pendingText = '', thinking = null } = {}) => {
 };
 
 // 到期自动转来的待议：平台写的那一行和选项跟着界面语言，用户的原话不翻
-const sysT = (it, s) => (it.overdue && window.catboxT ? window.catboxT(s) : s);
+const sysT = (it, s) => ((it.overdue || it.problem) && window.catboxT ? window.catboxT(s) : s);
 const autoText = (it, s) => { if (!it.overdue) return s; const [head, ...rest] = String(s).split('\n'); return [sysT(it, head), ...rest].join('\n'); };
+const appendWrapText = (node, s) => {
+  const text = String(s ?? '');
+  let last = 0;
+  for (const m of text.matchAll(/[：/\\]/g)) {
+    const end = m.index + m[0].length;
+    node.append(document.createTextNode(text.slice(last, end)), document.createElement('wbr'));
+    last = end;
+  }
+  if (last < text.length) node.append(document.createTextNode(text.slice(last)));
+};
 const todoMain = (it, bodyText = null, { showWhere = true, picker = null } = {}) => {
   const main = el('div', 'todo-main');
-  const txt = el('div', 'todo-text', autoText(it, bodyText ?? it.text)); txt.translate = false;
+  const txt = el('div', 'todo-text'); txt.translate = false;
+  appendWrapText(txt, autoText(it, bodyText ?? it.text));
   if (picker) txt.prepend(picker);
   else if (showWhere) {
     const w = whereOf(it);
@@ -582,18 +634,20 @@ function runCard(id) {
   const node = liveTalks.get(id), items = liveDetail.get(id) || [], todos = liveDoing.filter(it => runChatOf(it) === id);
   const fg = items.find(x => x.kind === 'fg'), bg = items.filter(x => x.kind !== 'fg');
   const known = liveDetail.has(id), running = !!node || !!fg || bg.length > 0;
-  const card = el('div', `run-card${running || !known ? '' : ' stale'}`);
+  const starting = !known || (!running && todos.some(t => t.startedAt > 0 && Date.now() - t.startedAt < 15000));
+  const stale = !running && !starting;
+  const card = el('div', `run-card${stale ? ' stale' : ''}`);
   card.dataset.chat = id;
   // 头一行：哪段对话 · 哪家 Agent · 跑了多久（停了的写「对话已停」）
   const head = el('div', 'run-head');
-  head.append(el('span', running || !known ? 'pulse-dot' : 'stale-dot'));
+  head.append(el('span', stale ? 'stale-dot' : 'pulse-dot'));
   const name = el('button', 'run-chat', dispRoot(node?.name || chatLabelOf(id, todos[0] || {})));
   name.type = 'button'; name.translate = false; name.title = '去这段对话';
   name.onclick = () => pickTalk(id);
   head.append(name);
   if (fg?.name) { const ag = el('span', 'run-agent', fg.name); ag.translate = false; head.append(ag); }
   const since = fg?.elapsedMs || (todos.length ? Date.now() - Math.min(...todos.map(t => t.startedAt || t.at || Date.now())) : 0);
-  if (!known) head.append(el('span', 'run-time mute', '准备中'));
+  if (starting) head.append(el('span', 'run-time mute', '准备中'));
   else if (fg) head.append(el('span', 'run-time', `跑了 ${clockOf(since)}`));
   else if (running) head.append(el('span', 'run-time', '后台在跑'));
   else head.append(el('span', 'run-time warn', '对话已停'));
@@ -602,25 +656,30 @@ function runCard(id) {
   for (const it of todos) {
     const row = el('div', 'todo-row doing');
     const rstat = el('div', 'stat');
-    if (!running && known) {
+    if (stale) {
       const ok = el('button', 'gact', '完成'); ok.type = 'button';
-      ok.onclick = async () => { ok.disabled = true; await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'done' }); await refreshDevPartial('todos'); };
+      ok.onclick = () => runBusy(ok, '处理中…', async () => { await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'done' }); await refreshDevPartial('todos'); });
       rstat.append(ok);
     }
     const reset = el('button', 'gact', '退回'); reset.type = 'button';
-    reset.onclick = async () => { if (reset.disabled) return; reset.disabled = true; await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'todo' }); await refreshDevPartial('todos'); };
+    reset.onclick = () => runBusy(reset, '处理中…', async () => { await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'todo' }); await refreshDevPartial('todos'); });
     rstat.append(reset);
     row.append(el('span', 'todo-mark run-mark', '▸'), todoMain(it), rstat);
     card.append(row);
   }
   if (!todos.length && fg?.ask && !/^【(?:执行待办|待议讨论)/.test(fg.ask)) { const ask = el('div', 'run-ask', fg.ask); ask.translate = false; card.append(ask); }
-  if (!running && known && todos.length) card.append(el('div', 'run-hint', '这段对话已经停了，待办还挂着：做完了就勾完成，没做完就退回'));
+  if (stale && todos.length) card.append(el('div', 'run-hint', '这段对话已经停了，待办还挂着：做完了就勾完成，没做完就退回'));
   // 现在到哪了：第几步 · 在干什么
   if (fg) {
     const now = el('div', 'run-now');
     const step = fg.totalSteps ? `第 ${fg.totalSteps} 步` : '';
     if (step) now.append(el('span', 'run-step', step));
-    const what = el('span', 'run-what', fg.task || ''); what.translate = !fg.totalSteps || /^(?:思考中…|正在回复|等你回答)$/.test(fg.task || ''); now.append(what);
+    const isStatus = !fg.totalSteps || /^(?:思考中…|正在回复|等你回答)$/.test(fg.task || '');
+    const what = el('span', 'run-what');
+    if (isStatus) what.textContent = fg.task || '';
+    else if (window.catboxStep) window.catboxStep(what, fg.task || '');
+    else { what.textContent = fg.task || ''; what.translate = false; }
+    now.append(what);
     card.append(now);
   }
   // 后台在跑的：测试带进度条和还要多久，别的写跑了多久
@@ -629,7 +688,10 @@ function runCard(id) {
     const kindName = BG_KIND[b.kind] || '后台';
     line.append(el('span', 'run-bgkind', kindName));
     // 名字跟前面的类别一样（「后台命令」）就不再写一遍
-    const label = el('span', 'run-bgtask', [b.name, b.task].filter(x => x && x !== kindName && x !== '后台命令').filter((x, i, a) => a.indexOf(x) === i).join(' · ')); label.translate = false;
+    const bgText = [b.name, b.task].filter(x => x && x !== kindName && x !== '后台命令').filter((x, i, a) => a.indexOf(x) === i).join(' · ');
+    const label = el('span', 'run-bgtask');
+    if (b.kind !== 'test' && window.catboxStep) window.catboxStep(label, bgText);
+    else { label.textContent = bgText; label.translate = false; }
     line.append(label);
     if (b.kind === 'wake' && b.remainingMs) line.append(el('span', 'run-bgtime', `${minsOf(b.remainingMs)}后`));
     else if (b.elapsedMs) line.append(el('span', 'run-bgtime', clockOf(b.elapsedMs)));
@@ -666,11 +728,10 @@ function drawTodoPanel(body, items) {
   if (done.length) {
     const clr = el('button', 'gact', '清除已完成');
     clr.type = 'button';
-    clr.onclick = async () => {
-      clr.disabled = true;
+    clr.onclick = () => runBusy(clr, '清除中…', async () => {
       for (const o of new Set(done.map(ownerOf))) await todoPost({ id: o, action: 'clearDone' });
       await refreshDevPartial('todos');
-    };
+    });
     right.append(clr);
   }
   if (open.length > 1) {
@@ -730,11 +791,10 @@ function drawTodoPanel(body, items) {
     const r = el('div', 'todo-row gone');
     const nm = el('b', '', it.text); nm.translate = false;
     const back = el('button', 'gact', '撤销'); back.type = 'button';
-    back.onclick = async () => {
-      back.disabled = true;
+    back.onclick = () => runBusy(back, '撤销中…', async () => {
       if (await todoPost({ id: ownerOf(it), action: 'restore', itemId: it.id })) goneTodos.delete(key);
       await refreshDevPartial('todos');
-    };
+    });
     r.append(el('span', '', '已删除'), nm, back);
     grp.append(r);
   }
@@ -778,31 +838,33 @@ function drawTodoPanel(body, items) {
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
     del.title = '删除';
-    del.onclick = async e => {
+    del.onclick = e => {
       e.stopPropagation();
-      if (del.disabled) return;
-      del.disabled = true;
-      selectedIds.delete(key);
-      if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(key, it);
-      await refreshDevPartial('todos');
+      void runBusy(del, '…', async () => {
+        selectedIds.delete(key);
+        if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(key, it);
+        await refreshDevPartial('todos');
+      });
     };
     const wt = el('button', 'gact todo-wait', '等别人');
     wt.type = 'button';
-    wt.onclick = async e => {
+    wt.onclick = e => {
       e.stopPropagation();
-      wt.disabled = true;
-      selectedIds.delete(key);
-      await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'waiting' });
-      await refreshDevPartial('todos');
+      void runBusy(wt, '处理中…', async () => {
+        selectedIds.delete(key);
+        await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'waiting' });
+        await refreshDevPartial('todos');
+      });
     };
     const mv = el('button', 'gact todo-move', '转待议');
     mv.type = 'button';
-    mv.onclick = async e => {
+    mv.onclick = e => {
       e.stopPropagation();
-      mv.disabled = true;
-      selectedIds.delete(key);
-      await todoPost({ id: ownerOf(it), action: 'kind', itemId: it.id, kind: 'triage' });
-      await refreshDevPartial('todos');
+      void runBusy(mv, '处理中…', async () => {
+        selectedIds.delete(key);
+        await todoPost({ id: ownerOf(it), action: 'kind', itemId: it.id, kind: 'triage' });
+        await refreshDevPartial('todos');
+      });
     };
     rstat.append(wt, mv, del);
     row.append(cb, main, rstat);
@@ -825,20 +887,17 @@ function drawTodoPanel(body, items) {
     const mv = el('button', 'gact todo-move', '转待办');
     mv.type = 'button';
     mv.disabled = busy;
-    mv.onclick = async () => {
-      mv.disabled = true;
+    mv.onclick = () => runBusy(mv, '处理中…', async () => {
       await todoPost({ id: ownerOf(it), action: 'kind', itemId: it.id, kind: 'do' });
       await refreshDevPartial('todos');
-    };
+    });
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
     del.title = '删除';
-    del.onclick = async () => {
-      if (del.disabled) return;
-      del.disabled = true;
+    del.onclick = () => runBusy(del, '…', async () => {
       if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(key, it);
       await refreshDevPartial('todos');
-    };
+    });
     rstat.append(mv, del);
     meta.append(rstat);
     row.append(meta, todoMain(it, parsed.body, { showWhere: false }));
@@ -939,27 +998,23 @@ function drawTodoPanel(body, items) {
       rstat.append(el('span', left <= 1 ? 'warn' : 'mute', left > 0 ? `还等 ${left} 天` : '到期了'));
       const back = el('button', 'gact todo-move', '转待办');
       back.type = 'button';
-      back.onclick = async () => {
-        back.disabled = true;
+      back.onclick = () => runBusy(back, '处理中…', async () => {
         await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'todo' });
         await refreshDevPartial('todos');
-      };
+      });
       const fin = el('button', 'gact todo-move', '完成');
       fin.type = 'button';
-      fin.onclick = async () => {
-        fin.disabled = true;
+      fin.onclick = () => runBusy(fin, '处理中…', async () => {
         await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'done' });
         await refreshDevPartial('todos');
-      };
+      });
       const del = el('button', 'todo-del', '×');
       del.type = 'button';
       del.title = '删除';
-      del.onclick = async () => {
-        if (del.disabled) return;
-        del.disabled = true;
+      del.onclick = () => runBusy(del, '…', async () => {
         if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(key, it);
         await refreshDevPartial('todos');
-      };
+      });
       rstat.append(back, fin, del);
       row.append(mark, todoMain(it), rstat);
       grp.append(row);
@@ -975,12 +1030,10 @@ function drawTodoPanel(body, items) {
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
     del.title = '删除';
-    del.onclick = async () => {
-      if (del.disabled) return;
-      del.disabled = true;
+    del.onclick = () => runBusy(del, '…', async () => {
       if (await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id })) goneTodos.set(todoKey(it), it);
       await refreshDevPartial('todos');
-    };
+    });
     rstat.append(del);
     row.append(mark, todoMain(it), rstat);
     grp.append(row);
@@ -1250,9 +1303,12 @@ function renderDbs() {
       const idx = el('td', 'dbrow', String(i + 1)); idx.translate = false;
       tr.append(idx);
       for (const v of r) {
-        const td = el('td', v === null ? 'dbnull' : typeof v === 'number' ? 'dbnum' : '', v === null ? 'NULL' : String(v));
+        const raw = v === null ? 'NULL' : String(v);
+        const m = typeof v === 'string' && /^<(\d+) 字节>$/.exec(v);
+        const txt = m && window.catboxLang === 'en' ? `<${m[1]} bytes>` : raw;
+        const td = el('td', v === null ? 'dbnull' : typeof v === 'number' ? 'dbnum' : '', txt);
         td.translate = false;
-        td.title = v === null ? '' : String(v);
+        td.title = v === null ? '' : txt;
         tr.append(td);
       }
       tbody.append(tr);
@@ -1610,6 +1666,20 @@ async function drawLogsOnce() {
     if (raw.startsWith('外壳 · ')) return `App · ${raw.slice(5)}`;
     return raw;
   };
+  const renderLogMsg = raw => {
+    const box = el('div', 'log-msg');
+    const text = String(raw || '');
+    const m = text.match(/^(.+) · (系统内存压力事件（Jetsam）)$/);
+    if (m) {
+      const fileSpan = el('span', '', m[1]); fileSpan.translate = false;
+      const descSpan = el('span', '', T0(m[2]));
+      box.append(fileSpan, ' · ', descSpan);
+      return box;
+    }
+    box.textContent = text;
+    box.translate = false;
+    return box;
+  };
   for (const it of items) {
     const row = el('div', `log-row ${it.level || 'warn'}`);
     const head = el('div', 'log-head');
@@ -1618,8 +1688,7 @@ async function drawLogsOnce() {
     const tm = el('span', 'log-time', it.at ? new Date(it.at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '');
     tm.translate = false;
     head.append(badge, src, tm);
-    const msg = el('div', 'log-msg', it.message || ''); msg.translate = false;
-    row.append(head, msg);
+    row.append(head, renderLogMsg(it.message));
     if (it.detail) {
       row.classList.add('has-detail');
       const pre = el('pre', 'log-detail', it.detail); pre.translate = false; pre.hidden = true;
@@ -1720,7 +1789,7 @@ $('subtabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-tab]');
   if (!b || b.hidden || b.dataset.tab === activeTab) return;
   activeTab = b.dataset.tab;
-  try { localStorage.setItem(tabKey, activeTab); } catch { /* 忽略 */ }
+  if (!isIncognito) try { localStorage.setItem(tabKey, activeTab); } catch { /* 忽略 */ }
   // 一打开停在「后台」「资源」的没读过开发数据：别的页签照样要切得过去
   if (lastData) draw(lastData);
   else { syncTabs(); if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes(); else load(); }

@@ -219,3 +219,27 @@ test('排队的几句都要先问：点了发送的只发那一句；断网前�
   assert.equal(await after('done', [{ k: 'me', at: 110 }, { k: 'ai', at: 120 }]), true);
   assert.equal(await after('ask', [{ k: 'me', at: 90 }]), true);
 });
+
+test('撤回：已算好的合并稿仍对得上原稿时保留 review 状态，不对或没合并稿时退回 open', async t => {
+  const { push, put, write, read, get, post, id } = await setup(t);
+  await write('甲。\n乙改了。\n丙。\n');
+  const [r] = await push(put('甲改了。\n乙。\n丙。\n', '甲。\n乙。\n丙。\n'));
+  const q = `/api/sync?chat=${encodeURIComponent(id)}&id=${r.conflict}`;
+  const d1 = await get(q);
+  assert.equal(d1.state, 'review');
+  assert.equal(d1.merged, '甲改了。\n乙改了。\n丙。\n');
+  // 采用合并稿后撤回：恢复电脑原稿，合并稿仍对得上，保持 review
+  assert.equal((await post('/api/sync/resolve', { chat: id, id: r.conflict, use: 'merged', hash: d1.hash, mergedHash: d1.mergedHash })).code, 200);
+  assert.equal(await read(), '甲改了。\n乙改了。\n丙。\n');
+  assert.equal((await post('/api/sync/undo', { chat: id, id: r.conflict })).code, 200);
+  assert.equal(await read(), '甲。\n乙改了。\n丙。\n');
+  const d2 = await get(q);
+  assert.equal(d2.state, 'review');
+  assert.equal(d2.merged, '甲改了。\n乙改了。\n丙。\n');
+  // 电脑上又改过（mergedFor 过期）再采用并撤回：退回 open
+  await write('甲。\n乙又改了。\n丙。\n');
+  const d3 = await get(q);
+  assert.equal((await post('/api/sync/resolve', { chat: id, id: r.conflict, use: 'client', hash: d3.hash })).code, 200);
+  assert.equal((await post('/api/sync/undo', { chat: id, id: r.conflict })).code, 200);
+  assert.equal((await get(q)).state, 'open');
+});

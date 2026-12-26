@@ -181,9 +181,18 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     if (ev.t === 'me') { push({ k: 'me', text: ev.text, at: Date.now() }); return; }
     if (ev.t === 'tool') {
       inFlight = ''; recoverTried = 0;
+      const now = Date.now();
       const lastOne = items.at(-1);
-      if (lastOne?.k === 'tools') { lastOne.list = [...lastOne.list, ev.label].slice(-30); lastOne.n++; put(items.length - 1, lastOne); }
-      else push({ k: 'tools', list: [ev.label], n: 1, at: Date.now() });
+      if (lastOne?.k === 'tools') {
+        const prevAts = Array.isArray(lastOne.ats) && lastOne.ats.length === lastOne.list.length
+          ? lastOne.ats
+          : lastOne.list.map((_, i) => (i === lastOne.list.length - 1 ? Number(lastOne.at) || 0 : 0));
+        lastOne.list = [...lastOne.list, ev.label].slice(-30);
+        lastOne.ats = [...prevAts, now].slice(-30);
+        lastOne.n++;
+        lastOne.at = now;
+        put(items.length - 1, lastOne);
+      } else push({ k: 'tools', list: [ev.label], ats: [now], n: 1, at: now });
       return;
     }
     if (ev.t === 'note') { push({ k: 'note', text: ev.text, at: Date.now() }); return; }
@@ -437,10 +446,12 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       let base;
       if (options.keepHistory && initial.length) base = initial;
       else if (arch.length) {
-        const last = Math.max(...arch.map(x => Number(x.at) || 0));
+        // 末尾的说明行（平台在对话关着时写的留痕）不算「最后一条」：不然在它之前、CatBox 外头聊的就补不进来；只有说明行的，Agent 自己的记录全收
+        const at = x => Number(x.at) || 0, end = arch.findLastIndex(x => x?.k !== 'note') + 1, last = Math.max(0, ...arch.slice(0, end).map(at));
         const sig = x => `${x.k}|${String(x.text || '').trim()}`, seen = new Set(arch.slice(-40).map(sig));
         // 档案里没答完的提问：新起的进程里没有能回答它的那一头，当答过了，不然一直停在「问你问题」
-        base = [...arch.slice(options.keepHistory ? -KEEP : -FILL).map(x => (x?.k === 'ask' && !x.done ? { ...x, done: true } : x)), ...old.filter(x => Number(x.at) > last && !seen.has(sig(x)))];
+        const more = end ? old.filter(x => at(x) > last && !seen.has(sig(x))) : old, tail = [...more, ...arch.slice(end)].sort((a, b) => at(a) - at(b));
+        base = [...arch.slice(0, end), ...tail].slice(-(options.keepHistory ? KEEP : FILL) - more.length).map(x => (x?.k === 'ask' && !x.done && !more.includes(x) ? { ...x, done: true } : x));
       } else base = old;
       lead = leadFrom(base, old);
       const next = [...base.slice(-KEEP), ...notes, ...warmQueue].slice(-KEEP);

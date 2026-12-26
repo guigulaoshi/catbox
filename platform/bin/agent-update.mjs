@@ -24,7 +24,7 @@ export function agentInstallation(agent, env = withPath(process.env)) {
   const bin = findCommand(UPDATE_BINS[agent], env);
   if (!bin) return null;
   let real = bin;
-  try { real = realpathSync(bin); } catch { /* 保留包管理器的入口 */ }
+  try { real = realpathSync.native(bin); } catch { /* 保留包管理器的入口 */ }
   return { bin, real, channel: installChannel(agent, bin, real) };
 }
 
@@ -40,7 +40,7 @@ export function updatePlan(agent, bin, real, go = command) {
 async function run(bin, args, { capture = false, timeout = 10 * 60e3 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawnCommand(bin, args, { env: withPath(process.env), group: true, stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'] });
-    const timer = setTimeout(() => { killTree(child.pid, 'SIGKILL'); reject(new Error('Agent 更新命令超时')); }, timeout);
+    const timer = setTimeout(() => { killTree(child.pid, 'SIGKILL'); reject(Object.assign(new Error('Agent 更新命令超时'), { code: 'ETIMEDOUT' })); }, timeout);
     let out = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', chunk => { out += chunk; });
@@ -49,19 +49,29 @@ async function run(bin, args, { capture = false, timeout = 10 * 60e3 } = {}) {
   });
 }
 
+// 包管理器已经装好、新版本却起不来时，说清楚「装好了但启动不了」，别让人以为更新本身失败。
+export function launchError(e, isMac = process.platform === 'darwin') {
+  if (e?.code !== 'ETIMEDOUT') return new Error(`已经装好新版本，但新版本启动失败：${e?.message || e}`);
+  return new Error(isMac
+    ? '已经装好新版本，但新版本一分钟内没能启动：多半是 macOS 安全检查（Gatekeeper）卡住了新下载的程序，重启电脑后再用'
+    : '已经装好新版本，但新版本一分钟内没能启动');
+}
+
 async function update(agent) {
   const env = withPath(process.env), install = agentInstallation(agent, env);
   if (!install) throw new Error('找不到已安装的 Agent');
   const { bin, real } = install;
   const plan = updatePlan(agent, bin, real, (name, args) => command(name, args, env));
   if (!plan) throw new Error('无法识别这个 Agent 的安装渠道');
-  const version = async () => (await run(bin, ['--version'], { capture: true, timeout: 15000 })).split('\n')[0];
-  console.log(`【进度】当前版本 ${await version()}`);
+  const version = async timeout => (await run(bin, ['--version'], { capture: true, timeout })).split('\n')[0];
+  console.log(`【进度】当前版本 ${await version(15000)}`);
   console.log('【进度】正在检查和安装更新');
   await run(...plan);
-  console.log(`【进度】更新后版本 ${await version()}`);
+  // 新装的大文件第一次启动要过系统安全扫描，多给些时间。
+  const after = await version(60000).catch(e => { throw launchError(e); });
+  console.log(`【进度】更新后版本 ${after}`);
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  update(process.argv[2]).catch(e => { console.error(e.message); process.exitCode = 1; });
+  update(process.argv[2]).catch(e => { console.error(`【出错】${e.message}`); process.exitCode = 1; });
 }

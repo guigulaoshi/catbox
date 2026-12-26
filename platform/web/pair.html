@@ -13,8 +13,8 @@
 <title>猫窝</title>
 <!-- 没配对的设备打开猫窝时看到这页：输电脑「设置 › 连接 › 网页版」给的访问密码，或「设备 › 连一台新的」给的 6 位配对码；自包含（没配对拿不到别的页面资源） -->
 <style>
-:root { color-scheme: light dark; --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e2e4ea; --wash: #f1f2f5; --honey: #f5b92e; --bad: #d9534f; }
-@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2f323c; --wash: #22242c; } }
+:root { color-scheme: light dark; --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e2e4ea; --wash: #f1f2f5; --honey: #f5b92e; --bad: #c62828; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2f323c; --wash: #22242c; --bad: #f87171; } }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: env(safe-area-inset-top) 20px env(safe-area-inset-bottom); background: var(--paper); color: var(--ink); font: 15px/1.5 -apple-system, "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
 main { width: 100%; max-width: 340px; text-align: center; }
@@ -27,6 +27,7 @@ h1 { margin: 10px 0 18px; font-size: 21px; white-space: nowrap; }
 .pw-wrap { position: relative; }
 .pw-wrap[hidden], #pin[hidden] { display: none; }
 input { width: 100%; height: 58px; border: 1.5px solid var(--line); border-radius: 14px; background: none; color: inherit; text-align: center; font: 600 30px/1 ui-monospace, Menlo, monospace; letter-spacing: .38em; padding-left: .38em; outline: none; }
+:focus-visible, input:focus-visible { outline: 2px solid var(--honey); outline-offset: 2px; }
 input#pw { height: 52px; text-align: left; padding: 0 46px 0 16px; font: 500 17px/1 ui-monospace, Menlo, monospace; letter-spacing: .04em; }
 input#pw::placeholder { font-family: -apple-system, "PingFang SC", sans-serif; font-size: 15px; letter-spacing: 0; color: var(--mute); }
 input:focus { border-color: var(--honey); }
@@ -38,6 +39,7 @@ button#go:disabled { opacity: .5; }
 /* 等 /api/devices/auth-mode 回来（定下来是密码还是配对码）时的转圈；没配对拿不到 /loading.css，同一个蜂蜜色转圈写在这里 */
 .cb-loading { display: flex; align-items: center; justify-content: center; min-height: 122px; }
 .cb-loading::before { content: ""; width: 26px; height: 26px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%23f5b92e' stroke-opacity='.22' stroke-width='2.5'/%3E%3Cpath d='M12 3a9 9 0 0 1 9 9' fill='none' stroke='%23f5b92e' stroke-width='2.5' stroke-linecap='round'%3E%3CanimateTransform attributeName='transform' type='rotate' from='0 12 12' to='360 12 12' dur='.9s' repeatCount='indefinite'/%3E%3C/path%3E%3C/svg%3E") center / contain no-repeat; }
+@media (prefers-reduced-motion: reduce) { .cb-loading::before { background: none; box-sizing: border-box; border: 2.5px solid rgb(245 185 46 / .45); border-top-color: #f5b92e; border-radius: 50%; } }
 .cb-loading[hidden], form[hidden] { display: none; }
 #err { min-height: 22px; margin: 12px 0 0; color: var(--bad); font-size: 14px; }
 </style>

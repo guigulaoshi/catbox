@@ -6,9 +6,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>页面暂时打不开</title>
 <style>
-:root { color-scheme: light dark; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --honey: #f5b92e; }
-@media (prefers-color-scheme: dark) { :root { --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; } }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; color: var(--ink); background: transparent; }
+:root { color-scheme: light dark; --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --honey: #f5b92e; --bad: #c62828; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --bad: #f87171; } }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; color: var(--ink); background: var(--paper); }
 main[hidden], .cb-loading[hidden] { display: none; }
 main { max-width: 420px; padding: 24px; text-align: center; }
 h1 { font-size: 17px; margin: 0 0 8px; white-space: nowrap; }
@@ -16,7 +16,7 @@ p { margin: 4px 0 14px; color: var(--mute); }
 button { height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; white-space: nowrap; }
 button:hover { border-color: var(--honey); }
 button:disabled { opacity: .55; cursor: default; }
-#why { margin: 12px 0 0; color: #d64541; }
+#why { margin: 12px 0 0; color: var(--bad, #c62828); }
 </style>
 <!-- 皮肤颜色放在自己的样式后面，选了深浅色时盖过这里跟系统走的那套 -->
 <link rel="stylesheet" href="/loading.css">

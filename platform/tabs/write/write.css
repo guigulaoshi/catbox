@@ -18,7 +18,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .btn:hover { border-color: var(--honey); }
 .btn.main { background: var(--honey); border-color: var(--honey); color: #14151a; font-weight: 600; }
 .btn:disabled { opacity: .5; cursor: default; }
-.picks { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.picks { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; scroll-padding-inline: 28px; }
+.picks::-webkit-scrollbar { display: none; }
+.picks[data-fade] { --fl: 0px; --fr: 0px; --fade: linear-gradient(to right, transparent 0, #000 var(--fl), #000 calc(100% - var(--fr)), transparent 100%); -webkit-mask-image: var(--fade); mask-image: var(--fade); }
+.picks[data-fade="left"], .picks[data-fade="both"] { --fl: 24px; }
+.picks[data-fade="right"], .picks[data-fade="both"] { --fr: 24px; }
 .picks button { flex: none; position: relative; padding: 7px 12px; border: 0; background: none; color: var(--mute); font-size: 13.5px; white-space: nowrap; }
 .picks button[aria-selected="true"] { color: var(--ink); font-weight: 600; }
 .picks button[aria-selected="true"]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--honey); }

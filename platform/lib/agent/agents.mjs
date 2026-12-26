@@ -350,6 +350,7 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
     windows: WINDOWS,
     onLimit: onLimitOf(cfg),
     askBeforeAct: !!cfg.askBeforeAct,
+    autoCheck: cfg.autoCheck === true,
   };
   };
 
@@ -374,6 +375,8 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
     // 上下文窗口：一个通用值，0 是各家默认
     if (value.window !== undefined) cfg.window = okWindow(value.window);
     if (value.askBeforeAct !== undefined) cfg.askBeforeAct = !!value.askBeforeAct;
+    // 出错自动排查：默认关，用户自己开了才让平台在没人点的时候叫 Agent（花额度）
+    if (value.autoCheck !== undefined) cfg.autoCheck = value.autoCheck === true;
     if (value.onLimit && typeof value.onLimit === 'object') cfg.onLimit = onLimitOf({ onLimit: { ...onLimitOf(cfg), ...value.onLimit } });
     if (value.imageTune && typeof value.imageTune === 'object') for (const [id, t] of Object.entries(value.imageTune)) if (imageIds(cfg).includes(id) && t && typeof t === 'object') {
       (cfg.imageTune ||= {})[id] = { model: safe(t.model), effort: t.effort === 'medium' ? 'medium' : 'high' };
@@ -417,7 +420,8 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
   // 这一家的会员哪天到期（没填是空）
   const hiddenModels = async () => { const cfg = await read(); return Array.isArray(cfg.hiddenModels) ? cfg.hiddenModels : []; };
   const onLimit = async () => onLimitOf(await read());
+  const autoCheck = async () => (await read()).autoCheck === true;
   const lastTunes = async () => { const cfg = await read(); return Object.fromEntries(Object.entries(cfg.tune || {}).map(([id, t]) => [id, splitLevel(id, t)])); };
   const refreshModels = () => { finding = null; lastFound = {}; };
-  return { ask, current, image, handle, shell, names, choices, save, hiddenModels, onLimit, lastTunes, refreshModels };
+  return { ask, current, image, handle, shell, names, choices, save, hiddenModels, onLimit, autoCheck, lastTunes, refreshModels };
 }

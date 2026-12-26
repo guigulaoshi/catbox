@@ -12,6 +12,15 @@ const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
 test.after(() => browser?.close());
 
+async function assertBusyAfterRedraw(box, page, button, label) {
+  await button.evaluate(node => { node.dataset.beforeRedraw = '1'; });
+  box.events.emit('schedules');
+  await page.locator('[data-before-redraw]').waitFor({ state: 'detached' });
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await button.getAttribute('aria-busy'), 'true');
+  assert.equal(await button.textContent(), label);
+}
+
 test('定时任务：删除一点就删，留一窄行能撤销，重开页面就没了', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-schedundo-'));
   const home = path.join(top, 'home'), dir = path.join(top, 'chat'), file = path.join(dir, '.catbox', 'schedules.json');
@@ -78,14 +87,96 @@ test('定时任务：删除一点就删，留一窄行能撤销，重开页面�
     await idsBe(['a', 'c']);
     // 没做成（服务端回错）：这一节顶上写一句，不弹系统框
     let dialogs = 0; page.on('dialog', d => { dialogs++; void d.dismiss().catch(() => {}); });
-    await page.route('**/api/schedules/save', r => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: '这段对话的定时任务文件坏了，先修好再改' }) }));
+    const saveReply = Promise.withResolvers();
+    await page.route('**/api/schedules/save', async r => {
+      await saveReply.promise;
+      await r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: '这段对话的定时任务文件坏了，先修好再改' }) });
+    });
     const first = page.locator('.sched', { hasText: '第一件' });
     await first.locator('.btn.more').click();
     await first.locator('.schedmenu button', { hasText: '删除' }).click();
-    await page.click('.sched.gone button');
+    const undo = page.locator('.sched.gone button');
+    try {
+      await undo.click();
+      await assertBusyAfterRedraw(box, page, undo, '撤销中…');
+    } finally { saveReply.resolve(); }
     await page.waitForSelector('.schederr');
     assert.match(await page.textContent('.schederr'), /定时任务文件坏了/);
+    assert.equal(await undo.isEnabled(), true, '失败后恢复撤销按钮');
     assert.equal(dialogs, 0, '不弹系统框');
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('定时任务：对话型立即运行不展开日志框，命令行型立即运行展开日志且可收起', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-schedrun-'));
+  const home = path.join(top, 'home'), dir = path.join(top, 'chat'), file = path.join(dir, '.catbox', 'schedules.json');
+  await mkdir(path.join(dir, '.catbox'), { recursive: true });
+  await writeFile(path.join(dir, '.catbox', 'chat.json'), JSON.stringify({ id: 'x', name: '测试' }));
+  await writeFile(file, JSON.stringify([
+    { id: 'talk-task', name: '对话定时', when: '0 4 * * *', prompt: '检查状态' },
+    { id: 'cmd-task', name: '命令定时', when: '30 4 * * *', command: 'echo sched-ok' },
+  ]));
+  await mkdir(home, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'x', dir }]));
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=x&view=todo`;
+  const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
+  try {
+    await page.goto(url);
+    const talk = page.locator('.sched', { hasText: '对话定时' });
+    const cmd = page.locator('.sched', { hasText: '命令定时' });
+    await talk.waitFor({ state: 'visible' });
+
+    // 对话型任务：点「立即运行」后不展开日志框、不出现「还没跑过」，菜单只保留「去对话」
+    let logHits = 0;
+    page.on('request', req => { if (req.url().includes('/api/schedules/log') && req.url().includes('id=talk-task')) logHits++; });
+    await talk.locator('.btn.more').click();
+    await talk.locator('.schedmenu:not([hidden])').waitFor({ state: 'visible' });
+    const runReply = Promise.withResolvers();
+    await page.route('**/api/schedules/run', async r => {
+      await runReply.promise;
+      await r.continue();
+    }, { times: 1 });
+    let talkRunDone;
+    try {
+      await talk.locator('.schedmenu button', { hasText: '立即运行' }).click();
+      await assertBusyAfterRedraw(box, page, talk.locator('.schedmenu button').first(), '运行中…');
+      talkRunDone = page.waitForResponse(r => r.url().endsWith('/api/schedules/run') && r.request().method() === 'POST');
+    } finally { runReply.resolve(); }
+    await talkRunDone;
+    await talk.locator('.sum').waitFor({ state: 'visible' });
+    assert.equal(await talk.locator('.schedlog').count(), 0, '对话型定时任务立即运行后不应展开日志框');
+    assert.doesNotMatch(await talk.textContent(), /还没跑过/, '对话型定时任务不应显示「还没跑过」');
+    assert.equal(logHits, 0, '对话型定时任务不应请求命令行日志接口');
+    await talk.locator('.btn.more').click();
+    await talk.locator('.schedmenu:not([hidden])').waitFor({ state: 'visible' });
+    assert.equal(await talk.locator('.schedmenu button', { hasText: '去对话' }).count(), 1);
+    assert.equal(await talk.locator('.schedmenu button', { hasText: '收起记录' }).count(), 0);
+    await page.keyboard.press('Escape');
+
+    // 命令行型任务：点「立即运行」正常展开日志框，菜单出现「收起记录」，点击后可收起
+    await cmd.locator('.btn.more').click();
+    await cmd.locator('.schedmenu:not([hidden])').waitFor({ state: 'visible' });
+    const cmdRunDone = page.waitForResponse(r => r.url().endsWith('/api/schedules/run') && r.request().method() === 'POST');
+    await cmd.locator('.schedmenu button', { hasText: '立即运行' }).click();
+    await cmdRunDone;
+    await cmd.locator('.schedlog .schedpre').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll('.sched')].find(el => el.textContent.includes('命令定时'));
+      const pre = row?.querySelector('.schedlog .schedpre');
+      return pre && !pre.querySelector('.cb-loading');
+    });
+    await cmd.locator('.btn.more').click();
+    await cmd.locator('.schedmenu:not([hidden])').waitFor({ state: 'visible' });
+    const foldBtn = cmd.locator('.schedmenu button', { hasText: '收起记录' });
+    assert.equal(await foldBtn.count(), 1, '命令行任务展开日志后菜单应提供「收起记录」');
+    await foldBtn.click();
+    await cmd.locator('.schedlog').waitFor({ state: 'detached' });
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();

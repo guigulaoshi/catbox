@@ -211,9 +211,115 @@ test('待办「待议」：无讨论按钮，支持选项点击拍板与行内�
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
     await page.waitForSelector('.triage-card');
     await page.waitForFunction(() => /To discuss/.test(document.querySelector('.todo-subhead.triage')?.textContent || ''));
+    const gheads = await page.locator('.gname-left').allTextContents();
+    assert.ok(gheads.some(t => /To-do \/ To discuss/.test(t)), `任务分组标题应译为 To-do / To discuss，实际：${JSON.stringify(gheads)}`);
     assert.equal(await page.locator('button[data-act="discuss"]').count(), 0);
     assert.match(await page.locator('.triage-card .todo-move').first().textContent(), /Move to to-do/);
     assert.match(await page.locator('.triage-send').first().textContent(), /Send/);
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('进行中卡片：刚派发 15 秒内即使 waiting 尚空也显示「准备中」不误报「对话已停」，超过 15 秒才标「对话已停」', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-todo-coldstart-'));
+  const home = path.join(top, 'runtime'), nest = path.join(top, 'chats', '猫窝'), sub = path.join(nest, '子对话');
+  await mkdir(home, { recursive: true });
+  await mkdir(path.join(nest, '.catbox'), { recursive: true });
+  await mkdir(path.join(sub, '.catbox'), { recursive: true });
+  await writeFile(path.join(sub, '.catbox', 'chat.json'), JSON.stringify({ id: '子对话' }));
+  const now = Date.now();
+  await writeFile(path.join(nest, '.catbox', 'todos.json'), JSON.stringify({
+    items: [
+      { id: 't_fresh', text: '刚派发的待办', status: 'doing', at: now, startedAt: now },
+    ],
+  }));
+  await writeFile(path.join(sub, '.catbox', 'todos.json'), JSON.stringify({
+    items: [
+      { id: 't_stale', text: '超时停掉的待办', status: 'doing', at: now - 60000, startedAt: now - 60000 },
+    ],
+  }));
+
+  const box = createCatbox({
+    home,
+    selfDir: plat,
+    catboxDir: nest,
+    agentOptions: { models: async () => ({}) },
+  });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const page = await browser.newPage({ viewport: { width: 1100, height: 860 } });
+  try {
+    let detailHits = 0;
+    await page.route('**/api/cluster?*', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ nodes: [] }) });
+    });
+    await page.route('**/api/chat/waiting/detail?*', async route => {
+      detailHits++;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
+    });
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo`);
+    await page.waitForSelector('.run-card[data-chat="catbox"]');
+    await page.waitForSelector('.run-card[data-chat="catbox.子对话"]');
+    // 等 tickLive 真正拿到两张卡片的空 waiting 详情（known === true && !running）
+    await page.waitForFunction(() => document.querySelector('.run-card[data-chat="catbox.子对话"]')?.classList.contains('stale'));
+    assert.ok(detailHits >= 2, '已拿到两段对话的空 waiting 详情');
+
+    const freshCard = page.locator('.run-card[data-chat="catbox"]');
+    assert.equal(await freshCard.evaluate(el => el.classList.contains('stale')), false, '刚派发的卡片不标 stale');
+    assert.equal(await freshCard.locator('.pulse-dot').count(), 1);
+    assert.equal(await freshCard.locator('.run-time').textContent(), '准备中');
+    assert.equal(await freshCard.locator('.run-hint').count(), 0, '准备中不显示已停提示');
+
+    const staleCard = page.locator('.run-card[data-chat="catbox.子对话"]');
+    assert.equal(await staleCard.evaluate(el => el.classList.contains('stale')), true, '超过 15 秒无活动标 stale');
+    assert.equal(await staleCard.locator('.stale-dot').count(), 1);
+    assert.equal(await staleCard.locator('.run-time').textContent(), '对话已停');
+    assert.equal(await staleCard.locator('.run-hint').count(), 1, '超时后正常显示已停提示');
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('260px 窄右栏任务页：长对话名下 .todo-target 下拉框右缘不超出卡片', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-todo-narrow-'));
+  const home = path.join(top, 'runtime'), nest = path.join(top, 'chats', '猫窝');
+  const longName = '一个特别长用于验证260px窄右栏目标对话下拉框不右侧溢出的子对话名称';
+  const sub = path.join(nest, longName);
+  await mkdir(home, { recursive: true });
+  await mkdir(path.join(nest, '.catbox'), { recursive: true });
+  await mkdir(path.join(sub, '.catbox'), { recursive: true });
+  await writeFile(path.join(sub, '.catbox', 'chat.json'), JSON.stringify({ id: longName }));
+  await writeFile(path.join(nest, '.catbox', 'todos.json'), JSON.stringify({
+    items: [
+      { id: 't_do', text: '窄右栏可执行待办', status: 'todo', target: `catbox.${longName}`, at: Date.now() },
+      { id: 't_tri', kind: 'triage', status: 'todo', target: `catbox.${longName}`, at: Date.now() - 1000, text: '窄右栏待议事项。选项：A 方案一；B 方案二。推荐 A：稳妥。' },
+    ],
+  }));
+
+  const box = createCatbox({ home, selfDir: plat, catboxDir: nest, agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const page = await browser.newPage({ viewport: { width: 260, height: 700 } });
+  try {
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo`);
+    await page.waitForSelector('.todo-row.selectable .todo-target');
+    await page.waitForSelector('.triage-card .todo-target');
+    const got = await page.evaluate(() => {
+      const check = rowSel => {
+        const row = document.querySelector(rowSel);
+        const sel = row?.querySelector('.todo-target');
+        const rr = row.getBoundingClientRect(), sr = sel.getBoundingClientRect();
+        return { rowRight: Math.round(rr.right), selRight: Math.round(sr.right), selW: Math.round(sr.width) };
+      };
+      return { todo: check('.todo-row.selectable'), triage: check('.triage-card') };
+    });
+    assert.ok(got.todo.selW > 0 && got.todo.selRight <= got.todo.rowRight, `待办行 .todo-target 右缘不超出卡片：${JSON.stringify(got.todo)}`);
+    assert.ok(got.triage.selW > 0 && got.triage.selRight <= got.triage.rowRight, `待议卡 .todo-target 右缘不超出卡片：${JSON.stringify(got.triage)}`);
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();

@@ -7,8 +7,8 @@ import path from 'node:path';
 import { killTree } from '../lib/os.mjs';
 import { createTerm } from '../lib/term/service.mjs';
 import { createRuns } from '../core/runs.mjs';
-import { createButtonJobs, pushStage } from '../core/button-jobs.mjs';
-import { updatePlan } from '../bin/agent-update.mjs';
+import { createButtonJobs, pushStage, updateOutput } from '../core/button-jobs.mjs';
+import { launchError, updatePlan } from '../bin/agent-update.mjs';
 
 test('平台任务进度进对话，运行期间拒绝重复启动，只有失败才交给 Agent', async () => {
   const notes = [], sent = [], starts = [];
@@ -88,6 +88,35 @@ test('Agent 更新走当前安装渠道，只操作已安装的对应程序', ()
   assert.equal(updatePlan('claude', '', ''), null);
 });
 
+test('Agent 更新装好后新版本起不来时，说清是启动失败而不是更新失败', () => {
+  const timeout = Object.assign(new Error('Agent 更新命令超时'), { code: 'ETIMEDOUT' });
+  assert.match(launchError(timeout, true).message, /已经装好新版本.*Gatekeeper.*重启电脑/);
+  assert.doesNotMatch(launchError(timeout, false).message, /Gatekeeper/);
+  assert.match(launchError(new Error('更新命令退出码 2')).message, /已经装好新版本.*退出码 2/);
+});
+
+test('Agent 更新失败的原因同步写入任务状态、对话和待办', async () => {
+  const finished = Promise.withResolvers(), started = Promise.withResolvers(), notes = [];
+  const timeout = Object.assign(new Error('Agent 更新命令超时'), { code: 'ETIMEDOUT' });
+  const reason = launchError(timeout, true).message;
+  const jobs = createButtonJobs({
+    runs: {
+      start: async spec => { started.resolve(spec); return { id: 'r1', log: '更新日志' }; },
+      tail: async () => `【进度】正在检查和安装更新\n【出错】${reason}\n`,
+    },
+    tree: { find: async () => ({}) },
+    chat: { term: async (_endpoint, { body }) => notes.push(body.text) },
+    alerts: { report: async message => finished.resolve(message) },
+  });
+  const key = 'update-antigravity';
+  await jobs.start(key, { chatId: 'demo', title: '更新 Antigravity', command: ['agy', 'update'], ...updateOutput });
+  (await started.promise).onExit({ code: 1 });
+  const report = await finished.promise;
+  assert.equal(jobs.state(key).error, reason);
+  assert.equal(notes.at(-1), `更新 Antigravity · 失败 · ${reason}`);
+  assert.ok(report.text.includes(reason));
+});
+
 
 test('平台运行记录在对话关闭时也能写进档案，重新打开后看得到', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'catbox-job-history-'));
@@ -118,6 +147,27 @@ test('平台运行记录在对话关闭时也能写进档案，重新打开后�
     await term?.close();
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test('对话关着时平台写了一行：重新打开，以前的话都在，在 CatBox 外头接着聊的也按先后补上', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-note-merge-')), t0 = Date.now() - 3600e3;
+  const say = (k, text, n) => ({ k, text, at: t0 + n * 1000 });
+  let term, old = [say('me', '昨天的问题', 1), say('ai', '昨天的回答', 2)];
+  const boot = async () => {
+    term = await createTerm({ port: 0, runtimeDir: path.join(home, 'run'), archiveDir: path.join(home, 'history'), resolve: async () => ({ cwd: home, spec: { agent: 'mock', resume: 'n1' } }),
+      drivers: { mock: () => ({ native: () => 'n1', start: async () => {}, history: async () => old, send() {}, close() {} }) } });
+  };
+  const call = (endpoint, body) => fetch(`http://127.0.0.1:${term.port}/api/${endpoint}?id=demo`, { ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}), headers: { Authorization: `Bearer ${term.token}`, 'Content-Type': 'application/json' } });
+  const open = async () => { await call('open', { page: 'chat' }); return (await (await call('agent/snapshot')).json()).items.map(x => x.text); };
+  try {
+    await boot();
+    await call('agent/note', { text: '第一行' });
+    assert.deepEqual(await open(), ['昨天的问题', '昨天的回答', '第一行'], '档案里只有这一行：以前的话不丢');
+    await term.close(); await boot();
+    old = [...old, { k: 'me', text: '外头问的', at: Date.now() }];
+    await call('agent/note', { text: '第二行' });
+    assert.deepEqual(await open(), ['昨天的问题', '昨天的回答', '第一行', '外头问的', '第二行']);
+  } finally { await term?.close(); await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test('主服务中途重启：还在跑的接回来、照样拦重复，重启期间跑完的补上结果，失败只交给 Agent 一次', async () => {

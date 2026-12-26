@@ -50,7 +50,9 @@ function buildStepsList(rows) {
     const li = el('li');
     const no = el('span', 'w-no mono', r.no || ''); no.translate = false;
     const dot = el('span', `w-dot ${r.tone || ''}`);
-    const detail = el('span', 'w-detail', r.detail || ''); detail.translate = false;
+    const detail = el('span', 'w-detail');
+    if (r.step && window.catboxStep) window.catboxStep(detail, r.detail || '');
+    else { detail.textContent = r.detail || ''; detail.translate = false; }
     const side = el('span', 'mute mono', r.side || ''); side.translate = false;
     li.append(no, dot, detail, side);
     if (r.note) { const n = el('div', 'w-note', r.note); n.translate = false; li.append(n); }
@@ -92,7 +94,8 @@ function draw(items, hadBefore) {
     const testTask = it.kind === 'test' && it.task
       ? it.task.split('、').map(s => T(s)).join(window.catboxLang === 'en' ? ', ' : '、')
       : it.task;
-    const fgTask = it.kind === 'fg' && ['思考中…', '正在回复', '等你回答'].includes(it.task) ? T(it.task) : it.task;
+    const isFgStatus = it.kind === 'fg' && ['思考中…', '正在回复', '等你回答'].includes(it.task);
+    const fgTask = isFgStatus ? T(it.task) : it.task;
     const titleText = it.kind === 'test'
       ? [it.name ? T(it.name) : '', testTask].filter(Boolean).join(' · ')
       : it.kind === 'fg'
@@ -100,8 +103,15 @@ function draw(items, hadBefore) {
         : it.kind === 'job'
           ? (it.task || (it.name && it.name !== badgeRaw ? T(it.name) : ''))
           : (it.name || it.task || '');
-    const nm = el('span', 'w-name', titleText);
-    if (it.kind !== 'test' && !(it.kind === 'job' && !it.task) && !(it.kind === 'fg' && ['思考中…', '正在回复', '等你回答'].includes(it.task))) nm.translate = false;
+    const nm = el('span', 'w-name');
+    if (it.kind === 'test' || (it.kind === 'job' && !it.task) || isFgStatus) {
+      nm.textContent = titleText;
+    } else if ((it.kind === 'fg' || it.kind === 'job') && window.catboxStep) {
+      window.catboxStep(nm, titleText);
+    } else {
+      nm.textContent = titleText;
+      nm.translate = false;
+    }
     head.append(nm);
 
     const meta = el('div', 'w-meta');
@@ -133,9 +143,10 @@ function draw(items, hadBefore) {
     card.append(head);
 
     const body = el('div', 'w-body');
-    const isFgStatus = it.kind === 'fg' && ['思考中…', '正在回复', '等你回答'].includes(it.task);
     if (it.task && !isFgStatus && it.task !== titleText && it.kind !== 'test') {
-      const tk = el('div', 'w-task', it.task); tk.translate = false;
+      const tk = el('div', 'w-task');
+      if (window.catboxStep) window.catboxStep(tk, it.task);
+      else { tk.textContent = it.task; tk.translate = false; }
       body.append(tk);
     }
 
@@ -166,11 +177,12 @@ function draw(items, hadBefore) {
           no: `#${s.step}`,
           tone: s.status === 'error' ? 'bad' : s.status === 'run' ? 'run' : 'ok',
           detail: s.detail || s.tool,
+          step: true,
           side: timeText(s.at),
         }))));
       } else if (it.step) {
         body.append(el('div', 'w-sec', T('当前步骤')));
-        body.append(buildStepsList([{ no: '•', tone: 'run', detail: it.step }]));
+        body.append(buildStepsList([{ no: '•', tone: 'run', detail: it.step, step: true }]));
       }
       if (it.latestText) {
         body.append(el('div', 'w-sec', T('最新进展')));
@@ -200,7 +212,13 @@ function draw(items, hadBefore) {
   root.replaceChildren(frag);
   if (focusEl && !scrolledOnce) {
     scrolledOnce = true;
-    requestAnimationFrame(() => focusEl.scrollIntoView({ block: 'start' }));
+    if (focusEl !== list.firstElementChild) {
+      requestAnimationFrame(() => {
+        const r = focusEl.getBoundingClientRect();
+        const vh = window.innerHeight || document.documentElement.clientHeight;
+        if (r.top < 0 || r.bottom > vh) focusEl.scrollIntoView({ block: 'nearest' });
+      });
+    }
   }
 }
 
@@ -227,7 +245,8 @@ async function load() {
 
 if ('BroadcastChannel' in window && window.parent !== window) {
   new BroadcastChannel('catbox-events').addEventListener('message', e => {
-    if (e.data?.topic === 'tests') void load();
+    const topic = e.data?.topic;
+    if (topic === 'tests' || topic === 'procs') void load();
   });
 }
 void load();

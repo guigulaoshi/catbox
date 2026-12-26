@@ -1,7 +1,8 @@
 // 设置 › 连接 › 设备：配过对的手机、平板、别的电脑，和「连一台新的」配对面板。
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => null); if (!r.ok) throw new Error(j?.error || '没连上，稍后再试'); return j || {}; });
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => null); if (!r.ok) throw new Error(errOf(r, j, '没连上，稍后再试')); return j || {}; });
 
 let pairLinks = [], pairPin = '', pairDigits = '', pairAt = 0, pairTimer = 0, pairHelp = false;
 // 收起配对面板：点「收起」、配上了新设备或配对码 10 分钟过期
@@ -67,7 +68,7 @@ export async function drawDevices() {
     const top = el('div', 'int-top');
     const nm = el('b', '', d.name || (window.catboxT ? window.catboxT('未命名设备') : '未命名设备')); nm.translate = false;
     top.append(el('span', `int-dot${d.online ? ' on' : ''}`), nm);
-    info.append(top, el('div', 'int-val', d.seen ? `上次连 ${new Date(d.seen).toLocaleString('zh-CN')}` : ''));
+    info.append(top, el('div', 'int-val', d.seen ? `上次连 ${new Date(d.seen).toLocaleString(window.catboxLang === 'en' ? 'en-US' : 'zh-CN')}` : ''));
     const rm = el('button', 'int-btn', '移除'); rm.type = 'button';
     // 不弹系统确认框（Windows 外壳里按钮是英文、样子也跟界面不一样）：第一下变「确认移除」，4 秒内再点才移除
     rm.onclick = async () => {

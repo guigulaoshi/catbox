@@ -202,3 +202,50 @@ test('第二个对话服务用了同一个运行目录：不改 term.json；转�
     await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 });
+
+test('低版本 CLI 提示在同一对话重开或重启后只记 1 条，不重复刷屏', async () => {
+  const { versionNote } = await import('../lib/agent/host.mjs');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-vernote-'));
+  const runDir = path.join(top, 'run'), archiveDir = path.join(top, 'archive'), chatDir = path.join(top, 'chat');
+  const want = versionNote('claude', '0.0.1');
+  assert.ok(want, '0.0.1 应触发低版本提示');
+  const mk = () => (opts) => ({
+    kind: 'claude',
+    id: () => opts.resume || 'nat-v1',
+    async start() {},
+    async history() { return []; },
+    send() {},
+    answer() { return false; },
+    interrupt() {},
+    close() {},
+  });
+  let host1, host2;
+  try {
+    host1 = createAgentHost({ runtimeDir: runDir, archiveDir, drivers: { claude: mk() }, version: async () => '0.0.1' });
+    const s1 = await host1.open('demo.ver', { cwd: chatDir, spec: { agent: 'claude', resume: 'nat-v1' } });
+    for (let i = 0; i < 50 && !s1.snapshot().items.some(x => x.k === 'note' && x.text === want); i++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(s1.snapshot().items.filter(x => x.k === 'note' && x.text === want).length, 1, '首次打开应提示 1 次');
+
+    host1.close('demo.ver');
+    await host1.flush();
+
+    // 同一 host 重开同一对话：不再重复追加
+    const s2 = await host1.open('demo.ver', { cwd: chatDir, spec: { agent: 'claude', resume: 'nat-v1' } });
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    assert.equal(s2.snapshot().items.filter(x => x.k === 'note' && x.text === want).length, 1, '同进程重开不应重复追加');
+    host1.close('demo.ver');
+    await host1.flush();
+
+    // 模拟重启（新 host）再打开同一对话：仍只保留 1 条
+    let verDone = false;
+    host2 = createAgentHost({ runtimeDir: runDir, archiveDir, drivers: { claude: mk() }, version: async () => { verDone = true; return '0.0.1'; } });
+    const s3 = await host2.open('demo.ver', { cwd: chatDir, spec: { agent: 'claude', resume: 'nat-v1' } });
+    for (let i = 0; i < 50 && !verDone; i++) await new Promise(r => setTimeout(r, 10));
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    assert.equal(s3.snapshot().items.filter(x => x.k === 'note' && x.text === want).length, 1, '重启后重开也不应重复追加');
+  } finally {
+    host1?.closeAll();
+    host2?.closeAll();
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});

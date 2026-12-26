@@ -43,6 +43,23 @@ test('activity 单一事实来源：claim / release 同步驱动 busyChats、ite
   assert.deepEqual(await act.itemsFor('catbox'), [], 'release 后等待条目立刻清空');
 });
 
+test('busyChats skip：等别人空下来的后台任务不把自己的登记算成忙（防更新 Agent 自己等自己）', async () => {
+  const act = createActivity({ cluster: { snapshot: async () => ({ nodes: [] }) } });
+  act.claim('btn:update-antigravity', { chat: 'catbox', task: '更新 Antigravity' });
+  assert.equal((await act.busyChats([])).has('catbox'), true, '不跳过时仍算忙');
+  assert.equal((await act.busyChats([], { skip: ['btn:update-antigravity'] })).has('catbox'), false, '跳过自己的登记后不算忙');
+  assert.equal((await act.busyChats(null, { skip: ['btn:update-antigravity'] })).has('catbox'), false, '走缓存分支同样跳过');
+  act.claim('btn:push', { chat: 'catbox', task: '推送远端' });
+  assert.equal((await act.busyChats([], { skip: ['btn:update-antigravity'] })).has('catbox'), true, '同一对话别的后台任务照样算忙');
+});
+
+test('更新 Agent 等空闲时跳过自己这次任务的登记', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(path.join(plat, 'server.mjs'), 'utf8');
+  const body = src.slice(src.indexOf('async function agentUpdateReady'), src.indexOf('const maintenance = createMaintenance'));
+  assert.match(body, /busyOrWaiting\(\{ skip: \[`btn:update-\$\{agent\}`\] \}\)/);
+});
+
 test('清扫临时进程（runs.sweep）调用 busyOrWaiting 正确 await activity.busyChats，不报 is not iterable', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'cb-act-sweep-'));
   const home = path.join(top, 'home');

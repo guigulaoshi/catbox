@@ -1,5 +1,5 @@
-// 不把原始错误露给用户：生成型页面（ui.file）缺文件时给应用的默认空白页（没有就给平台说明页），接口请求照旧回 JSON；
-// 所有应用 / 基座的 ui.file 都必须声明 empty，且文件存在。
+// 不把原始错误露给用户：生成型页面（tabs.file）缺文件时给模板的默认空白页（没有就给平台说明页），接口请求照旧回 JSON；
+// 所有模板的 tabs.file 都必须声明 empty，且文件存在。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';

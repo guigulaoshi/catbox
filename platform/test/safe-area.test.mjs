@@ -130,7 +130,7 @@ const listen = server => new Promise(r => server.listen(0, '127.0.0.1', () => r(
 const shut = server => new Promise(r => { server.close(r); server.closeAllConnections?.(); });
 const load = rel => import(pathToFileURL(path.join(tplRoot, rel)));
 
-async function check(url, ready, { stuck } = {}) {
+async function check(url, ready, { stuck, exit = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce', userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' });
   try {
     await ctx.route(u => u.hostname !== '127.0.0.1', r => r.abort());
@@ -140,10 +140,13 @@ async function check(url, ready, { stuck } = {}) {
     await page.evaluate(() => document.fonts.ready);
     const before = await page.evaluate(layout);
 
-    await send(page, { top: 42, right: 0, bottom: 20, left: 0 });
+    await send(page, { top: 42, right: 0, bottom: 20, left: 0, ...(exit ? { exit: 48 } : {}) });
     const boxes = await page.evaluate(visibleBoxes);
     assert.ok(boxes.length > 2, `${url} 没有看得见的内容`);
     assert.deepEqual(boxes.filter(b => b.top < 42), [], `${url} 竖屏：有内容压在顶上的挖孔区里`);
+    if (exit) {
+      assert.deepEqual(boxes.filter(b => b.top < 42 + 44 && b.right > 390 - 48 + 0.5), [], `${url} 竖屏：右上角有内容压在全屏退出钮区域里`);
+    }
     if (stuck) {
       // 滚下去以后吸顶的条停在挖孔区下面，上面那一条盖着底色
       await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
@@ -153,7 +156,7 @@ async function check(url, ready, { stuck } = {}) {
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     }
 
-    await send(page, NONE);
+    await send(page, exit ? { ...NONE, exit: 0 } : NONE);
     assert.deepEqual(await page.evaluate(layout), before, `${url} 发全 0 后版面跟没发时不一样`);
 
     await page.setViewportSize({ width: 844, height: 390 });
@@ -179,8 +182,8 @@ test('小孩大学习、生活、微信：竖屏让开顶上，横屏让开两�
     // 微信横屏默认居中一条、碰不到两边：开铺满再量
     assert.equal((await fetch(`${wxBase}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wideMode: true }) })).status, 200);
     await Promise.all([
-      check(`http://127.0.0.1:${port}/?lang=zh`, '.cal-cell'),
-      check(`${lifeBase}/?lang=zh`, '#board:not(:has(.cb-loading))'),
+      check(`http://127.0.0.1:${port}/?lang=zh`, '.cal-cell', { exit: true }),
+      check(`${lifeBase}/?lang=zh`, '#board:not(:has(.cb-loading))', { exit: true }),
       check(`${wxBase}/?lang=zh`, '.chat-item'),
     ]);
   } finally {
@@ -212,7 +215,7 @@ test('行程、健康、手机剪辑预览、手机录音、资料、数据：�
     await copyFile(path.join(tplRoot, 'trip-planner/example/trip.json'), path.join(dir, 'trip.json'));
     const [base] = await Promise.all([listen(server), promisify(execFile)(process.execPath, [path.join(tplRoot, 'trip-planner/scripts/build.mjs'), dir], { env: { ...process.env, CATBOX_API: 'http://127.0.0.1:9' } })]);
     await Promise.all([
-      check(`${base}/trip/?lang=zh`, '.tab-nav', { stuck: '.tab-nav' }),
+      check(`${base}/trip/?lang=zh`, '.tab-nav', { stuck: '.tab-nav', exit: true }),
       check(`${base}/health?lang=zh`, '#t'),
       check(`${base}/edit/cut/film?id=x&phone=1`, '#cards'),
       check(`${base}/edit/cut/recorder?id=x&phone=1&lang=zh`, '#deck'),

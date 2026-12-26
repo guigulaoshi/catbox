@@ -92,8 +92,9 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
   await writeFile(path.join(top, 'README.zh.md'), '<h1><img src="docs/images/logo.png" width="48" align="center" alt=""> 猫窝 CatBox</h1>\n\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">\n  <img alt="首页截图" src="docs/images/home.png">\n</picture>\n');
   for (const f of ['logo.png', 'home.png', 'home-dark.png']) await writeFile(path.join(top, 'docs', 'images', f), PNG_1X1);
   await writeFile(path.join(mediaTpl, 'template.json'), JSON.stringify({ name: '自媒体', description: '自媒体工作室', tabs: [] }));
-  await writeFile(path.join(mediaTpl, 'oss', 'root', 'README.zh.md'), '<h1><img src="templates/media/icon.svg" width="48" align="center" alt=""> CupCat 自媒体</h1>\n\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shot-dark.png">\n  <img alt="剪辑截图" src="docs/images/shot.png">\n</picture>\n\n[安装说明](INSTALL.zh.md) · [English](README.md)\n');
-  await writeFile(path.join(mediaTpl, 'oss', 'root', 'README.md'), '<h1><img src="docs/images/logo.png" width="48" align="center" alt=""> CupCat</h1>\n\n**English intro**\n\n[简体中文](README.zh.md)\n');
+  await writeFile(path.join(mediaTpl, 'oss', 'root', 'README.zh.md'), '<h1><img src="templates/media/icon.svg" width="48" align="center" alt=""> CupCat 自媒体</h1>\n\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="docs/images/shot-dark.png">\n  <img alt="剪辑截图" src="docs/images/shot.png">\n</picture>\n\n[安装说明](INSTALL.zh.md) · [English](README.md#get-started)\n');
+  await writeFile(path.join(mediaTpl, 'oss', 'root', 'README.md'), '<h1><img src="docs/images/logo.png" width="48" align="center" alt=""> CupCat</h1>\n\n**English intro**\n\n[简体中文](README.zh.md)\n\n'
+    + 'First part.\n\n'.repeat(50) + '## Get started\n\n' + 'Last part.\n\n'.repeat(50));
   await writeFile(path.join(mediaTpl, 'oss', 'root', 'INSTALL.zh.md'), '# 安装\n');
   // 图标只放一份（模板的 icon.svg）：README 照导出后的仓库写路径，在源码里看时按 oss.json 换回来
   await writeFile(path.join(mediaTpl, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#c63"/></svg>');
@@ -152,6 +153,7 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
     // 配图是标题出来后才下的：等它们下完再看，下不来（坏图）就超时
     const catboxImgsOk = await page.waitForFunction(() => { const imgs = [...document.querySelectorAll('#readme img')]; return imgs.length >= 2 && imgs.every(i => i.complete && i.naturalWidth > 0); }, null, { timeout: 5000 }).then(() => true, () => false);
     assert.equal(catboxImgsOk, true, '猫窝 README 配图全部加载成功');
+    assert.match(await page.textContent('#tabs'), /设置、任务、Token、开发、文档/, '猫窝简介的页面卡片列出「设置」');
 
     // 自媒体（oss/root/README.zh.md）：深色皮肤切换配图、点 English 切英文、点相对链接弹文件预览
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -166,6 +168,10 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
 
     await page.click('#readme a:has-text("English")');
     await page.waitForFunction(() => /English intro/.test(document.querySelector('#readme')?.textContent || ''), { timeout: 5000 });
+    await page.waitForFunction(() => {
+      const top = document.querySelector('#readme #md-get-started')?.getBoundingClientRect().top;
+      return top != null && top >= -2 && top < 200;
+    }, null, { timeout: 3000 });
 
     // 旅游（根目录 README.zh.md）
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=trip&lang=zh`);
@@ -186,11 +192,14 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
     await page.waitForFunction(() => /手动改过的行程说明/.test(document.querySelector('#readme')?.textContent || ''), null, { timeout: 5000 });
     assert.match(await readFile(path.join(tripTpl, 'README.zh.md'), 'utf8'), /手动改过的行程说明/);
 
-    // 无 README 的模板仍显示精简模板头
+    // 无 README 的模板仍显示精简模板头，且普通对话简介页面卡片不列「设置」
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=plain&lang=zh`);
     await page.waitForSelector('#head .about-name', { timeout: 5000 });
     assert.equal(await page.isVisible('#readme'), false);
     assert.equal(await page.isVisible('#head'), true);
+    const plainTabsText = await page.textContent('#tabs');
+    assert.match(plainTabsText, /任务、Token、开发、文档/, '普通对话简介的页面卡片列出实际拥有的系统子页');
+    assert.doesNotMatch(plainTabsText, /设置/, '普通对话简介的页面卡片不列只有猫窝才有的「设置」');
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();

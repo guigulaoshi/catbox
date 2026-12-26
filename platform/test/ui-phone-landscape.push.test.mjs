@@ -17,8 +17,10 @@ test('手机横过来（844×390）还是手机布局：顶上三个主页签，
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-land-'));
   const home = path.join(top, 'home');
   await mkdir(path.join(top, 'aa', '.catbox'), { recursive: true });
+  await mkdir(path.join(top, 'aa', 'bb', '.catbox'), { recursive: true });
   await mkdir(home, { recursive: true });
   await writeFile(path.join(top, 'aa', '.catbox', 'chat.json'), JSON.stringify({ id: 'aa', name: 'aa' }));
+  await writeFile(path.join(top, 'aa', 'bb', '.catbox', 'chat.json'), JSON.stringify({ id: 'bb', name: 'bb' }));
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'aa', dir: path.join(top, 'aa') }]));
   const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
@@ -32,7 +34,13 @@ test('手机横过来（844×390）还是手机布局：顶上三个主页签，
       await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));   // 左栏画好、起好时的翻栏做完，排完版再量
       return await page.evaluate(() => {
         const tabs = document.querySelector('.mtop-tabs'), mid = document.getElementById('mid').getBoundingClientRect();
-        return { tabs: !!tabs && getComputedStyle(tabs).display !== 'none' && tabs.getBoundingClientRect().height > 0, midW: Math.round(mid.width) };
+        const caret = document.querySelector('.node[data-id="aa"] > .caret')?.getBoundingClientRect();
+        return {
+          tabs: !!tabs && getComputedStyle(tabs).display !== 'none' && tabs.getBoundingClientRect().height > 0,
+          midW: Math.round(mid.width),
+          caretW: caret ? Math.round(caret.width) : 0,
+          caretH: caret ? Math.round(caret.height) : 0,
+        };
       });
     } finally { await ctx.close(); }
   };
@@ -40,6 +48,7 @@ test('手机横过来（844×390）还是手机布局：顶上三个主页签，
     const phone = await look({ width: 844, height: 390 }, true);
     assert.ok(phone.tabs, '手机横屏有顶上三个主页签');
     assert.equal(phone.midW, 844, '对话那一栏占满整个宽度');
+    assert.deepEqual({ w: phone.caretW, h: phone.caretH }, { w: 40, h: 40 }, '手机横屏左栏折叠箭头热区应保持 40×40px');
     const pad = await look({ width: 1180, height: 820 }, true);
     assert.ok(!pad.tabs && pad.midW < 1180, `平板横屏照旧三栏：${JSON.stringify(pad)}`);
     const laptop = await look({ width: 1280, height: 480 }, false);

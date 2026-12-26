@@ -11,7 +11,10 @@ test('简介里「系统」的说明照外壳系统菜单的子项顺序写，�
   const shell = await readFile(path.join(plat, 'web/shell.js'), 'utf8'), ctx = await readFile(path.join(plat, 'tabs/context/context.js'), 'utf8'), i18n = await readFile(path.join(plat, 'web/i18n.js'), 'utf8');
   const fn = /function allSettingsItems\([\s\S]*?\n}\n/.exec(shell)[0];
   const names = [...fn.matchAll(/name: '([^']+)'/g)].map(m => m[1]);
-  const desc = /const SYSTEM = \{ name: '系统', description: '([^']+)' \}/.exec(ctx)[1];
-  assert.deepEqual(desc.split('、'), names);
-  assert.ok(i18n.includes(`'${desc}':`), '英文词条');
+  const manageDesc = /const SYSTEM_MANAGE = \{ name: '系统', description: '([^']+)' \}/.exec(ctx)[1];
+  const chatDesc = /const SYSTEM_CHAT = \{ name: '系统', description: '([^']+)' \}/.exec(ctx)[1];
+  assert.deepEqual(manageDesc.split('、'), names);
+  assert.deepEqual(chatDesc.split('、'), names.filter(n => n !== '设置'));
+  assert.ok(i18n.includes(`'${manageDesc}':`), '猫窝英文词条');
+  assert.ok(i18n.includes(`'${chatDesc}':`), '普通对话英文词条');
 });

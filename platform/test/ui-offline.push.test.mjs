@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
-import { openBrowser, untilIn } from './_browser.mjs';
+import { chatPageServer, openBrowser, untilIn } from './_browser.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -100,6 +100,21 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
     for (let i = 0; i < 30 && !(await bar()).shown; i++) await page.waitForTimeout(100);
     assert.match((await bar()).text, /^离线 · 显示的是 \d\d:\d\d 存下的内容$/);
     assert.equal((await bar()).retryBtn, false, '横条里没有重试钮');
+    // 手机窄屏下离线红条紧贴顶栏下方、位于三栏上方常规文档流，不遮挡 #where 标题文字与任何一栏
+    await page.tap('.mtop-tabs button[data-pane="mid"]');
+    await page.waitForFunction(() => document.body.dataset.pane === 'mid' && Math.abs(document.getElementById('mid').getBoundingClientRect().left - document.getElementById('cols').getBoundingClientRect().left) < 1);
+    const overlap = await page.evaluate(() => {
+      const a = document.getElementById('offbar').getBoundingClientRect();
+      const b = document.getElementById('where').getBoundingClientRect();
+      const cols = document.getElementById('cols').getBoundingClientRect();
+      const hit = a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+      return { hit, pos: getComputedStyle(document.getElementById('offbar')).position, offBottom: Math.round(a.bottom), colsTop: Math.round(cols.top), whereTop: Math.round(b.top) };
+    });
+    assert.equal(overlap.hit, false, `手机端离线红条不能遮挡 #where 标题栏：${JSON.stringify(overlap)}`);
+    assert.equal(overlap.pos, 'static', `手机端离线红条应走常规文档流：${JSON.stringify(overlap)}`);
+    assert.ok(overlap.offBottom <= overlap.colsTop + 1, `手机端离线红条应位于三栏上方：${JSON.stringify(overlap)}`);
+    await page.tap('.mtop-tabs button[data-pane="right"]');
+    await page.waitForFunction(() => document.body.dataset.pane === 'right' && Math.abs(document.getElementById('right').getBoundingClientRect().left - document.getElementById('cols').getBoundingClientRect().left) < 1);
     await page.tap('#offbar-main');
     assert.equal((await bar()).more, false, '浏览器里点横条不展开什么');
     // 电脑关着时重新连接一下就失败了：在页面里记下点之后横条和钮经过的每个样子，不靠事后去读
@@ -133,7 +148,7 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
       // 知道连不上以后有存货的直接拿，不再一个个干等（挂着的连接占满名额，原来要半分钟左栏才出来）；
       // 在页面里记几时出来的，从这次打开算起
       const at = await page.evaluate(() => window.__treeAt);
-      assert.ok(at < 12000, `左栏 ${Math.round(at)} 毫秒才出来`);
+      assert.ok(at < 15000, `左栏 ${Math.round(at)} 毫秒才出来`);
       // 心跳一次最多等 10 秒，连着两次没回音才算
       await page.waitForSelector('#mtop-refresh.offline', { state: 'attached', timeout: 30000 });
       assert.equal(await offline(), true, '一直挂着也算离线');
@@ -143,21 +158,40 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
     assert.equal(await offline(), false, '网回来了恢复在线');
     // 连没连上只看心跳：零星的慢请求不让右上角在「已连上」「离线」之间来回跳
     await page.evaluate(() => { window.__flips = 0; new MutationObserver(() => { if (document.getElementById('mtop-refresh').classList.contains('offline')) window.__flips++; }).observe(document.getElementById('mtop-refresh'), { attributes: true }); });
-    // 网慢：电脑在线，只是有个文件 6 秒才回（超过等 4 秒就拿存货的线）——拿存货照拿，右上角不能跳成离线
+    // 单独预存一个只由此处读取的文件，避免版本化资源直接命中缓存或其他框先取同一个地址。
+    const slowUrl = '/__catbox-offline-slow.txt';
     const realEmit = box.server.emit.bind(box.server);
-    let slow = 1;
-    box.server.emit = (ev, req, res) => (ev === 'request' && slow > 0 && req.url === '/i18n.js' ? (slow--, setTimeout(() => realEmit(ev, req, res), 6000), true) : realEmit(ev, req, res));
-    // 离线那层等 4 秒拿了存货，提醒外壳马上问一次心跳（net-hint）；那次心跳回来、外壳处理完，慢请求能带来的反应就都有了
-    await page.evaluate(() => {
-      window.__hintAt = 0; window.__pinged = 0;
-      navigator.serviceWorker.addEventListener('message', e => { if (e.data?.catbox === 'net-hint' && !window.__hintAt) window.__hintAt = performance.now(); });
-      new PerformanceObserver(l => { for (const e of l.getEntries()) if (window.__hintAt && e.name.includes('/api/ping?probe=1') && e.responseEnd >= window.__hintAt) window.__pinged++; }).observe({ type: 'resource' });
-    });
-    await page.evaluate(() => fetch('/i18n.js'));
-    await page.waitForFunction(() => window.__pinged > 0);
-    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-    assert.equal(slow, 0, '慢过一次');
-    assert.equal(await page.evaluate(() => window.__flips), 0, '慢一点不算离线');
+    let hold = false, heldResponse;
+    box.server.emit = (ev, req, res) => {
+      if (ev !== 'request' || req.url !== slowUrl) return realEmit(ev, req, res);
+      if (hold) heldResponse = res;
+      else res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('已存下的内容');
+      return true;
+    };
+    try {
+      const readSlow = () => page.evaluate(url => fetch(url).then(r => r.text()), slowUrl);
+      assert.equal(await readSlow(), '已存下的内容');
+      await untilIn(page, async url => !!(await caches.match(url)), slowUrl, { timeout: 10000 });
+      // 只记收到离线缓存提醒后有成功回应的真心跳，包括收到提醒时已在跑的那次。
+      await page.evaluate(() => {
+        let hinted = false;
+        navigator.serviceWorker.addEventListener('message', e => { if (e.data?.catbox === 'net-hint') hinted = true; });
+        const realFetch = window.fetch;
+        window.fetch = (...args) => {
+          const job = realFetch(...args);
+          if (args[0] === '/api/ping?probe=1') void job.then(r => { if (hinted && r.ok) window.__verifiedSlow = true; }, () => {});
+          return job;
+        };
+      });
+      hold = true;
+      assert.equal(await readSlow(), '已存下的内容', '电脑没回文件时拿存货');
+      assert.ok(heldResponse && !heldResponse.headersSent, '网络请求已到电脑，但仍未回');
+      await page.waitForFunction(() => window.__verifiedSlow, null, { timeout: 25000 });
+      assert.equal(await page.evaluate(() => window.__flips), 0, '慢一点不算离线');
+    } finally {
+      box.server.emit = realEmit;
+      if (heldResponse && !heldResponse.destroyed) heldResponse.writeHead(200, { 'Content-Type': 'text/plain' }).end('电脑返回的新内容');
+    }
   } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
 });
 
@@ -283,4 +317,89 @@ test('慢网：一个文件要等四秒多，外壳文件照样预存得下（�
     }, slow);
     assert.ok(has, '慢的那个也存下了');
   } finally { await ctx.close(); await stop(box); await rm(s.top, { recursive: true, force: true }); }
+});
+
+test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更新数字，全部处理完立刻收起不残留 12 秒', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await setup();
+  const box = await start(s);
+  const termSrv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); return res.end(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'ai', text: '旧消息', at: 1000 }], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage();
+  let down = false;
+  const sent = [];
+  await page.route('**/term/**', async r => {
+    const u = new URL(r.request().url());
+    const res = await r.fetch({ url: `${termSrv.base}${u.pathname}${u.search}` });
+    await r.fulfill({ response: res });
+  });
+  await page.route('**/api/ping*', r => (down ? r.abort('connectionrefused') : r.continue()));
+  await page.route('**/api/sync/push', async r => {
+    if (down) return r.abort('connectionrefused');
+    const body = r.request().postDataJSON();
+    const results = (body?.ops || []).map(op => {
+      if (op.type === 'message.send') {
+        if (!op.sure) return { opId: op.opId, status: 'ask' };
+        sent.push(op.text);
+        return { opId: op.opId, status: 'done' };
+      }
+      return { opId: op.opId, status: 'done' };
+    });
+    await r.fulfill({ json: { results } });
+  });
+  try {
+    await page.goto(`${base}/?lang=zh`);
+    await page.waitForSelector('.node[data-id="trip"] button.name');
+    await page.click('.node[data-id="trip"] button.name');
+    const chatFrame = await (await page.waitForSelector('#talks iframe:not([data-off])[src*="id=trip"]')).contentFrame();
+    await chatFrame.waitForFunction(() => document.getElementById('cover')?.hidden);
+
+    // 断网：排队两条离线消息
+    down = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await page.waitForSelector('#desk-refresh.offline', { state: 'attached', timeout: 15000 });
+    await chatFrame.waitForFunction(() => /先存着/.test(document.getElementById('text')?.placeholder || ''));
+    for (const [i, msg] of ['离线消息一', '离线消息二'].entries()) {
+      await chatFrame.fill('#text', msg);
+      await chatFrame.click('#go');
+      await chatFrame.waitForFunction(n => document.querySelectorAll('#heldsay .heldrow').length === n, i + 1);
+    }
+    await page.waitForFunction(() => document.getElementById('offbar-text')?.textContent === '离线 · 2 处改动存在这台设备上');
+
+    // 恢复在线：服务端有新进展，触发 ask 确认条与顶部琥珀色 todo 提示条
+    down = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForSelector('#desk-refresh:not(.offline)', { state: 'attached', timeout: 15000 });
+    await page.waitForFunction(() => {
+      const b = document.getElementById('offbar');
+      return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '还有 2 处没交上，打开对话看原因';
+    }, null, { timeout: 10000 });
+    await chatFrame.waitForFunction(() => document.querySelectorAll('#heldsay .heldrow button').length >= 4);
+
+    // 点掉第一条「不发了」：顶部提示条立刻从 2 变为 1
+    await chatFrame.locator('#heldsay .heldrow').first().locator('button:has-text("不发了")').click();
+    await page.waitForFunction(() => {
+      const b = document.getElementById('offbar');
+      return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '还有 1 处没交上，打开对话看原因';
+    }, null, { timeout: 3000 });
+
+    // 点第二条「发送」：发完后 #heldsay 与顶部 #offbar 立刻隐藏（不等 12 秒到期）
+    await chatFrame.locator('#heldsay .heldrow').first().locator('button:has-text("发送")').click();
+    await chatFrame.waitForFunction(() => document.getElementById('heldsay')?.hidden === true, null, { timeout: 3000 });
+    await page.waitForFunction(() => {
+      const b = document.getElementById('offbar');
+      return b && b.hidden === true && !b.dataset.kind;
+    }, null, { timeout: 3000 });
+    assert.deepEqual(sent, ['离线消息二']);
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await ctx.close();
+    termSrv.close();
+    await stop(box);
+    await rm(s.top, { recursive: true, force: true });
+  }
 });

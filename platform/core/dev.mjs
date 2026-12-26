@@ -10,13 +10,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
 import { platformDrive } from './drive.mjs';
-import { NO_BACKUP_MARK, expandRel, sizeOf } from './snapshot-plan.mjs';
+import { expandRel, isHiddenDir, sizeOf } from './snapshot-plan.mjs';
 import { ARCHIVED, HISTORY } from './personal.mjs';
 import { runSnapshot } from './snapshot-run.mjs';
 import { historyOf, safeId } from '../lib/agent/archive.mjs';
 import { applyTarget, belongsToBackupRepo, targetFile, targetStatus } from './backup-target.mjs';
 import { EXPORT_REVIEW, listTests, readDurations, readLive, templateTests, coverOf } from './test-plan.mjs';
-import { alive, shellDataDir, spawnShell } from '../lib/os.mjs';
+import { SANDBOX_CSP } from '../lib/csp.mjs';
+import { alive, shellDataDir, spawnShell, strayNetPath } from '../lib/os.mjs';
 import { jsonFrom } from '../lib/agent/agents.mjs';
 import { matchDirectPick, normalizeOptions, normalizeThread, parseTriage } from '../tabs/dev/triage.js';
 import { homeDir } from '../lib/home.mjs';
@@ -43,6 +44,10 @@ const normalizeTodo = it => {
     ...(status === 'waiting' ? { waitingAt: Number(it?.waitingAt) || Number(it?.at) || 0, waitUntil: Number(it?.waitUntil) || (Number(it?.waitingAt) || Number(it?.at) || 0) + WAIT_DAYS * DAY } : {}),
     ...(Number(it?.waitTimes) > 0 ? { waitTimes: Number(it.waitTimes) } : {}),
     ...(it?.overdue?.text && it?.kind === 'triage' ? { overdue: { text: String(it.overdue.text), waitingAt: Number(it.overdue.waitingAt) || 0 } } : {}),
+    // 平台自己报上来的问题（fileProblem）：点选项当场办，不走拍板转待办；title 用来认是不是同一件
+    ...(it?.problem?.title && it?.kind === 'triage' ? { problem: { title: String(it.problem.title), times: Number(it.problem.times) || 1, ...(it.problem.ask ? { ask: String(it.problem.ask) } : {}) } } : {}),
+    // 点「让 Agent 排查」后留给派发用的内部提示词：只发给 Agent，不写进展示用的 text
+    ...(status !== 'done' && it?.problemAsk ? { problemAsk: String(it.problemAsk) } : {}),
     // 待办分两个列表：待办（默认）和待议（要用户拍板，支持选项点击和行内追问）
     ...(it?.kind === 'triage' ? { kind: 'triage' } : {}),
     ...(it?.target ? { target: String(it.target).trim() } : {}),
@@ -64,6 +69,13 @@ const overdueOptions = times => normalizeOptions([
   { key: 'b', label: '不等了，丢弃', reason: '当场从列表拿掉，算已完成' },
   ...(times < WAIT_EXTENDS ? [{ key: 'c', label: `再等 ${WAIT_DAYS} 天`, reason: '只能延这一次，再到期就得二选一' }] : []),
 ]);
+
+// 平台报上来的问题怎么办：花不花额度去查由用户点
+const problemOptions = () => normalizeOptions([
+  { key: 'a', label: '让 Agent 排查', reason: '马上发进对话，会用你的 Agent 额度' },
+  { key: 'b', label: '忽略', reason: '当场从列表拿掉，算已完成' },
+]);
+const clearProblem = it => { if (it.problem) { delete it.problem; delete it.options; } };
 
 // 手写（别的 Agent 应用里直接改文件）的待办：顶层写成数组也认；漏了 id 的按内容算一个（同样内容的加 -2），不悄悄丢掉
 const todoItemsOf = book => (Array.isArray(book) ? book : Array.isArray(book?.items) ? book.items : null);
@@ -286,7 +298,7 @@ export function recordE2eRun(file, entry) {
 const CHAT_FILES = ['chat.json', 'AGENTS.md', 'docs', 'tabs', 'schedules.json', 'todos.json', 'todo-assets'];
 export async function backupSizes(data, nodes) {
   const sum = async list => { let n = 0; for (const f of list) n += await sizeOf(f); return n; };
-  const skip = n => !!(n?.hidden || (n?.dir && existsSync(path.join(n.dir, NO_BACKUP_MARK))));
+  const skip = n => !!(n?.hidden || (n?.dir && isHiddenDir(n.dir)));
   const backed = nodes.filter(n => !skip(n));
   const skippedIds = new Set(nodes.filter(skip).map(n => safeId(n.id)));
   const platform = [
@@ -462,9 +474,10 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const shut = f => within(homeReal, f) && !RUNTIME_OPEN.has(path.relative(homeReal, f).split(path.sep)[0]) && !chatReals.some(d => !within(d, homeReal) && d !== homeReal && within(d, f));
     for (const raw of list) {
       const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(targetDir, raw);
-      const real = await realpath(resolved).catch(() => ''), info = real ? await stat(real).catch(() => null) : null;
+      const stray = strayNetPath(resolved, [home, ...dirs]);
+      const real = stray ? '' : await realpath(resolved).catch(() => ''), info = real ? await stat(real).catch(() => null) : null;
       const norm = real.split(path.sep).join('/');
-      const why = !info?.isFile() ? '没找到这张配图' : !IMG_MIME[path.extname(resolved).toLowerCase()] || !IMG_MIME[path.extname(real).toLowerCase()] ? '配图只能是图片文件'
+      const why = stray ? '这张图在不给看的目录里，不能当配图' : !info?.isFile() ? '没找到这张配图' : !IMG_MIME[path.extname(resolved).toLowerCase()] || !IMG_MIME[path.extname(real).toLowerCase()] ? '配图只能是图片文件'
         : /(^|\/)(\.ssh|\.gnupg|signing)(\/|$)/i.test(norm) || shut(real) ? '这张图在不给看的目录里，不能当配图' : '';
       if (why && had.includes(raw)) continue;
       if (why) throw new Error(why);
@@ -500,6 +513,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   async function resolveImagePath(target, raw) {
     if (!target || !raw) return '';
     const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(target.dir, raw);
+    if (strayNetPath(resolved, [target.dir, uploadsRoot])) return '';
     const real = await realpath(resolved).catch(() => '');
     if (!real || !IMG_MIME[path.extname(real).toLowerCase()]) return '';
     const under = async dir => { const top = await realpath(dir).catch(() => ''); return top && real.startsWith(`${top}${path.sep}`) ? top : ''; };
@@ -539,6 +553,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const targetItem = payload?.itemId || (payload?.id !== id ? payload?.id : '');
       const it = items.find(x => x.id === targetItem);
       if (it) {
+        if (it.problem) { clearProblem(it); delete it.kind; }
         let next = String(payload?.status || '');
         if (!['todo', 'waiting', 'doing', 'done'].includes(next)) {
           next = typeof payload?.done === 'boolean' ? (payload.done ? 'done' : 'todo') : (it.status === 'done' ? 'todo' : 'done');
@@ -557,7 +572,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     } else if (act === 'kind') {
       // 在「待办 / 待议」之间挪
       const it = items.find(x => x.id === payload?.itemId);
-      if (it) { if (payload?.kind === 'triage') it.kind = 'triage'; else { clearOverdue(it); delete it.waitTimes; delete it.kind; } }
+      if (it) { if (payload?.kind === 'triage') it.kind = 'triage'; else { clearOverdue(it); clearProblem(it); delete it.waitTimes; delete it.kind; } }
     } else if (act === 'target') {
       // 选定这条待办在哪个对话里执行 / 思考
       const it = items.find(x => x.id === payload?.itemId);
@@ -692,7 +707,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       } else {
         it.kind = 'triage';
         // 换了一套选项：不再是到期那几个「解决、丢弃、再等」，照普通待议办
-        if (nextOpts.length) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } it.options = nextOpts; }
+        if (nextOpts.length) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } clearProblem(it); it.options = nextOpts; }
       }
       const removed = await readRemoved(t);
       await writeJson(t.file, removed.length ? { items, removed } : { items });
@@ -779,6 +794,19 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   }
 
   // 待议行内小讨论：点选项直接拍板转待办；打字提交在选定的对话里思考，已拍板则转待办、仍在讨论则留在待议并追加回应与选项
+  // 平台自己发现的问题（alerts.mjs 报来的）记成一条待议：左栏亮黄点，用户点了才叫 Agent。同一件还没处理的更新那条，不越记越多。记上了回 true
+  const fileProblem = ({ id = 'catbox', title = '', text = '', ask = '' }) => inLine(async () => {
+    const t = await resolveTodoTarget(id), body = String(text || '').trim();
+    if (!t || !body) return false;
+    const items = await readTodosToWrite(t), name = String(title || body.split('\n')[0]).trim();
+    const had = items.find(x => x.problem?.title === name && x.status === 'todo');
+    const it = normalizeTodo({ id: had?.id || `t_${randomBytes(4).toString('hex')}`, text: body, status: 'todo', kind: 'triage', at: now(), options: problemOptions(), problem: { title: name, times: (had?.problem.times || 0) + 1, ...(ask ? { ask } : {}) }, ...(had?.target ? { target: had.target } : {}), ...(had?.thread ? { thread: had.thread } : {}) });
+    const removed = await readRemoved(t), next = [it, ...items.filter(x => x !== had)];
+    await writeJson(t.file, removed.length ? { items: next, removed } : { items: next });
+    events?.emit('todos', { id });
+    return true;
+  });
+
   async function replyTriage(payload = {}) {
     const id = String(payload?.id || 'catbox');
     const itemId = String(payload?.itemId || '').trim();
@@ -831,6 +859,15 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         const direct = pick
           ? (parsed.options.find(o => o.key === pick) || (pickLabel ? { key: pick, label: pickLabel } : null))
           : matchDirectPick(text, parsed.options);
+        // 平台报上来的问题：点「让 Agent 排查」就是用户同意花额度，马上发；忽略的当场了结
+        if (direct && it.problem) {
+          if (direct.key === 'A' && it.problem.ask) it.problemAsk = it.problem.ask;
+          clearProblem(it); delete it.kind; delete it.thread;
+          if (direct.key !== 'A') Object.assign(it, { status: 'done', done: true, doneAt: now() });
+          const removed = await readRemoved(t);
+          await writeJson(t.file, removed.length ? { items, removed } : { items });
+          return { status: 200, done: true, decided: true, reply: '', item: it, todos: items, run: direct.key === 'A' };
+        }
         // 等别人处理到期的：丢弃、再等当场照办，不另记一条待办
         if (direct && it.overdue && direct.key !== 'A') {
           it.text = it.overdue.text;
@@ -871,6 +908,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         if (step1.already) return { status: 200, id, decided: true, already: true };
         events?.emit('todos', { id });
         events?.emit('tree');
+        if (step1.run) { const r = await runTodos({ id, itemIds: [itemId] }); return r.error ? { status: r.status, id, error: r.error, todos: r.todos } : { status: 200, id, decided: true, reply: '', todos: r.todos }; }
         return { status: 200, id, decided: true, reply: step1.reply, item: step1.item, todos: step1.todos };
       }
       const sessionId = step1.sessionId || id;
@@ -1013,7 +1051,8 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     for (const [execId, group] of bySession) {
       const lines = [`【执行待办（共 ${group.length} 项）】用户从「任务」页面勾选了以下事项，请按顺序逐项完成：`, ''];
       group.forEach((it, idx) => {
-        lines.push(`${idx + 1}. [${it.id}] ${it.text}`);
+        const body = it.problemAsk ? `${it.text}\n\n${it.problemAsk}` : it.text;
+        lines.push(`${idx + 1}. [${it.id}] ${body}`);
         for (const img of it.images || []) {
           const abs = path.isAbsolute(img) ? img : path.resolve(t.dir, img);
           lines.push(`   （配图：${abs}）`);
@@ -2067,7 +2106,7 @@ try {
       if (!buf) { send(404, { error: '找不到图片' }); return true; }
       const ext = path.extname(file).toLowerCase();
       const headers = { 'Content-Type': IMG_MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-      if (ext === '.svg') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      if (ext === '.svg') headers['Content-Security-Policy'] = SANDBOX_CSP;
       res.writeHead(200, headers);
       res.end(buf);
       return true;
@@ -2270,5 +2309,5 @@ try {
     }
   });
 
-  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, replyTriage, runTodos, swarmTodos, readScopeTodos, listDatabases, queryDatabase, handle };
+  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, replyTriage, runTodos, swarmTodos, readScopeTodos, listDatabases, queryDatabase, handle };
 }

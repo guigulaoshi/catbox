@@ -17,6 +17,11 @@ const memo = () => ({ done: new Map(), text: new Map() });
 const chat = (id, x = {}) => ({ id, name: `对话${id}`, phase: '', doneAt: 0, seenAt: 0, bg: false, ...x });
 const running = step => ({ phase: 'run', items: [{ k: 'me', text: '做' }, { k: 'tools', list: [step] }] });
 
+test('平台写的留痕：标题说有事要看，正文直接用那一行，不去读整段对话', async () => {
+  const d = await digest({ list: [chat('a', { phase: 'done', doneAt: 5, notice: '⚠️【定时任务「读数」】有 2 条要看' })], snapshot: async () => assert.fail('不用读'), memo: memo() });
+  assert.deepEqual(d.attention, [{ key: 'a:notice:5', id: 'a', title: '对话a：有事要看', text: '⚠️【定时任务「读数」】有 2 条要看' }]);
+});
+
 test('常驻那条：空闲、一段在忙写到哪一步、几段在忙各一行；英文界面给英文', async () => {
   const snap = { a: running('读文件'), b: { phase: 'run', items: [{ k: 'me', text: '做' }] } };
   const go = (list, lang) => digest({ list, snapshot: async id => snap[id], lang, memo: memo() });

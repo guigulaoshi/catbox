@@ -63,20 +63,26 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
   const docKey = (uid, path) => `doc:${uid}|${path}`;
   const of = type => Object.entries(rows).filter(([k]) => k.startsWith(`${type}:`)).map(([key, v]) => ({ ...v, key }));
   const dirty = d => d.text !== d.base.text || !!d.sent;
-  const docs = uid => of('doc').filter(d => uid === undefined || d.uid === uid);
+  const byOrder = (a, b) => {
+    const ao = Number.isInteger(a.order), bo = Number.isInteger(b.order);
+    if (ao && bo) return a.order - b.order;
+    if (ao !== bo) return ao ? -1 : 1;
+    return 0;
+  };
+  const docs = uid => of('doc').filter(d => uid === undefined || d.uid === uid).sort(byOrder);
   const doc = (uid, path) => { const d = rows[docKey(uid, path)]; return d ? { ...d, dirty: dirty(d) } : null; };
   // 对话的 uid：先认编号，再认离线新建的
   const uidOf = id => of('doc').find(d => d.id === id || localId(d.uid) === id)?.uid || of('chat').find(c => localId(c.uid) === id)?.uid || '';
 
   // 改一篇：没存过的要带上动笔前的原稿 from。存进设备才算完
-  async function edit({ uid, id, path, name = '', chatName = '' }, text, from) {
+  async function edit({ uid, id, path, name = '', chatName = '', order }, text, from) {
     await ready;
     const key = docKey(uid, path), had = rows[key];
     if (!had && typeof from !== 'string') throw new Error('没有原稿');
     // 动笔时屏幕上的是 from：存着的那份这期间换成了电脑上的新稿、自己又没有没交的，就得从 from 算起，不然电脑上新写的会被当成要删掉的
     const fresh = typeof from === 'string' ? { text: from, hash: await hashOf(from) } : null, cur = rows[key];
     const base = cur && !(fresh && !dirty(cur) && !cur.conflict && from !== cur.text) ? cur.base : fresh;
-    await write(key, { uid, id, path, name, chatName, ...cur, base, text, at: now(), error: '', state: '' });
+    await write(key, { uid, id, path, name, chatName, ...(Number.isInteger(order) ? { order } : {}), ...cur, base, text, at: now(), error: '', state: '' });
     void flush();
   }
   // 电脑上的现稿到了：没有没交的改动、也没在等合并，才换成它
@@ -85,15 +91,16 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     hash ||= await hashOf(text);
     const key = docKey(d.uid, d.path), had = rows[key];
     if (had && (dirty(had) || had.conflict)) return false;
-    if (had?.base.hash === hash && had.id === d.id && had.chatName === d.chatName) return true;
-    await write(key, { uid: d.uid, id: d.id, path: d.path, name: d.name || '', chatName: d.chatName || '', base: { text, hash }, text, at: had?.at || 0 });
+    const order = Number.isInteger(d.order) ? d.order : had?.order;
+    if (had?.base.hash === hash && had.id === d.id && had.chatName === d.chatName && had.name === (d.name || '') && had.order === order) return true;
+    await write(key, { uid: d.uid, id: d.id, path: d.path, name: d.name || '', chatName: d.chatName || '', ...(order !== undefined ? { order } : {}), base: { text, hash }, text, at: had?.at || 0 });
     return true;
   }
   async function newChat({ name, parent = null, template = '', docs: list = [] }) {
     await ready;
     const uid = uuid(), id = localId(uid), base = { text: '', hash: await hashOf('') };
     await write(`chat:${uid}`, { uid, opId: uuid(), name, parent, template, at: now() });
-    for (const d of list) await write(docKey(uid, d.path), { uid, id, path: d.path, name: d.name, chatName: name, base, text: '', at: now() });
+    for (const [order, d] of list.entries()) await write(docKey(uid, d.path), { uid, id, path: d.path, name: d.name, chatName: name, order, base, text: '', at: now() });
     void flush();
     return { id, uid };
   }
@@ -167,8 +174,8 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
         if (key.startsWith('chat:')) {
           for (const x of [...of('doc'), ...of('msg')].filter(x => x.uid === v.uid || (!x.uid && x.id === localId(v.uid)))) { const { key: k, ...row } = x; await write(k, { ...row, id: r.id, ...(k.startsWith('doc:') ? { chatName: r.name } : {}) }); }
           for (const x of of('chat').filter(x => x.parent?.uid === v.uid)) { const { key: k, ...row } = x; await write(k, { ...row, parent: { id: r.id, uid: v.uid } }); }
-          await write(key, null);
           onMoved({ [localId(v.uid)]: r.id }, r.name);
+          await write(key, null);
           if (r.orphan) onOrphan(r.name);
         } else if (key.startsWith('msg:')) await write(key, null);
         else {
@@ -206,7 +213,7 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     computer = j.computer || '';
     const open = new Set(conflicts.map(c => c.id)), seen = new Set();
     for (const d of of('doc').filter(d => d.conflict && !open.has(d.conflict) && same(d.key))) { const { key, ...row } = d; await write(key, { ...row, conflict: '' }); was[key] = rows[key]; }
-    for (const c of j.chats) for (const d of c.docs) { seen.add(docKey(c.uid, d.path)); if (same(docKey(c.uid, d.path))) await adopt({ uid: c.uid, id: c.id, path: d.path, name: d.name, chatName: c.name }, d.text, d.hash); }
+    for (const c of j.chats) for (const [order, d] of c.docs.entries()) { seen.add(docKey(c.uid, d.path)); if (same(docKey(c.uid, d.path))) await adopt({ uid: c.uid, id: c.id, path: d.path, name: d.name, chatName: c.name, order }, d.text, d.hash); }
     for (const d of of('doc')) if (!seen.has(d.key) && !dirty(d) && !d.conflict && same(d.key)) await write(d.key, null);
     return conflicts;
   }

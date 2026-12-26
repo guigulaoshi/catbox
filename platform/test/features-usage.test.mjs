@@ -207,7 +207,51 @@ test('额度到了重置时间：按已重置显示并马上重拉，不等缓�
   const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
   assert.match(shellJs, /usageOverdue\(\)/);
 });
-test('Antigravity 生图额度：/usage 里没有，从 agy 日志里的额度用完记录读出几点恢复', async () => {
+test('Antigravity 按本机帮助选择额度命令，切换 CLI 后重新识别', async () => {
+  const { createUsage } = await import('../lib/agent/usage.mjs');
+  const now = Date.parse('2026-12-16T00:00:00Z');
+  const reset = '2026-12-16T04:00:00Z';
+  let help = 'Available subcommands:\n  models  List available models\n';
+  const commands = [];
+  const usage = createUsage({
+    now: () => now, agyReady: () => true,
+    run: async (bin, args, options) => {
+      assert.equal(bin, 'agy');
+      commands.push(args);
+      if (args[0] === '--help') {
+        assert.equal(options.includeStderr, true);
+        return help;
+      }
+      return `Gemini Models\tFive Hour Limit Remaining\t85%\t${reset}`;
+    },
+  });
+  const windows = [{ key: 'five', label: '5 小时', left: 85, resetAt: Date.parse(reset) }];
+  assert.deepEqual(await usage.forModel('antigravity', 'gemini'), windows);
+  assert.deepEqual(commands, [['--help'], ['-p', '/usage']]);
+
+  help += '  usage   Show account quota usage\n';
+  usage.invalidate('antigravity');
+  assert.deepEqual(await usage.forModel('antigravity', 'gemini'), windows);
+  assert.deepEqual(commands.slice(2), [['--help'], ['usage']]);
+});
+test('Antigravity 入口探测超时可以重试，不写入半小时的登录缓存', async () => {
+  const { createUsage } = await import('../lib/agent/usage.mjs');
+  const commands = [];
+  const usage = createUsage({
+    agyReady: () => true,
+    run: async (bin, args) => {
+      commands.push(args);
+      if (commands.length === 1) throw new Error(`${bin} 没有回`);
+      if (args[0] === '--help') return '  usage   Show account quota usage\n';
+      return 'Gemini Models\tWeekly Limit Remaining\t62%';
+    },
+  });
+  await assert.rejects(usage.forModel('antigravity', 'gemini'), /没有回/);
+  assert.deepEqual(await usage.forModel('antigravity', 'gemini'), [{ key: 'week', label: '每周', left: 62, resetAt: 0 }]);
+  assert.equal(await usage.authNeeded('antigravity'), false);
+  assert.deepEqual(commands, [['--help'], ['--help'], ['usage']]);
+});
+test('Antigravity 生图额度：额度命令未提供，从 agy 日志里的额度用完记录读出几点恢复', async () => {
   const { createUsage, parseAgyExhausted } = await import('../lib/agent/usage.mjs');
   const log = `E1215 18:51:10 generate_image.go:172] error generating image: 429 Too Many Requests, body: {
   "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "details": [ { "reason": "QUOTA_EXHAUSTED", "metadata": {
@@ -232,7 +276,11 @@ test('Antigravity 生图额度：/usage 里没有，从 agy 日志里的额度�
 test('Antigravity 没登录不反复弹登录页：没用过 agy 不问，问了没回半小时内不再问', async () => {
   const { createUsage } = await import('../lib/agent/usage.mjs');
   let clk = 1_000_000, runs = 0, ready = false;
-  const usage = createUsage({ now: () => clk, agyReady: () => ready, agyLog: async () => ({}), run: async () => { runs++; throw new Error('agy 没有回'); } });
+  const usage = createUsage({ now: () => clk, agyReady: () => ready, agyLog: async () => ({}), run: async (_bin, args) => {
+    if (args[0] === '--help') return '  usage   Show account quota usage\n';
+    runs++;
+    throw new Error('agy 没有回');
+  } });
   assert.equal(await usage.authNeeded('antigravity'), true, '没用过 agy：当没登录');
   assert.equal(runs, 0, '没用过 agy 就不起它（一起就开浏览器登录页）');
   ready = true; usage.invalidate('antigravity');
@@ -290,6 +338,13 @@ test('额度颜色看剩的比例除以时间剩的比例：0 红，2/3 黄，�
   assert.ok(lines.includes(color(37, 60)), '额度条按时间比上色');
   const [ring] = P.ringsOf([week(100, 40)]);
   assert.equal(ring.children[0].style['--c'], color(100, 40), '额度圈按时间比上色');
+});
+test('Claude 恢复时间：日期后面跟 at 还是逗号、带不带年份，都认出是哪一天', async () => {
+  const { parseClaude } = await import('../lib/agent/usage.mjs');
+  const now = new Date(2026, 11, 26, 3, 38).getTime(), week = s => parseClaude(`Current week (all models): 16% used · resets ${s} (America/Los_Angeles)`, now).week.resetAt;
+  for (const s of ['Dec 30, 6pm', 'Dec 30 at 6pm', 'Dec 30, 2026, 6pm', 'Dec 30, 2026 at 6:00pm']) assert.equal(week(s), new Date(2026, 11, 30, 18).getTime(), s);
+  assert.equal(week('Jan 1, 7:20am'), new Date(2027, 0, 1, 7, 20).getTime(), '跨年算到明年');
+  assert.equal(week('6pm'), new Date(2026, 11, 26, 18).getTime(), '只有钟点的算最近的那个');
 });
 test('Agent 登录过期检测与一键登录入口（usage.mjs / switch.mjs / chat.js）', async () => {
   const { createUsage, parseClaude } = await import('../lib/agent/usage.mjs');

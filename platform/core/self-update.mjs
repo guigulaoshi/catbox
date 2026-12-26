@@ -86,7 +86,7 @@ export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow,
     if (run?.phase !== 'failed' || run.reported) return;
     await writeJson(runFile(home), { ...run, reported: true });
     onChange();
-    await report({ title: '更新猫窝没做完', text: [`⚠️ 猫窝的新代码已经装好，但后面没做完：${run.error}`, `日志：${path.join(home, 'logs', 'self-update.log')}`, '请诊断原因并接着做完。不要强行打断正在干活的对话，遇到需要用户决定的问题就汇报。'].join('\n') });
+    await report({ title: '更新猫窝没做完', text: [`⚠️ 猫窝的新代码已经装好，但后面没做完：${run.error}`, `日志：${path.join(home, 'logs', 'self-update.log')}`].join('\n'), ask: '请诊断原因并接着做完。不要强行打断正在干活的对话，遇到需要用户决定的问题就汇报。' });
   }
   return { check, view, reportFailure, leftover, takeFinish };
 }

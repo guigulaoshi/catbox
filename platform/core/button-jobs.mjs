@@ -1,4 +1,4 @@
-// 按钮启动平台任务。对话只接收进度；真正失败时才把问题交给 Agent。
+// 按钮启动平台任务。对话只接收进度；真正失败时经 alerts.report 发通知并记进「任务」页（开启出错自动排查时才交 Agent），用户取消的不上报。
 // 正在跑的记在 file 里：主服务中途重启，任务自己接着跑，起来后 resume 接回来（照样拦重复、照样报结果）。
 import { watch } from 'node:fs';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
@@ -71,8 +71,8 @@ export function createButtonJobs({ runs, tree, chat, alerts, activity = null, on
           text: [
             `⚠️ 平台任务「${title}」失败（${job.error}）。`,
             run ? `日志：${run.log}` : '',
-            '请诊断原因并修复。可以在本次已授权的操作范围内重试，遇到需要用户决定的问题就汇报。',
           ].filter(Boolean).join('\n'),
+          ask: '请诊断原因并修复。可以在本次已授权的操作范围内重试，遇到需要用户决定的问题就汇报。',
         });
       }
     };
@@ -139,3 +139,8 @@ export function pushStage(line) {
   if (/^(Windows 实机：|[✔✖] Windows 实机 |推送档自动测试：|模板「.+」推送档测试：)/.test(line)) return line;
   return '';
 }
+
+export const updateOutput = {
+  summarize: line => line.startsWith('【进度】') ? line.slice(4) : '',
+  explain: text => text.split('\n').findLast(line => line.startsWith('【出错】'))?.slice(4).trim() || '',
+};

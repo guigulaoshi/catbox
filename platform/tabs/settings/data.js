@@ -10,7 +10,8 @@ const when = iso => { const d = new Date(iso); return Number.isNaN(+d) ? '' : `$
 const day = iso => { const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()}`; };
 const noTr = e => { e.translate = false; return e; };
 const T = s => (window.catboxT ? window.catboxT(s) : s);
-const post = url => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: '{}' }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '没成功'); return j; });
+const errOf = (r, j, fb = '没成功') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = url => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: '{}' }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(errOf(r, j, '没成功')); return j; });
 const DAY = 86400e3;
 
 function stat(label, value, note = '', bad = false) {

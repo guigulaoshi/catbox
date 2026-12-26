@@ -25,7 +25,7 @@ const SHARED = /(?:^|\/)adb\b.*\bfork-server\b|(?:^|\/)ollama\s+serve\b/;
 const AGENT_WRAP = /[\\/]\.claude[\\/]shell-snapshots[\\/]snapshot-/;
 const IDLE_MIN = 15, EMU_GRACE_MS = 3 * 60e3, QUICK_EXIT_MS = 1500;
 // 临时目录的真实路径（Mac 上 /var 是 /private/var 的软链，命令行里常写的是真实路径）
-const realTmp = () => { try { return realpathSync(tmpdir()); } catch { return tmpdir(); } };
+const realTmp = () => { try { return realpathSync.native(tmpdir()); } catch { return tmpdir(); } };
 
 // 已跑时长（ps 的 [[dd-]hh:]mm:ss）→ 毫秒
 export const etimeMs = s => Math.max(0, etimeOs(s));
@@ -108,8 +108,8 @@ export function createRuns({
   // 这个主服务自己起的：退出当场就知道；上一个主服务起的没了，sweep 照退出码补报
   const mine = new Set();
   const crashed = (r, code) => alerts?.report({ to: r.from || 'catbox', title: `后台进程「${r.name}」出错退出`, text: [
-    `⚠️【后台进程「${r.name}」自己出错退出了（退出码 ${code}）】`, `日志：${logOf(r.id)}`, `命令（在 ${r.cwd} 里跑）：${r.command}`, '',
-    '平台发来的：这是这段对话用 catbox-run 起的后台进程。看日志查清为什么退出；还需要它就修好再起，不需要了就回一句说明，第一行以 ⚠️ 开头。'].join('\n') }).catch(() => {});
+    `⚠️【后台进程「${r.name}」自己出错退出了（退出码 ${code}）】`, `日志：${logOf(r.id)}`, `命令（在 ${r.cwd} 里跑）：${r.command}`].join('\n'),
+    ask: '平台发来的：这是这段对话用 catbox-run 起的后台进程。看日志查清为什么退出；还需要它就修好再起，不需要了就回一句说明，第一行以 ⚠️ 开头。' }).catch(() => {});
   // 登记的进程号还是不是当初那个（进程号会被系统复用）：不是的不收、只划掉；登记时间用真钟（reg），以前的登记看 at
   const same = r => sameProc({ pid: r.pid, at: r.reg || r.at }, { alive, startedAt: born });
   // 登记的端口上在听的，哪些还是这一条起的：登记的进程活着就都算；它没了，只认之前见过的，或跟它前后脚（一分钟内）起来的。

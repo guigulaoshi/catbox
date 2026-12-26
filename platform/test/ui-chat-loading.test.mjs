@@ -88,3 +88,47 @@ test('对话页：额度圈没到前转圈，到了换成圈；选模型卡额�
     assert.deepEqual(q, { spin: true, text: '' }, '额度没读完：转圈，不写「正在读取各厂商余额」');
   } finally { await page.close(); srv.close(); }
 });
+
+test('对话页：空对话有未发草稿时，服务持续 502 不遮盖草稿、超 3 秒显示顶部重连提示并在恢复后自动收起', { skip }, async () => {
+  let down = false, streamRes = null, open502 = 0;
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') {
+      if (down) { open502++; return json(res, { proxy: true, error: '对话服务正在重启' }, 502); }
+      return json(res, { kind: 'chat' });
+    }
+    if (p === '/term/api/agent/stream') {
+      if (down) return json(res, { proxy: true, error: '对话服务正在重启' }, 502);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+      res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`);
+      streamRes = res;
+      return;
+    }
+  });
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=draft502&lang=zh`);
+    await page.waitForFunction(() => document.getElementById('cover').hidden);
+    await page.fill('#text', '这段没发出去的草稿不能被遮住');
+    // 模拟对话服务崩溃断开，随后持续返回 502
+    down = true;
+    streamRes?.end();
+    // 等第一次 502 返回：瞬断阶段不盖全屏遮罩，也不立刻闪出顶部重连提示
+    await page.waitForFunction(() => document.getElementById('cover').hidden && document.getElementById('text').value === '这段没发出去的草稿不能被遮住');
+    while (open502 < 1) await page.waitForTimeout(50);
+    assert.deepEqual(await page.evaluate(() => ({ coverHidden: document.getElementById('cover').hidden, barHidden: document.getElementById('reconnbar').hidden, draft: document.getElementById('text').value })), { coverHidden: true, barHidden: true, draft: '这段没发出去的草稿不能被遮住' }, '刚断连 502 时不盖遮罩且瞬断不闪提示条');
+    // 持续断连超过 3 秒：顶部出现温和重连提示，草稿与输入框依然未被遮盖且可编辑
+    await page.waitForFunction(() => !document.getElementById('reconnbar').hidden, null, { timeout: 6000 });
+    assert.equal(await page.evaluate(() => document.getElementById('cover').hidden), true, '持续 502 仍不盖全屏遮罩');
+    assert.match(await page.textContent('#reconnbar'), /对话服务连接中断，正在重连/);
+    assert.equal(await page.inputValue('#text'), '这段没发出去的草稿不能被遮住');
+    // 恢复正常：自动重连拿到 reset 后，顶部提示条自动收起，草稿完好
+    down = false;
+    await page.waitForFunction(() => document.getElementById('reconnbar').hidden, null, { timeout: 6000 });
+    assert.equal(await page.evaluate(() => document.getElementById('cover').hidden), true);
+    assert.equal(await page.inputValue('#text'), '这段没发出去的草稿不能被遮住');
+  } finally {
+    streamRes?.end();
+    await page.close();
+    srv.close();
+  }
+});

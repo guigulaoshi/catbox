@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CatBox</title>
+<style>
+:root { --paper: #fff; --ink: #14151a; --mute: #5f6370; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-ink: #2b1f00; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; } }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--paper); color: var(--ink); font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-app-region: drag; }
+main { width: min(640px, calc(100vw - 32px)); padding: 26px 24px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in oklab, var(--wash) 35%, var(--paper)); -webkit-app-region: no-drag; }
+h1 { margin: 0 0 10px; font-size: 18px; font-weight: 700; }
+pre { margin: 0 0 12px; padding: 12px 14px; max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); font: 12px/1.55 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.log { margin: 0 0 18px; color: var(--mute); font-size: 12.5px; overflow-wrap: anywhere; user-select: text; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--honey); }
+.btn:active:not(:disabled) { opacity: .6; }
+.btn.main { border-color: var(--honey); background: var(--honey); color: var(--honey-ink); font-weight: 600; }
+.btn:disabled { opacity: .55; cursor: default; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">CatBox 的服务没起来</h1>
+  <pre id="err" translate="no" tabindex="0"></pre>
+  <p id="log" class="log"></p>
+  <div class="acts">
+    <button id="retry" type="button" class="btn main">重试</button>
+    <button id="open" type="button" class="btn">打开日志位置</button>
+    <button id="copy" type="button" class="btn">复制报错</button>
+  </div>
+</main>
+<script>
+// 服务起了几次都没起来：写明报错和日志在哪。重试、找日志、复制报错都由用户点，这里不自己重试、不叫 Agent
+const p = new URLSearchParams(location.search), $ = id => document.getElementById(id);
+const err = p.get('err') || '', log = p.get('log') || '';
+const langParam = (p.get('lang') || '').toLowerCase();
+const en = !(langParam || navigator.language || '').toLowerCase().startsWith('zh');
+const EN = { 'CatBox 的服务没起来': 'CatBox services didn’t start', '重试': 'Retry', '正在重试…': 'Retrying…', '打开日志位置': 'Show log file', '复制报错': 'Copy error', '已复制': 'Copied', '没复制上': 'Couldn’t copy', '日志：': 'Log: ', '日志里没有内容': 'The log is empty' };
+const t = s => (en ? EN[s] || s : s);
+if (en) document.documentElement.lang = 'en';
+$('title').textContent = t('CatBox 的服务没起来');
+$('err').textContent = err || t('日志里没有内容');
+const logEl = $('log');
+logEl.textContent = '';
+if (log) {
+  const pathEl = document.createElement('span');
+  pathEl.setAttribute('translate', 'no');
+  pathEl.textContent = log;
+  logEl.append(t('日志：'), pathEl);
+}
+$('open').hidden = !log;
+for (const [id, s] of [['retry', '重试'], ['open', '打开日志位置'], ['copy', '复制报错']]) $(id).textContent = t(s);
+let busy = false;
+const allBtns = () => [...document.querySelectorAll('button.btn')];
+const runAction = async (btn, busyText, fn) => {
+  if (busy || typeof fn !== 'function') return;
+  busy = true;
+  const orig = btn.textContent;
+  for (const b of allBtns()) b.disabled = true;
+  if (busyText) btn.textContent = busyText;
+  try {
+    await fn();
+  } catch {} finally {
+    busy = false;
+    btn.textContent = orig;
+    for (const b of allBtns()) b.disabled = false;
+  }
+};
+$('retry').onclick = () => runAction($('retry'), t('正在重试…'), () => window.catbox?.hosts?.retry?.());
+$('open').onclick = () => runAction($('open'), null, () => window.catbox?.startLog?.());
+let back = 0;
+$('copy').onclick = async () => {
+  if (busy) return;
+  const ok = await navigator.clipboard.writeText(`${err}\n\n${log}`.trim()).then(() => true, () => false);
+  $('copy').textContent = t(ok ? '已复制' : '没复制上');
+  clearTimeout(back); back = setTimeout(() => { $('copy').textContent = t('复制报错'); }, 1500);
+};
+</script>
+</body>
+</html>

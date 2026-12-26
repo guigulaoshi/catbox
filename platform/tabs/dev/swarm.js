@@ -2,6 +2,7 @@
 // 点了开始发回任务页（BroadcastChannel，key 对得上的那一页接），由它去派、去画
 const $ = id => document.getElementById(id);
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
+const swarmBus = new BroadcastChannel('catbox-swarm');
 const q = new URLSearchParams(location.search), total = Math.max(1, Number(q.get('n')) || 1), slider = $('n');
 const close = () => { if (window.parent !== window) window.parent.postMessage({ catbox: 'popup-close' }, '*'); else window.close(); };
 const show = () => {
@@ -13,9 +14,8 @@ $('cancel').onclick = close;
 slider.oninput = show;
 $('go').onclick = () => {
   $('go').disabled = true; slider.disabled = true;
-  const bus = new BroadcastChannel('catbox-swarm');
-  bus.postMessage({ key: q.get('key'), n: Number(slider.value) }); bus.close();
-  setTimeout(close, 0);
+  swarmBus.postMessage({ key: q.get('key'), n: Number(slider.value) });
+  setTimeout(close, 60);
 };
 const info = await fetch('/api/dev/swarm').then(r => (r.ok ? r.json() : null)).catch(() => null);
 const max = Math.max(1, Math.min(Number(info?.max) || 1, total));

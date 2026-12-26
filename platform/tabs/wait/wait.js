@@ -32,13 +32,14 @@ async function check() {
     if (r?.up) await check();
   }
 }
+const errOf = (x, j, fb = '没起来') => (window.catboxErr ? window.catboxErr(x.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
 // 点了启动没起来（平台不让起、起了就退）：写一句为什么，不是点了没反应
 const why = text => { $('why').textContent = text || ''; $('why').hidden = !text; };
 const pollMs = Math.max(10, Math.min(2000, Number(q.get('pollMs')) || 800));
 $('go').onclick = async () => {
   const btn = $('go'), orig = btn.textContent;
   btn.disabled = true; btn.textContent = window.catboxT ? window.catboxT('正在启动…') : '正在启动…'; why('');
-  const r = await fetch('/api/procs/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ owner: svc.owner, name: svc.name }) }).then(async x => { const j = await x.json().catch(() => null); return x.ok ? j : (j && typeof j === 'object' ? { ...j, ok: false } : null); }).catch(() => null);
+  const r = await fetch('/api/procs/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ owner: svc.owner, name: svc.name }) }).then(async x => { const j = await x.json().catch(() => null); return x.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: errOf(x, j, '没起来') }; }).catch(() => null);
   let ok = !r?.error;
   if (ok) { ok = false; for (let i = 0; i < 10 && !(ok = await up()); i++) await new Promise(res => setTimeout(res, pollMs)); }
   btn.disabled = false; btn.textContent = orig;

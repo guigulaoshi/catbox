@@ -222,3 +222,87 @@ test('安卓壳：页面里的视频能全屏，返回键先退视频全屏', as
   assert.match(src, /void onShowCustomView\(/); assert.match(src, /void onHideCustomView\(/);
   assert.match(src, /void onBackPressed\(\) \{\s*if \(videoView != null\)/);
 });
+
+test('切后台回来与 WebView 重建：后台触发 fullscreenchange 不退全屏，刷新后恢复右栏与全屏态', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const s = await setup();
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await ctx.addInitScript(() => {
+    window.__hidden = false;
+    window.__fsEl = null;
+    Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get: () => window.__hidden });
+    Object.defineProperty(Document.prototype, 'fullscreenElement', { configurable: true, get: () => window.__fsEl });
+    Element.prototype.requestFullscreen = function () { window.__fsEl = this; document.dispatchEvent(new Event('fullscreenchange')); return Promise.resolve(); };
+    Document.prototype.exitFullscreen = function () { window.__fsEl = null; document.dispatchEvent(new Event('fullscreenchange')); return Promise.resolve(); };
+  });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(s.base);
+    await page.tap('.mtop-tabs button[data-pane="left"]');
+    await slid(page, 'left');
+    await page.tap('.node[data-id="game"] button.name');
+    await slid(page, 'mid');
+    await page.tap('.mtop-tabs button[data-pane="right"]');
+    await waitFrame(page);
+    await slid(page, 'right');
+    await page.tap('#mtop-full');
+    assert.deepEqual(await settle(page, { x: 0, y: 0, w: 390, h: 844, vw: 390, vh: 844, top: true, exit: true }), { x: 0, y: 0, w: 390, h: 844, vw: 390, vh: 844, top: true, exit: true });
+
+    // 模拟切去别的 App：document.hidden=true 时系统退出浏览器全屏，外壳不得把全屏态关掉
+    await page.evaluate(() => {
+      window.__hidden = true;
+      window.__fsEl = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+      window.__hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal((await shown(page)).exit, true, '切后台触发 fullscreenchange 不退出全屏');
+
+    // 模拟 Android 后台回收 WebView 渲染进程后重载页面：自动回到右栏并恢复全屏
+    await page.reload();
+    await waitFrame(page);
+    assert.deepEqual(await settle(page, { x: 0, y: 0, w: 390, h: 844, vw: 390, vh: 844, top: true, exit: true }), { x: 0, y: 0, w: 390, h: 844, vw: 390, vh: 844, top: true, exit: true }, 'WebView 重载后仍保持右栏全屏');
+  } finally { await ctx.close(); await s.close(); }
+});
+
+test('服务重启换了端口：全屏中的 iframe 自动切到新端口加载，不会停在死端口黑屏', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-portswap-'));
+  const home = path.join(top, 'home'), proj = path.join(top, 'game');
+  await mkdir(home, { recursive: true });
+  await mkdir(path.join(proj, '.catbox'), { recursive: true });
+  const srv1 = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<!doctype html><body id="p1">old-port</body>'); });
+  const srv2 = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<!doctype html><body id="p2">new-port</body>'); });
+  await new Promise(r => srv1.listen(0, '127.0.0.1', r));
+  await new Promise(r => srv2.listen(0, '127.0.0.1', r));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'game', dir: proj }]));
+  const chatFile = path.join(proj, '.catbox', 'chat.json');
+  await writeFile(chatFile, JSON.stringify({ id: 'game', name: '贪吃蛇', tabs: [{ name: '游戏', url: `http://127.0.0.1:${srv1.address().port}/` }] }));
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    await page.click('.node[data-id="game"] button.name');
+    await waitFrame(page);
+    await page.click('#desk-full');
+    await settle(page, { x: 0, y: 0, w: 1280, h: 800, vw: 1280, vh: 800, top: true, exit: true });
+    // 关掉旧端口，模拟服务重启换到新端口后 /api/tree 返回新端口 URL，并触发 tree 刷新
+    const oldPort = srv1.address().port, newPort = srv2.address().port;
+    srv1.close();
+    await page.route('**/api/tree*', async route => {
+      const resp = await route.fetch();
+      const body = (await resp.text()).replaceAll(`:${oldPort}/`, `:${newPort}/`);
+      await route.fulfill({ response: resp, body });
+    });
+    await page.evaluate(() => fetch('/api/ui/reload', { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'game' }) }));
+    await page.waitForFunction(p => {
+      const f = [...document.getElementById('views').children].find(x => !x.hasAttribute('data-off') && x.tagName === 'IFRAME');
+      const src = String(f?.src || '');
+      return f && String(f.baseUrl || '').includes(`:${p}/`) && (src.includes(`:${p}/`) || src.includes(`/svc/${p}/`));
+    }, newPort, { timeout: 8000 });
+    assert.equal((await shown(page)).exit, true, '换端口重连后仍保持全屏');
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close(); srv1.close(); srv2.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

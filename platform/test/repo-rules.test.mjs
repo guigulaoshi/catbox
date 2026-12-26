@@ -132,3 +132,36 @@ test('终端桥接：平台和自媒体模板各带一份，内容一样；改�
   assert.ok(mine.indexOf('if 3 in ready:') > 0 && mine.indexOf('if 3 in ready:') < mine.indexOf('if 0 in ready:'));
   if (existsSync(theirs)) assert.equal(readFileSync(theirs, 'utf8'), mine);
 });
+
+test('认真实路径一律用 realpathSync.native：不带 native 的不展开 Windows 的 8.3 短名，跟 fs/promises 的 realpath 对不上；只有判断是不是入口文件的除外', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['ls-files', '-z', '*.mjs', '*.cjs', '*.js'], { cwd: root, encoding: 'utf8' }).split('\0')
+    .filter(f => /^(platform|templates|skills)\//.test(f) && !/^platform\/(lib|test)\/os\./.test(f) && f !== 'platform/test/repo-rules.test.mjs' && existsSync(path.join(root, f)));   // 兼容层两种都要
+  const bad = files.flatMap(f => readFileSync(path.join(root, f), 'utf8').split('\n').flatMap((l, i) => (/realpathSync\((?!process\.argv\[1\]|import\.meta\.filename|fileURLToPath\(import\.meta\.url\))/.test(l) ? [`${f}:${i + 1}`] : [])));
+  assert.deepEqual(bad, []);
+});
+
+test('平台不替用户叫 Agent：除明确白名单外，platform/core、platform/server.mjs、platform/lib 禁止直接调用 agent/send', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const ALLOW = new Set([
+    'platform/core/alerts.mjs',       // 告警中心（仅开启出错自动排查时发）
+    'platform/core/connections.mjs',  // 用户点击触发给猫窝发话（如更改代码仓库）
+    'platform/core/dev.mjs',          // 用户点击执行待办 / 待议追问 / swarm / 按钮操作
+    'platform/core/limits.mjs',       // 用户配置的额度恢复后自动续跑
+    'platform/core/relay.mjs',        // 跨对话协作消息转发与结果回传
+    'platform/core/schedules.mjs',    // 用户配置的 prompt 定时任务
+    'platform/lib/agent/chat.js',     // 对话页用户发送消息
+    'platform/lib/agent/host.mjs',    // 对话服务 /api/agent/send 路由定义
+    'platform/lib/agent/switch.mjs',  // 换模型 / 换 Agent 后的交接续跑
+    'platform/server.mjs',            // 主服务 term() 转发、离线补交与重启续跑
+  ]);
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/core/*.mjs', 'platform/core/*.js', 'platform/server.mjs', 'platform/lib/*.mjs', 'platform/lib/*.js'], { cwd: root, encoding: 'utf8' }).split('\0')
+    .filter(f => f && existsSync(path.join(root, f)));
+  const bad = [];
+  for (const f of files) {
+    if (ALLOW.has(f)) continue;
+    const lines = readFileSync(path.join(root, f), 'utf8').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^\s*(\/\/|\*)/.test(lines[i]) && /['"`][^'"`]*agent\/send/.test(lines[i])) bad.push(`${f}:${i + 1}`);
+    }
+  }
+  assert.deepEqual(bad, [], '后台出错请经 alerts.report 上报，不要直接调 agent/send');
+});

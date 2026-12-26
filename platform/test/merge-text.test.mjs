@@ -48,3 +48,33 @@ test('长稿也比得动', () => {
   assert.deepEqual(kinds(parts), ['server', 'client']);
   assert.equal(units(long).length, 6000);
 });
+
+test('英文句点按句拆分并自动合稿；小数、版本号、域名不误拆断', () => {
+  const base = 'Hello everyone. Today we cover three topics. First is simple. Last is summary.';
+  const s = base.replace('Today we cover three topics.', 'Today we discuss three topics.');
+  const c = base.replace('Last is summary.', 'Last is a quick summary. Thanks for watching.');
+  const parts = compare(base, s, c);
+  assert.deepEqual(kinds(parts), ['server', 'client']);
+  assert.deepEqual([whole(parts, 'base'), whole(parts, 'server'), whole(parts, 'client')], [base, s, c]);
+  const m = join(parts);
+  assert.equal(m, 'Hello everyone. Today we discuss three topics. First is simple. Last is a quick summary. Thanks for watching.');
+  assert.deepEqual(missing(parts, m), []);
+
+  const tricky = 'Pi is 3.14 in math. Release v1.2 is live at example.com today. He said "done." Next.';
+  const got = units(tricky);
+  assert.equal(got.join(''), tricky);
+  assert.deepEqual(got, [
+    'Pi is 3.14 in math.',
+    ' Release v1.2 is live at example.com today.',
+    ' He said "done."',
+    ' Next.',
+  ]);
+});
+
+test('版本号可以出现在英文句末，下一句仍可独立合并', () => {
+  const base = 'Release 2.0. Work starts Monday.';
+  assert.deepEqual(units(base), ['Release 2.0.', ' Work starts Monday.']);
+  const server = base.replace('2.0', '2.1');
+  const client = base.replace('Monday', 'Tuesday');
+  assert.equal(join(compare(base, server, client)), 'Release 2.1. Work starts Tuesday.');
+});

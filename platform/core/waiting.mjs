@@ -187,7 +187,10 @@ export function foregroundOf(snap, now = Date.now()) {
       totalSteps += Math.max(Number(it.n) || 0, it.list.length);
       it.list.forEach((raw, idx) => {
         const s = cut(String(raw || ''), 90);
-        if (s) steps.push({ step: base + idx + 1, tool: '', detail: s, status: 'done', at: Number(it.at) || 0 });
+        const at = Array.isArray(it.ats)
+          ? Number(it.ats[idx]) || 0
+          : (idx === it.list.length - 1 ? Number(it.at) || 0 : 0);
+        if (s) steps.push({ step: base + idx + 1, tool: '', detail: s, status: 'done', at });
       });
     } else if (it.k === 'ai' && typeof it.text === 'string' && it.text.trim()) {
       latestText = cut(it.text, 360);

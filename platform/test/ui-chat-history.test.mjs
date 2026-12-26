@@ -80,3 +80,38 @@ test('输入框 ↑↓ 翻发过的话', { skip: browser ? false : '这台机器
     assert.deepEqual(await press('ArrowUp'), ['刚发的']);
   } finally { await page.close(); srv.close(); }
 });
+
+test('手快连发两条消息：第一句回推 at 晚于第二句本地 at 时，↑ 翻历史仍先出第二句再出第一句', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  let push = null;
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (p === '/api/chat/list') return json({ chats: [{ id: 'x', name: 'x' }] });
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/send') { for await (const _ of req) {} return json({ ok: true }); }
+    if (p === '/term/api/agent/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`);
+      push = ev => res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    }
+  });
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  page.setDefaultTimeout(8000);
+  const val = () => page.inputValue('#text');
+  const press = async (k, n = 1) => { const out = []; for (let i = 0; i < n; i++) { await page.keyboard.press(k); out.push(await val()); } return out; };
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x`);
+    await page.waitForSelector('#text');
+    await page.focus('#text');
+    await page.fill('#text', '连发第一句');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.getElementById('text').value);
+    await page.fill('#text', '连发第二句');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.getElementById('text').value);
+    // 模拟服务端把第一句以晚于第二句本地发送时间的 at 推回（第二句尚未回推）
+    push({ op: 'append', item: { k: 'me', at: Date.now() + 3000, text: '连发第一句' }, phase: 'idle' });
+    await page.waitForSelector('.row.me');
+    await page.focus('#text');
+    assert.deepEqual(await press('ArrowUp', 2), ['连发第二句', '连发第一句']);
+  } finally { await page.close(); srv.close(); }
+});

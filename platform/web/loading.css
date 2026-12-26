@@ -7,5 +7,8 @@
 /* 用 transform 转（显卡自己转，页面忙的时候也不卡）；不用会动的 svg 当背景：那种每一帧都要整块重画 */
 .cb-loading::before { content: ""; box-sizing: border-box; width: 22px; height: 22px; border: 2.4px solid rgb(245 185 46 / .24); border-top-color: #f5b92e; border-radius: 50%; animation: cb-spin .9s linear infinite; }
 @keyframes cb-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .cb-loading::before { animation: none; border-color: rgb(245 185 46 / .45); border-top-color: #f5b92e; }
+}
 .cb-loading.inline { display: inline-flex; min-height: 0; vertical-align: middle; }
 .cb-loading.inline::before { width: 13px; height: 13px; border-width: 1.7px; }

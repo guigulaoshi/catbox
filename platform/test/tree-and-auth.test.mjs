@@ -186,8 +186,50 @@ test('平台安全边界：本机口防 Host 伪造、POST 强制 X-Catbox、配
       assert.equal(r.status, 200);
       assert.deepEqual(await r.json(), { ok: true });
     }
+    // POST /api/tree/add 禁止相对 dir 通过 .. 逃逸出工作区且不建目录；合法绝对路径仍可用；名字 ../evil 生成目录名 evil（不以 - 开头）
+    const escapeTarget = path.resolve(top, 'evil-escape');
+    const escRes = await fetch(`http://127.0.0.1:${port}/api/tree/add`, {
+      method: 'POST',
+      headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '逃逸测试', dir: '../evil-escape' }),
+    });
+    assert.equal(escRes.status, 400);
+    assert.match((await escRes.json()).error || '', /相对目录不能跳出工作区/);
+    assert.equal(existsSync(escapeTarget), false, '被拦截的相对逃逸路径不能建目录');
+
+    const absDir = path.join(top, 'external-ok');
+    const absRes = await fetch(`http://127.0.0.1:${port}/api/tree/add`, {
+      method: 'POST',
+      headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '外部绝对目录', dir: absDir }),
+    });
+    assert.equal(absRes.status, 200);
+    const absId = (await absRes.json()).id;
+    assert.ok(absId);
+    assert.equal(existsSync(absDir), true, '合法绝对路径正常建目录');
+
+    // 下级对话的相对 dir 也不允许通过 .. 向上逃逸
+    const childEsc = await fetch(`http://127.0.0.1:${port}/api/tree/add`, {
+      method: 'POST',
+      headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent: absId, name: '下级逃逸', dir: '../child-evil-escape' }),
+    });
+    assert.equal(childEsc.status, 400);
+    assert.equal(existsSync(path.join(top, 'child-evil-escape')), false, '下级相对逃逸不建目录');
+
+    // 名字 ../evil 生成的目录名清理开头连字符，得到 evil（不以 - 开头）
+    const stemRes = await fetch(`http://127.0.0.1:${port}/api/tree/add`, {
+      method: 'POST',
+      headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent: absId, name: '../evil' }),
+    });
+    assert.equal(stemRes.status, 200);
+    const stemId = (await stemRes.json()).id;
+    const stemNode = await box.tree.find(stemId);
+    assert.equal(path.basename(stemNode.dir), 'evil', '../evil 生成目录名应为 evil 而非 -evil');
   } finally {
     await new Promise(r => box.server.close(r));
+    await rm(top, { recursive: true, force: true });
   }
 });
 
@@ -583,4 +625,146 @@ test('安卓壳存 data: 地址的文件：百分号逐字节解，「+」不变
     assert.equal(hex('中%E6%96%87'), Buffer.from('中文').toString('hex'));
     assert.equal(hex('100%'), Buffer.from('100%').toString('hex'), '不成对的 % 照原样');
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('独立 Git 仓库对话挂载/创建自动排除 .catbox/（兼容根、子目录、worktree，幂等且不动总仓）', async t => {
+  const { excludeCatboxInGit } = await import('../core/chat-agents.mjs');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-git-excl-'));
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const home = path.join(top, 'home'), selfDir = path.join(top, 'self');
+  const repo = path.join(top, 'ext-repo'), sub = path.join(repo, 'packages', 'app'), wt = path.join(top, 'ext-wt');
+  for (const d of [home, selfDir, repo, sub]) await mkdir(d, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+    return r.stdout;
+  };
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  await writeFile(path.join(repo, 'README.md'), '# ext\n');
+  git(repo, 'add', 'README.md');
+  git(repo, 'commit', '-m', 'init');
+
+  const tree = createTree({ home, self: { id: 'catbox', dir: selfDir, name: '猫窝' }, trash: path.join(top, 'trash') });
+  await tree.add({ name: '外部仓库', dir: repo });
+
+  const excludePath = path.join(repo, '.git', 'info', 'exclude');
+  const excl1 = await readFile(excludePath, 'utf8');
+  assert.match(excl1, /^\/\.catbox\/$/m, '仓库根挂载自动写入 /.catbox/');
+  assert.equal(git(repo, 'status', '--short').trim(), '', 'git status 不出现未跟踪 .catbox/');
+
+  // 幂等：重复调用不重复追加
+  assert.equal(await excludeCatboxInGit(repo), false);
+  const excl2 = await readFile(excludePath, 'utf8');
+  assert.equal(excl2, excl1, '重复调用幂等不重复写入');
+
+  // 子目录挂载：先清掉根级规则测试子目录精确规则 /packages/app/.catbox/
+  await writeFile(excludePath, '# clean\n');
+  assert.equal(await excludeCatboxInGit(sub), true);
+  await mkdir(path.join(sub, '.catbox'), { recursive: true });
+  await writeFile(path.join(sub, '.catbox', 'AGENTS.md'), '# sub\n');
+  const exclSub = await readFile(excludePath, 'utf8');
+  assert.match(exclSub, /^\/packages\/app\/\.catbox\/$/m, '子目录写入相对路径规则');
+  assert.equal(await excludeCatboxInGit(sub), false, '子目录规则同样幂等');
+  assert.equal(git(repo, 'status', '--short', 'packages').trim(), '', '子目录 .catbox/ 已被排除');
+
+  // worktree：.git 是文件，commondir 指向共享 .git，写入共享 info/exclude
+  git(repo, 'worktree', 'add', '-b', 'wt-branch', wt);
+  await writeFile(excludePath, '# wt-test'); // 故意不带末尾换行，顺便验换行规范
+  await tree.add({ name: '工作树仓库', dir: wt });
+  const exclWt = await readFile(excludePath, 'utf8');
+  assert.equal(exclWt, '# wt-test\n/.catbox/\n', 'worktree 写入共享 info/exclude 且补齐换行');
+  assert.equal(git(wt, 'status', '--short').trim(), '', 'worktree 内 git status 为空');
+
+  // 不改动 CatBox 总仓自己的 .git/info/exclude
+  assert.equal(await excludeCatboxInGit(platRoot), false, '跳过 CatBox 总仓自身');
+});
+
+test('外部目录缺失时保留自定义对话名（add 与 rename 缓存进 roots.json，missing 不回退目录名）', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-missing-name-'));
+  let box;
+  t.after(async () => {
+    if (box) { box.server.closeAllConnections?.(); box.server.close(); }
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const home = path.join(top, 'home'), chats = path.join(top, 'chats'), nest = path.join(chats, '猫窝');
+  const extDir = path.join(top, 'raw-folder-name');
+  for (const d of [home, nest, extDir]) await mkdir(d, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+
+  box = createCatbox({ home, selfDir: platRoot, bundleDir: top, chatsDir: chats, catboxDir: nest, agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+
+  const id = await box.tree.add({ name: '我的自定义项目', dir: extDir });
+  // 挪走外部目录模拟暂时缺失
+  const movedAway = path.join(top, 'moved-away');
+  const { rename } = await import('node:fs/promises');
+  await rename(extDir, movedAway);
+
+  let data = await fetch(`${base}/api/tree`).then(r => r.json());
+  let node = data.nodes.find(n => n.id === id);
+  assert.equal(node?.missing, true);
+  assert.equal(node?.name, '我的自定义项目', 'add 挂载后目录缺失仍保留自定义名称');
+
+  // 挪回来改名，再挪走，仍保留改后的名字
+  await rename(movedAway, extDir);
+  await box.tree.rename(id, '改名后的项目');
+  await rename(extDir, movedAway);
+
+  data = await fetch(`${base}/api/tree`).then(r => r.json());
+  node = data.nodes.find(n => n.id === id);
+  assert.equal(node?.missing, true);
+  assert.equal(node?.name, '改名后的项目', 'rename 改名后目录缺失仍保留新名称');
+});
+
+test('防暴力限流 HTTP 429 不触发 onError 错误日志，5xx 仍照常记录', async t => {
+  const { selfTls } = await import('../lib/tls.mjs');
+  const https = await import('node:https');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-429-'));
+  t.after(() => rm(top, { recursive: true, force: true }));
+  const tls = await selfTls(path.join(top, 'tls'));
+  const devices = {
+    async check() { return null; },
+    async pair() { return ''; },
+    async pairPassword() { return { ok: false, locked: true, retryAfter: 45 }; },
+    async webInfo() { return { enabled: true }; },
+  };
+  const errors = [];
+  const { site, server } = createPlatform({
+    devices, term: () => {}, root: platRoot, tls, sitePort: 4598,
+    onError: (err, ctx) => errors.push({ message: err.message, status: ctx.status, path: ctx.path }),
+    handlers: [async ({ url, send }) => {
+      if (url.pathname === '/api/boom') { send(500, { error: '测试内部故障' }); return true; }
+      return false;
+    }],
+  });
+  t.after(() => { site.closeAllConnections?.(); site.close(); server.closeAllConnections?.(); server.close(); });
+  await new Promise(r => site.listen(0, '127.0.0.1', r));
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+
+  const port = site.address().port;
+  const loginRes = await new Promise((resolve, reject) => {
+    const r = https.request({
+      host: '127.0.0.1', port, path: '/api/devices/login', method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' },
+      rejectUnauthorized: false,
+    }, res => {
+      let data = ''; res.on('data', d => { data += d; });
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(data) }));
+    });
+    r.on('error', reject);
+    r.end(JSON.stringify({ password: 'wrong' }));
+  });
+  assert.equal(loginRes.status, 429);
+  assert.equal(loginRes.body.retryAfter, 45);
+  assert.deepEqual(errors, [], '429 防暴力限流不应记入 onError 错误日志');
+
+  const boom = await fetch(`http://127.0.0.1:${server.address().port}/api/boom`);
+  assert.equal(boom.status, 500);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].status, 500);
 });

@@ -8,12 +8,37 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { chatAgentsFile, ensureChatAgents } from '../core/chat-agents.mjs';
+import { chatAgentsFile, ensureChatAgents, excludeCatboxInGit } from '../core/chat-agents.mjs';
 // 迁移脚本的备份照原来的绝对路径摆（Windows 盘符变成一层目录）
 const bakOf = (dir, file) => { const { root } = path.parse(file); return path.join(dir, root.replace(/[:\\/]/g, ''), file.slice(root.length)); };
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const run = promisify(execFile);
+
+test('独立 Git 仓库并发挂载子目录时保留排除规则，按目录名中的方括号精确匹配', async () => {
+  const repo = await mkdtemp(path.join(tmpdir(), 'catbox-exclude-'));
+  try {
+    const git = (...args) => run('git', args, { cwd: repo });
+    await git('init', '-q');
+    const exclude = path.join(repo, '.git', 'info', 'exclude');
+    const original = '# existing rule\n/ignored/';
+    await writeFile(exclude, original);
+    const names = ['资料 [第一章]', '草稿 [1]', '并发甲', '并发乙', '并发丙'];
+    const dirs = names.map(name => path.join(repo, name));
+    for (const dir of dirs) {
+      await mkdir(path.join(dir, '.catbox'), { recursive: true });
+      await writeFile(path.join(dir, '.catbox', 'AGENTS.md'), '# test\n');
+    }
+    assert.deepEqual(await Promise.all(dirs.map(dir => excludeCatboxInGit(dir))), names.map(() => true));
+    const rules = await readFile(exclude, 'utf8');
+    assert.ok(rules.startsWith(`${original}\n`));
+    assert.equal(rules.trimEnd().split('\n').length, names.length + 2);
+    assert.deepEqual(await Promise.all(dirs.map(dir => excludeCatboxInGit(dir))), names.map(() => false));
+    assert.equal(await readFile(exclude, 'utf8'), rules);
+    for (const name of names) await git('check-ignore', '--quiet', '--', `${name}/.catbox/AGENTS.md`);
+    await assert.rejects(git('check-ignore', '--quiet', '--', '草稿 1/.catbox/AGENTS.md'), { code: 1 });
+  } finally { await rm(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
 
 test('放法：对话总目录下的放根上并软链 CLAUDE.md、GEMINI.md；在外面的或自己是 Git 仓库的放 .catbox/', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'chat-agents-'));

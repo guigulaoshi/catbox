@@ -49,6 +49,27 @@ test('Token 柱状图多行 tooltip 与回收站 aria-label 在 i18n.js 中可�
   assert.equal(win.catboxT('还没跑过'), 'Hasn’t run yet');
   // 抓来的部分带 $& $' 这类：原样留着，不被当成替换符
   assert.equal(win.catboxT(' 出错了：a$&b$\'c '), ' Failed: a$&b$\'c ');
+  // 任务页英文拼写统一为 To-do
+  assert.equal(win.catboxT('待办 / 待议'), 'To-do / To discuss');
+  assert.equal(win.catboxT('待办 4'), 'To-do 4');
+  assert.equal(win.catboxT('待办 (4)'), 'To-do (4)');
+  assert.equal(win.catboxT('任务、Token、开发、文档'), 'Tasks, Token, Dev, Docs');
+  // 归档页下级对话与剩余天数的英文单复数
+  assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 30 天 · 连同 1 个下级对话'), 'Archived 12/26 09:00 · 30 days left locally · with 1 sub-chat');
+  assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 1 天 · 连同 2 个下级对话'), 'Archived 12/26 09:00 · 1 day left locally · with 2 sub-chats');
+  assert.equal(win.catboxT('12月26日 09:00 归档 · 本地已删除，只在备份里有 · 连同 1 个下级对话'), 'Archived 12/26 09:00 · Deleted locally, only in backup · with 1 sub-chat');
+  assert.equal(win.catboxT('12月26日 09:00 归档 · 本地已删除，只在备份里有 · 连同 2 个下级对话'), 'Archived 12/26 09:00 · Deleted locally, only in backup · with 2 sub-chats');
+  // 写操作兜底与处理中按钮文案的英文翻译，以及原始错误净化
+  assert.equal(win.catboxT('没成功，稍后再试'), 'Didn’t work; try again later');
+  assert.equal(win.catboxT('处理中…'), 'Working…');
+  assert.equal(win.catboxT('删除中…'), 'Deleting…');
+  assert.equal(win.catboxT('恢复中…'), 'Restoring…');
+  assert.equal(win.catboxT('暂停中…'), 'Pausing…');
+  assert.equal(win.catboxErr(500, 'SQLITE_BUSY: database is locked at /app/core/db.mjs:42'), '没成功，稍后再试');
+  assert.equal(win.catboxErr(500, 'Internal Server Error'), '没成功，稍后再试');
+  assert.equal(win.catboxErr(400, 'ENOENT: no such file /Users/a/b.json'), '没成功，稍后再试');
+  assert.equal(win.catboxErr(403, '这段对话的定时任务文件坏了，先修好再改'), '这段对话的定时任务文件坏了，先修好再改');
+  assert.equal(win.catboxErr(500, '文件没存上，看看磁盘是不是满了'), '文件没存上，看看磁盘是不是满了');
 });
 
 test('英文词典里一个中文只有一条（重复的后一条悄悄盖掉前一条，前面那处的意思就译错了）', async () => {
@@ -73,4 +94,121 @@ test('一行里带条件的报错、发给界面的结论也都有英文', () =>
     }
   }
   assert.deepEqual(missing, [], '这几句在 web/i18n.js 里没有英文');
+});
+
+test('i18n.js 持久化 catbox.lang，被踢回配对页（/?probe=1）时按用户选过的语言而非系统语言渲染', async () => {
+  const vm = await import('node:vm');
+  const i18nSrc = readFileSync(path.join(plat, 'web/i18n.js'), 'utf8');
+  const pairSrc = readFileSync(path.join(plat, 'web/pair.js'), 'utf8');
+  const runFlow = ({ catboxLang, navLang }) => {
+    const store = new Map();
+    const localStorage = {
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    const win = {
+      CATBOX_LANG: catboxLang,
+      location: { search: '', href: 'https://example.test/' },
+      localStorage,
+      addEventListener: () => {},
+      alert: () => {},
+      confirm: () => true,
+    };
+    win.window = win;
+    const doc = { documentElement: { lang: '' }, body: null, readyState: 'loading', addEventListener: () => {} };
+    vm.runInNewContext(i18nSrc, { window: win, location: win.location, localStorage, document: doc, URLSearchParams, MutationObserver: class { observe() {} }, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 } });
+    assert.equal(store.get('catbox.lang'), catboxLang);
+
+    // 模拟设备被移除后踢回 /?probe=1，系统浏览器语言为 navLang
+    const h1 = { dataset: { t: '连接猫窝' }, textContent: '连接猫窝' };
+    const btn = { dataset: { t: '连接' }, textContent: '连接', disabled: true };
+    const mkEl = () => ({ hidden: false, value: '', type: 'password', disabled: false, textContent: '', setAttribute() {}, addEventListener() {}, focus() {} });
+    const elems = { pin: mkEl(), pw: mkEl(), 'pw-wrap': mkEl(), tabs: mkEl(), 'tab-pw': mkEl(), 'tab-pin': mkEl(), eye: mkEl(), go: btn, err: mkEl(), f: mkEl(), wait: mkEl() };
+    const pairDoc = {
+      documentElement: { lang: 'zh-CN' },
+      title: '猫窝',
+      querySelectorAll: sel => (sel === '[data-t]' ? [h1, btn] : []),
+      getElementById: id => elems[id] || mkEl(),
+    };
+    const pairWin = {
+      location: { search: '?probe=1', href: 'https://example.test/?probe=1', replace() {} },
+      localStorage,
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      navigator: { language: navLang },
+      document: pairDoc,
+      URLSearchParams,
+      AbortController,
+      fetch: () => new Promise(() => {}),
+      setTimeout: () => 0,
+      clearTimeout() {},
+      setInterval: () => 0,
+      clearInterval() {},
+    };
+    pairWin.window = pairWin;
+    vm.runInNewContext(pairSrc, pairWin);
+    return { lang: pairDoc.documentElement.lang, title: pairDoc.title, heading: h1.textContent, button: btn.textContent };
+  };
+
+  // 英文系统浏览器里在 CatBox 选了中文 → 踢回 /?probe=1 仍保持中文
+  assert.deepEqual(runFlow({ catboxLang: 'zh', navLang: 'en-US' }), { lang: 'zh-CN', title: '猫窝', heading: '连接猫窝', button: '连接' });
+  // 中文系统浏览器里在 CatBox 选了英文 → 踢回 /?probe=1 仍保持英文
+  assert.deepEqual(runFlow({ catboxLang: 'en', navLang: 'zh-CN' }), { lang: 'en', title: 'CatBox', heading: 'Connect to CatBox', button: 'Connect' });
+});
+
+test('对话流系统 note（重启打断、续接、低版本 CLI、切换与报错等）在英文模式下可正确翻译且不残留中文', async () => {
+  const vm = await import('node:vm');
+  const src = readFileSync(path.join(plat, 'web/i18n.js'), 'utf8');
+  const win = {
+    location: { search: '?lang=en' },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    addEventListener: () => {},
+    alert: () => {},
+    confirm: () => true,
+  };
+  win.window = win;
+  const doc = { documentElement: { lang: '' }, body: null, readyState: 'loading', addEventListener: () => {} };
+  vm.runInNewContext(src, { window: win, location: win.location, document: doc, URLSearchParams, MutationObserver: class { observe() {} }, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 } });
+
+  const cases = [
+    ['对话服务停了，这一轮被打断', 'Chat service stopped; this turn was interrupted'],
+    ['上次退出时这一轮被打断了，接着做', 'The previous turn was interrupted on exit; continuing'],
+    ['Claude 命令行是 1.0.0，比 CatBox 测过的 2.1.337 旧，出问题先升级', 'Claude CLI is 1.0.0, older than 2.1.337 tested with CatBox — upgrade first if issues occur'],
+    ['正在干活，本轮结束后换成 Codex · 高', 'Working now; will switch to Codex · high after this turn'],
+    ['后台还有任务在跑，等任务结束后换成 Claude Sonnet', 'Background tasks are still running; will switch to Claude Sonnet when they finish'],
+    ['正在干活，本轮结束后再换过去', 'Working now; will switch after this turn'],
+    ['后台还有任务在跑，等它跑完再换过去', 'Background tasks are still running; will switch when they finish'],
+    ['将在就绪后换成 Claude Sonnet · 高', 'Will switch to Claude Sonnet · high once ready'],
+    ['将在本轮结束后换成 Codex', 'Will switch to Codex after this turn'],
+    ['换成 Claude Sonnet · 高', 'Switched to Claude Sonnet · high'],
+    ['已停下，刚才的话没有发给 Agent', 'Stopped; your last message wasn’t sent to the agent'],
+    ['停不下来，收掉了；再说话接着原来那段', 'Couldn’t stop it, so it was closed; send a message to pick up where you left off'],
+    ['重开了；这几句没送出去：hello / world', 'Restarted; these messages weren’t sent: hello / world'],
+    ['出错了，正在重试…', 'Something went wrong, retrying…'],
+    ['原来那段对话接不上，新开了一段', 'Couldn’t resume the previous chat; started a new one'],
+    ['原来那段对话找不到了，新开了一段', 'Couldn’t find the previous chat; started a new one'],
+    ['原来那段对话已失效，已自动新开一段继续', 'The previous chat expired; started a new one to continue'],
+    ['已停下', 'Stopped'],
+    ['额度用完了', 'Usage limit reached'],
+    ['额度用完了，今天 15:05 恢复', 'Usage limit reached; resets today 15:05'],
+    ['额度用完了（恢复：in 10 min）', 'Usage limit reached (resets: in 10 min)'],
+    ['Claude 登录过期了，需要重新登录', 'Claude sign-in expired; please sign in again'],
+    ['登录过期了，需要重新登录', 'Sign-in expired; please sign in again'],
+    ['这个模型用不了，换一个', 'This model isn’t available; pick another one'],
+    ['原来那段对话找不到了，请重试或重开对话', 'Couldn’t find the previous chat; try again or restart'],
+    ['服务太忙，稍后再试', 'Service is busy; try again later'],
+    ['网络断了', 'Network disconnected'],
+    ['前面的对话已经压缩', 'Earlier conversation was compacted'],
+    ['已打断', 'Interrupted'],
+    ['已取消', 'Cancelled'],
+    ['退出码 未知', 'Unknown exit code'],
+  ];
+  for (const [zh, en] of cases) {
+    const got = win.catboxT(zh);
+    assert.equal(got, en, zh);
+    assert.doesNotMatch(got, /[㐀-鿿]/, `翻译后不应残留中文：${zh} -> ${got}`);
+  }
+
+  const chatJs = readFileSync(path.join(plat, 'lib/agent/chat.js'), 'utf8');
+  assert.match(chatJs, /else if \(it\.k === 'note'\) \{\s*const raw = String\(it\.text \?\? ''\);\s*const text = window\.catboxT \? window\.catboxT\(raw\) : raw;/, 'chat.js 渲染 note 应先经 window.catboxT 翻译再插入 wbr');
+  assert.match(chatJs, /if \(\/登录过期\|重新登录\/\.test\(raw\)\)/, 'chat.js 检查登录过期按钮应匹配翻译前的原文');
 });

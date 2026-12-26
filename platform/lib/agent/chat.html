@@ -48,6 +48,7 @@ html.booted #boot { display: none; }
 <div id="boot" role="status" aria-label="正在打开"></div>
 <!-- Agent 对话（platform/agent/host.mjs）：一条一段对话；底下接哪家的命令行由CatBox管，这一页只管说话 -->
 <div id="syncbar" class="syncbar" role="progressbar" aria-label="正在更新" hidden></div>
+<div id="reconnbar" class="reconnbar" role="status" aria-live="polite" hidden><i class="ring" aria-hidden="true"></i><span>对话服务连接中断，正在重连…</span></div>
 <main id="log" aria-label="对话" aria-live="polite"></main>
 <button id="tobottom" class="tobottom" type="button" aria-label="到底部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 <form id="say" class="say">

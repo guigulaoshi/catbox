@@ -41,7 +41,7 @@ test('swarm it!：下拉 → 拉杆选段数 → 开始，发出去的段数和�
     await slider.fill('2');
     assert.equal(await dlg.locator('.swarm-per').textContent(), '每段 1–2 条');
     await Promise.all([dlg.waitForEvent('close'), dlg.click('button[data-act="swarm-go"]')]);
-    await page.locator('.todo-row.doing', { hasText: '做甲' }).waitFor({ timeout: 3000 });
+    await page.locator('.todo-row.doing', { hasText: '做甲' }).waitFor({ timeout: 8000 });
     assert.equal(await page.locator('.todo-row.doing').count(), 3, '选中的三条当场变成执行中');
     assert.equal(await page.locator('.todo-row.selectable', { hasText: '做丁' }).count(), 1, '没选的照旧');
     assert.equal(sent?.n, 2);

@@ -37,3 +37,114 @@ test('中栏很窄：模型按钮缩在自己那块里，模型名省略，不�
     assert.ok(got.partsRight <= got.micLeft, `按钮里的东西不压住话筒：${JSON.stringify(got)}`);
   } finally { await page.close(); srv.close(); }
 });
+
+test('327px 宽桌面对话页：+ 附件钮与模型按钮在同一水平行不孤立折行且不压住话筒', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (p === '/host-narrow') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><meta charset="utf-8"><body style="margin:0"><iframe id="f" src="/term/chat?id=x" style="width:327px;height:680px;border:0;display:block"></iframe></body>');
+    }
+    if (p === '/api/chat/list') return json({ chats: [{ id: 'x', name: 'x' }] });
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); return; }
+  });
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  try {
+    await page.goto(`${srv.base}/host-narrow`);
+    const frame = page.frameLocator('#f');
+    await frame.locator('#text').waitFor();
+    await page.evaluate(() => {
+      const w = document.getElementById('f').contentWindow;
+      const d = {
+        catbox: 'tune', agent: 'claude', model: 'opus', effort: 'medium', tunes: {},
+        models: [{ agent: 'claude', model: 'opus', name: 'Claude Opus 4.7 Extended', group: 'Claude', efforts: ['medium', 'high'] }],
+        image: { agent: 'codex', name: 'Codex', options: [{ agent: 'codex', name: 'Codex' }] },
+      };
+      w.postMessage(d, '*');
+      w.postMessage({ catbox: 'usage', agent: 'claude', model: 'opus', windows: [{ key: 'five', label: '5 小时', left: 60, resetAt: Date.now() + 3600e3 }] }, '*');
+    });
+    await frame.locator('#model-btn .plabel').waitFor();
+    const got = await page.evaluate(() => {
+      const doc = document.getElementById('f').contentDocument;
+      const r = s => doc.querySelector(s).getBoundingClientRect();
+      const add = r('#addfile'), btn = r('#model-btn'), mic = r('#mic'), under = r('.under');
+      const parts = [...doc.querySelectorAll('#model-btn > *')].filter(e => e.getClientRects().length).map(e => Math.round(e.getBoundingClientRect().right));
+      return {
+        isPhone: doc.documentElement.hasAttribute('data-phone'),
+        addMidY: Math.round(add.top + add.height / 2),
+        btnMidY: Math.round(btn.top + btn.height / 2),
+        btnRight: Math.round(btn.right),
+        underRight: Math.round(under.right),
+        micLeft: Math.round(mic.left),
+        partsRight: Math.max(...parts),
+      };
+    });
+    assert.equal(got.isPhone, false, '桌面宽外壳下 327px 中栏应保持桌面模式');
+    assert.ok(Math.abs(got.addMidY - got.btnMidY) <= 4, `+ 附件钮与模型按钮应在同一水平行：${JSON.stringify(got)}`);
+    assert.ok(got.btnRight <= got.underRight + 1, `模型按钮不超出 .under：${JSON.stringify(got)}`);
+    assert.ok(got.partsRight <= got.micLeft, `模型按钮内容不压住话筒：${JSON.stringify(got)}`);
+  } finally { await page.close(); srv.close(); }
+});
+
+test('手机 390×844：模型选择抽屉选项很多时，底部「取消 / 确认」按钮固定在抽屉可视区域内不裁切', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (p === '/api/chat/list') return json({ chats: [{ id: 'x', name: 'x' }] });
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); return; }
+  });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&phone=1`);
+    await page.waitForSelector('#text');
+    await page.evaluate(() => {
+      const models = [];
+      for (const [agent, group] of [['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini'], ['goose', 'Goose (本地)']]) {
+        for (let i = 1; i <= 8; i++) models.push({ agent, group, model: `${agent}-m${i}`, name: `${group} Model ${i}`, efforts: ['low', 'medium', 'high', 'max'] });
+      }
+      const d = {
+        catbox: 'tune', agent: 'claude', model: 'claude-m1', effort: 'medium', tunes: {}, models,
+        image: { agent: 'codex', name: 'Codex', options: [{ agent: 'codex', name: 'Codex' }, { agent: 'gemini', name: 'Gemini' }, { agent: 'local', name: '本地' }] },
+      };
+      window.dispatchEvent(new MessageEvent('message', { data: d, source: window.parent }));
+      window.dispatchEvent(new MessageEvent('message', {
+        data: {
+          catbox: 'all-usage',
+          byAgent: {
+            claude: { windows: [{ key: 'five', label: '5 小时', left: 60, resetAt: Date.now() + 3600e3 }, { key: 'week', label: '每周', left: 80, resetAt: Date.now() + 86400e3 }] },
+            codex: { windows: [{ key: 'five', label: '5 小时', left: 50, resetAt: Date.now() + 3600e3 }, { key: 'week', label: '每周', left: 70, resetAt: Date.now() + 86400e3 }] },
+          },
+        },
+        source: window.parent,
+      }));
+    });
+    await page.waitForSelector('#mmodel:not([hidden])');
+    await page.click('#mmodel');
+    await page.waitForSelector('.menu.mpicker:not([hidden]) .mp-foot .mp-btn');
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const got = await page.evaluate(() => {
+      const pop = document.querySelector('.menu.mpicker');
+      const body = pop.querySelector('.mp-body');
+      const foot = pop.querySelector('.mp-foot');
+      const btns = [...foot.querySelectorAll('.mp-btn')].map(b => {
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent, top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) };
+      });
+      const pr = pop.getBoundingClientRect();
+      return {
+        popTop: Math.round(pr.top), popBottom: Math.round(pr.bottom), vh: window.innerHeight,
+        hasBody: !!body, overflow: getComputedStyle(pop).overflowY, btns,
+      };
+    });
+    assert.equal(got.hasBody, true, `应有中间滚动容器：${JSON.stringify(got)}`);
+    assert.equal(got.overflow, 'hidden', `抽屉本身应 overflow: hidden：${JSON.stringify(got)}`);
+    assert.equal(got.btns.length, 2, `应有取消和确认两个按钮：${JSON.stringify(got)}`);
+    for (const b of got.btns) {
+      assert.ok(b.height >= 24, `按钮高度正常：${JSON.stringify(b)}`);
+      assert.ok(b.top >= got.popTop && b.bottom <= got.popBottom + 1, `按钮应在抽屉可视区域内：${JSON.stringify(got)}`);
+      assert.ok(b.bottom <= got.vh, `按钮不应超出屏幕底边：${JSON.stringify(got)}`);
+    }
+  } finally { await ctx.close(); srv.close(); }
+});

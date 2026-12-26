@@ -249,12 +249,16 @@ export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, co
   const undo = inLine(async ({ chat, id }) => {
     const node = await tree.find(String(chat || '')), meta = node && await metaOf(node, String(id || ''));
     if (!meta?.done) throw fail('没有可撤回的', 404);
+    const dir = dirOf(node, id), doc = await docOf(node, meta.path), cur = await read(doc.file);
+    let restored = cur;
     if (meta.replaced) {
-      const doc = await docOf(node, meta.path), cur = await read(doc.file);
       if (hashOf(cur) !== meta.doneHash) throw fail('采用以后稿子又改过，撤不回了', 409);
-      if (!await put(doc.file, cur, await read(path.join(dirOf(node, id), 'replaced.txt')), path.join(dirOf(node, id), 'undone.txt'))) throw fail('稿子正在改，过会儿再撤', 409);
+      restored = await read(path.join(dir, 'replaced.txt'));
+      if (!await put(doc.file, cur, restored, path.join(dir, 'undone.txt'))) throw fail('稿子正在改，过会儿再撤', 409);
     }
-    await saveMeta(node, id, { done: 0, state: 'open' });
+    const hasMerged = await stat(path.join(dir, 'merged.txt')).then(() => true, () => false);
+    const state = hasMerged && meta.mergedFor === hashOf(restored) ? 'review' : 'open';
+    await saveMeta(node, id, { done: 0, state });
     emit();
     return {};
   });

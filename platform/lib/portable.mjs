@@ -1,7 +1,7 @@
 // 跨系统兼容层（macOS / Linux / Windows）：各系统真不一样、平台和模板都会碰到的几件事只写在这里，别处不直接判断 win32。
 // 不 import 任何本仓库的文件：模板和技能拷一份进自己目录（node platform/bin/portable-sync.mjs，清单在同目录 portable.json），
 // 导成独立仓库也能用；拷贝跟这份不一样，平台测试（test/portable.test.mjs）会拦下。平台自己经 lib/os.mjs 用它。
-// 收的几件事：几个进程写同一个文件时排队（withFileLock）、是不是 Windows、PATH 叫什么、找命令、起命令（npm 这类 .cmd 要经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪、收一整棵进程（killTree）、改名盖过去被占着时重试（renameRetrySync）。
+// 收的几件事：几个进程写同一个文件时排队（withFileLock）、是不是 Windows、PATH 叫什么、找命令、起命令（npm 这类 .cmd 要经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪、收一整棵进程（killTree）、改名盖过去被占着时重试（renameRetrySync）、外面来的网络路径先拦下（strayNetPath）。
 import { execFileSync } from 'node:child_process';
 import { lstatSync, renameSync, statSync } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
@@ -9,6 +9,14 @@ import path from 'node:path';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_MAC = process.platform === 'darwin';
+
+// Windows 的网络路径（\\主机\共享、//主机/共享、\\?\UNC\…）：光是 stat、realpath 一下就会去连那台主机，还可能把当前用户的 NTLM 凭据交出去。
+// 请求、消息里带来的路径，碰文件系统之前先过这一关；roots 是用户自己登记过的目录，在里面的照常放行（只按字面比，不碰文件系统）
+export function strayNetPath(p, roots = [], win = IS_WIN) {
+  if (!win || !/^[\\/](?:[\\/]|\?\?[\\/])/.test(String(p || ''))) return false;
+  const norm = v => path.win32.resolve(String(v)).replace(/\\+$/, '').toLowerCase(), at = norm(p);
+  return !roots.some(r => r && (at === norm(r) || at.startsWith(`${norm(r)}\\`)));
+}
 
 // 环境变量里 PATH 那一项的名字（Windows 上常是 Path，且不分大小写）
 export const pathKey = (env = process.env) => (IS_WIN ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'Path' : 'PATH');

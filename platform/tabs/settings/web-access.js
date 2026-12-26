@@ -2,9 +2,10 @@
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const T = s => (window.catboxT ? window.catboxT(s) : s);
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
 const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) })
   .catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; })
-  .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok || j.error) throw new Error(j.error || '没连上，稍后再试'); return j; });
+  .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok || j.error) throw new Error(errOf(r, j, '没连上，稍后再试')); return j; });
 
 async function copyText(btn, text) {
   btn.dataset.was ??= btn.textContent;   // 连点时不把「已复制」当成原来的字
@@ -60,7 +61,7 @@ export async function drawWebAccess() {
   const copyAll = el('button', 'int-btn main', '复制链接和密码'); copyAll.type = 'button';
   copyAll.disabled = !urls.length || !info.password;
   copyAll.onclick = () => copyText(copyAll, `${urls[0]}\n${info.password}`);
-  const off = el('button', 'int-btn', '关闭'); off.type = 'button';
+  const off = el('button', 'int-btn', '停用'); off.type = 'button';
   off.onclick = () => update({ enabled: false });
   acts.replaceChildren(copyAll, off);
 

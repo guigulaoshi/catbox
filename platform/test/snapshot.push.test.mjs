@@ -101,6 +101,24 @@ test('快照：拍、改、再拍，能回到改之前；视频、依赖、tools
   } finally { rmSync(top, { recursive: true, force: true }); }
 });
 
+test('快照：走 rclone 的仓库（Drive 就是这种）能拍能恢复', { skip: hasRestic && findCommand('rclone', withPath(process.env)) ? false : '没装 restic 或 rclone' }, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-rclone-'));
+  const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), user = path.join(top, 'user');
+  mkdirSync(path.join(root, 'chats/猫窝/.catbox'), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  mkdirSync(user, { recursive: true });
+  writeFileSync(path.join(root, 'chats/猫窝/.catbox/chat.json'), '{}');
+  const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: 'rclone:cbtest:repo', RCLONE_CONFIG_CBTEST_TYPE: 'alias', RCLONE_CONFIG_CBTEST_REMOTE: top };
+  const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  try {
+    let p = await run('backup');
+    assert.equal(p.status, 0, p.stderr);
+    assert.ok(existsSync(path.join(top, 'repo', 'config')), '仓库建在 rclone 那头');
+    p = await run('drill');
+    assert.equal(p.status, 0, p.stderr);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
 test('快照：恢复演练时快照里那一块一个文件都没有，照样记成演练失败（不带堆栈崩掉）', resticOpt, async () => {
   const top = mkdtempSync(path.join(tmpdir(), 'snap-'));
   const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), user = path.join(top, 'user'), repo = path.join(top, 'repo');
@@ -412,6 +430,42 @@ test('快照：自包含发行版（对话和个人数据都不在应用包里�
     p = await run('restore', path.join(top, 'back'));
     assert.equal(p.status, 0, p.stderr);
     assert.equal(readFileSync(path.join(top, 'back', chats, 'a/稿子.md'), 'utf8'), '稿子');
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('快照：仅凭 chat.json hidden:true（无 .catbox-nobackup）的无痕对话及子目录（含方括号目录名）100% 不进真实快照', resticOpt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-hidden-real-'));
+  const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), user = path.join(top, 'user'), repo = path.join(top, 'repo');
+  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  put(path.join(root, 'chats/普通/.catbox/chat.json'), JSON.stringify({ id: 'normal' }));
+  put(path.join(root, 'chats/普通/可见.md'), '正常内容');
+  // 缺少 .catbox-nobackup，仅靠 chat.json hidden:true 标记的无痕对话 + 子对话 + 方括号目录名
+  put(path.join(root, 'chats/私密[1]/.catbox/chat.json'), JSON.stringify({ id: 'sec', hidden: true, backup: { keep: ['.local/k.txt'] } }));
+  put(path.join(root, 'chats/私密[1]/机密.md'), 'secret-parent');
+  put(path.join(root, 'chats/私密[1]/.local/k.txt'), 'secret-keep');
+  put(path.join(root, 'chats/私密[1]/子密室/.catbox/chat.json'), JSON.stringify({ id: 'sub' }));
+  put(path.join(root, 'chats/私密[1]/子密室/子机密.md'), 'secret-child');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(user, { recursive: true });
+  const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: repo };
+  const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  try {
+    let p = await run('backup');
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(existsSync(path.join(root, 'chats/私密[1]/.catbox/keep')), false, '无痕目录不应生成 keep 拷贝');
+    const restic = findCommand('restic', withPath(process.env));
+    const listed = (await runCmd(restic, ['ls', 'latest', '--no-lock', '--no-cache'], { env: { ...process.env, RESTIC_REPOSITORY: repo, RESTIC_PASSWORD: 'catbox' } })).stdout;
+    assert.ok(listed.includes('可见.md'), '普通对话文件应进快照');
+    for (const forbidden of ['私密[1]', '机密.md', '子密室', '子机密.md', 'k.txt']) {
+      assert.ok(!listed.includes(forbidden), `无痕内容 ${forbidden} 绝不能进入快照`);
+    }
+    assert.match((await run('find', '机密.md', '子机密.md', 'k.txt')).stdout, /共 0 个路径/);
+    // restore 目标为已存在的普通文件时返回中文提示
+    const badDest = path.join(top, 'not-a-dir.txt');
+    writeFileSync(badDest, 'file');
+    p = await run('restore', badDest);
+    assert.notEqual(p.status, 0);
+    assert.match(p.stderr, /目标路径不是目录/);
   } finally { rmSync(top, { recursive: true, force: true }); }
 });
 });

@@ -20,15 +20,17 @@ export function createActivity({ cluster, liveTests = () => ({}), locks = () => 
 
   const claimedList = () => [...claimed.values()];
 
-  async function busyChats(nodes = null) {
-    if (Array.isArray(nodes)) return busyInBackground(nodes, liveTests(), locks(), claimedList());
+  // skip：不算进来的登记（按 claim 的 key），后台任务等别人空下来时不能把自己算成「忙」
+  async function busyChats(nodes = null, { skip = [] } = {}) {
+    const extra = skip.length ? claimedList().filter(x => !skip.includes(x.id)) : claimedList();
+    if (Array.isArray(nodes)) return busyInBackground(nodes, liveTests(), locks(), extra);
     if (!inflight && now() - cacheAt > cacheMs) {
       inflight = cluster.snapshot('catbox')
         .then(s => { nodesCache = s.nodes || []; }, () => {})
         .finally(() => { cacheAt = now(); inflight = null; });
     }
     if (!cacheAt && inflight) await inflight;
-    return busyInBackground(nodesCache, liveTests(), locks(), claimedList());
+    return busyInBackground(nodesCache, liveTests(), locks(), extra);
   }
 
   async function itemsFor(id) {

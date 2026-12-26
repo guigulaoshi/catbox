@@ -7,7 +7,8 @@ const en = document.documentElement.lang === 'en';
 const T = s => (window.catboxT ? window.catboxT(s) : s);
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
-const post = (p, body) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json().catch(() => ({})), () => ({ error: '没连上' }));   // 连不上（服务在重启、手机断网）也回个错，按钮变回「重试」，不一直卡在「正在装」
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = (p, body) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(async r => { const j = await r.json().catch(() => ({})); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), error: errOf(r, j, '没连上，稍后再试') }; }, () => ({ error: '没连上' }));   // 连不上（服务在重启、手机断网）也回个错，按钮变回「重试」，不一直卡在「正在装」
 
 function row(t) {
   const li = el('li'), top = el('div', 'top'), why = el('div', 'err');

@@ -72,6 +72,9 @@ export function overlayHtml(holder, { chatName = '', lang = 'zh' } = {}) {
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.48; transform: scale(0.86); }
   }
+  @media (prefers-reduced-motion: reduce) {
+    .dot { animation: none; }
+  }
   .txt { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
   .title { font-size: 13.5px; font-weight: 700; color: #ffd36a; letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .detail { font-size: 12px; color: rgba(236, 238, 243, 0.86); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

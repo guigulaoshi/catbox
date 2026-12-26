@@ -128,8 +128,8 @@ test('用量记录里的恢复时间早就过了：不当成过期一直重取',
 test('报警时对话服务不在：记下来，恢复后补送，主服务重启也记得；系统通知只弹一次', async t => {
   const home = await temp(t); let up = false; const sent = [], notes = [];
   const chat = { ensure: async () => ({ ok: up, kind: 'chat' }), term: async (_, o) => { sent.push(o.body.text); return { ok: true }; } };
-  const make = () => createAlerts({ home, chat, notify: () => notes.push(1), retryMs: 30 });
-  assert.deepEqual(await make().report({ to: 'a', text: '⚠️ 坏了', key: 'k' }), { sent: '' });
+  const make = () => createAlerts({ home, chat, auto: async () => true, notify: () => notes.push(1), retryMs: 30 });
+  assert.deepEqual(await make().report({ to: 'a', text: '⚠️ 坏了', key: 'k' }), { sent: '', filed: '' });
   up = true;
   const b = make(); await b.retry(); await b.retry();
   await until(async () => sent.length > 0 && (await readFile(path.join(home, 'alerts-pending.json'), 'utf8').catch(() => '')).trim() === '[]', '补送并清空');
@@ -212,9 +212,18 @@ test('服务的端口上碰巧是别的程序：闲了不收、手动停说清�
 });
 
 test('看门狗只停真是自己的旧进程：号给了别的程序的不碰', async t => {
-  const dir = await temp(t), other = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e5)'], { stdio: 'ignore' }); t.after(() => other.kill());
+  const dir = await mkdtemp(path.join(tmpdir(), 'handover-'));
+  let other, dog;
+  t.after(async () => {
+    for (const p of [dog, other]) {
+      if (!p) continue;
+      if (p.exitCode === null) { const exited = new Promise(r => p.once('exit', r)); p.kill(); await exited; }
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  other = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e5)'], { stdio: 'ignore' });
   await writeFile(path.join(dir, 'watchdog.pid'), JSON.stringify({ pid: other.pid, at: Date.now() - 3600e3 }));
-  const dog = spawn(process.execPath, [path.join(plat, 'bin', 'app-watchdog.mjs'), '--pid', String(process.pid), '--user-data', dir, '--poll', '100'], { stdio: 'ignore' }); t.after(() => dog.kill());
+  dog = spawn(process.execPath, [path.join(plat, 'bin', 'app-watchdog.mjs'), '--pid', String(process.pid), '--user-data', dir, '--poll', '100'], { stdio: 'ignore' });
   await until(async () => JSON.parse(await readFile(path.join(dir, 'watchdog.pid'), 'utf8').catch(() => '{}')).pid === dog.pid, '看门狗接手');
   assert.ok(alive(other.pid));
 });

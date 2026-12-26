@@ -1,6 +1,6 @@
 // 各家还剩多少额度（5 小时、每周）：Claude 跑 claude -p /usage，Codex 问 codex app-server 的 account/rateLimits/read，
-// Antigravity 跑 agy -p /usage。只起用户登录好的命令行，不碰令牌；几分钟内问过的用上次的，同时来问的等同一次。
-// Antigravity 的生图模型 /usage 里没有：agy 生图撞上额度时会在自己的日志里记下哪个模型、几点恢复，从最近一天的日志里读。
+// Antigravity 按本机 CLI 支持的入口读额度。只起用户登录好的命令行，不碰令牌；几分钟内问过的用上次的，同时来问的等同一次。
+// Antigravity 的额度命令不返回生图余额：agy 生图撞上额度时会在自己的日志里记下哪个模型、几点恢复，从最近一天的日志里读。
 import { tmpdir, homedir } from 'node:os';
 import { open, readdir, stat } from 'node:fs/promises';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -12,9 +12,9 @@ const TTL = 3 * 60000, RUN_MS = 45000;
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 const clamp = n => Math.max(0, Math.min(100, Math.round(Number(n))));
 
-// Claude 的恢复时间「Dec 9 at 9:40pm (America/Los_Angeles)」「Dec 10 at 6pm」「9:40pm」→ 毫秒（按本机时区）
+// Claude 的恢复时间「Dec 9 at 9:40pm (America/Los_Angeles)」「Dec 10 at 6pm」「Dec 10, 6pm」「9:40pm」→ 毫秒（按本机时区）
 export function claudeReset(text, now = Date.now()) {
-  const m = String(text || '').match(/(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:,?\s*(\d{4}))?\s*(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  const m = String(text || '').match(/(?:([A-Za-z]{3})[a-z]*\s+(\d{1,2})(?:,?\s*(\d{4}))?,?\s*(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
   if (!m) return 0;
   const [, mon, day, year, h, min = '0', ap] = m;
   const hour = (Number(h) % 12) + (ap.toLowerCase() === 'pm' ? 12 : 0);
@@ -39,7 +39,7 @@ export function parseClaude(text, now = Date.now()) {
   return out;
 }
 
-// agy -p /usage 的输出：「组\t窗口\t剩的%\t恢复时间」一行一条 → { 组名: { five, week } }
+// agy 两种额度入口的文本输出：「组\t窗口\t剩的%\t恢复时间」一行一条 → { 组名: { five, week } }
 export function parseAgy(text) {
   const out = {};
   for (const line of String(text || '').split('\n')) {
@@ -50,6 +50,12 @@ export function parseAgy(text) {
     (out[group] ||= {})[key] = { left: clamp(parseFloat(pct)), resetAt: Date.parse(at) || 0 };
   }
   return out;
+}
+
+// 每次实际刷新时识别入口，换过 CLI 版本后也用当前命令支持的方式。
+async function agyUsageArgs(run) {
+  const help = await run('agy', ['--help'], { includeStderr: true, timeout: 8000 });
+  return /^[ \t]+usage[ \t]+\S/m.test(help) ? ['usage'] : ['-p', '/usage'];
 }
 
 // agy 日志里额度用完的记录（429 QUOTA_EXHAUSTED）→ { 模型: 恢复时间毫秒 }（同一模型取最晚的）
@@ -108,16 +114,20 @@ export function parseCodex(limits) {
 }
 
 // 跑一个命令拿输出（超时就收掉）
-function runCmd(bin, args) {
+function runCmd(bin, args, { includeStderr = false, timeout = RUN_MS } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawnCommand(bin, args, { cwd: tmpdir(), env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${bin} 没有回`)); }, RUN_MS);
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${bin} 没有回`)); }, timeout);
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { err = (err + d).slice(-2000); });
+    child.stderr.on('data', d => { err = (err + d).slice(includeStderr ? -16000 : -2000); });
     child.on('error', e => { clearTimeout(timer); reject(e.code === 'ENOENT' ? new Error(`找不到命令 ${bin}`) : e); });
-    child.on('exit', code => { clearTimeout(timer); if (code === 0 || out.trim()) resolve(out); else reject(new Error(err.trim().split('\n').pop() || `退出码 ${code}`)); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code === 0 || out.trim()) resolve(includeStderr ? `${out}\n${err}` : out);
+      else reject(new Error(err.trim().split('\n').pop() || `退出码 ${code}`));
+    });
   });
 }
 
@@ -224,7 +234,8 @@ export function createUsage({ run = runCmd, codex = codexLimits, ttl = TTL, now 
     },
     antigravity: async () => {
       if (!agyReady()) return { agy: {}, authNeeded: true };
-      try { return { agy: parseAgy(await run('agy', ['-p', '/usage'])), authNeeded: false }; }
+      const args = await agyUsageArgs(run);
+      try { return { agy: parseAgy(await run('agy', args)), authNeeded: false }; }
       catch (e) { if (/没有回/.test(String(e?.message || e))) return { agy: {}, authNeeded: true, holdUntil: now() + AGY_HOLD }; throw e; }
     },
     // 不起命令：从它自己的记录里读，没用过的模型没有记录就不显示

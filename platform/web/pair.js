@@ -89,7 +89,7 @@
         const j = await r.json().catch(() => ({}));
         if (r.ok && j.ok) { location.replace(j.to || '/'); return; }
         if (r.status === 429) { startLock(j.retryAfter); pw.value = ''; return; }
-        err.textContent = t(j.error || '密码不对');
+        err.textContent = t(r.status >= 500 ? '连不上猫窝' : (j.error || '密码不对'));
       } catch { err.textContent = t('连不上猫窝'); }
       pw.value = ''; pw.focus(); syncGo();
       return;

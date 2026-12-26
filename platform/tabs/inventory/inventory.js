@@ -3,7 +3,8 @@
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const size = b => (!b ? '—' : b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(b < 104857600 ? 1 : 0)} MB` : `${(b / 1073741824).toFixed(1)} GB`);
-const post = (u, body) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body || {}) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '没连上，稍后再试'); return j; });
+const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
+const post = (u, body) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body || {}) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(errOf(r, j, '没连上，稍后再试')); return j; });
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
 const id = new URLSearchParams(location.search).get('id') || '';
 const apiUrl = id ? `/api/inventory?id=${encodeURIComponent(id)}` : '/api/inventory';
@@ -73,7 +74,7 @@ function draw(j) {
     const pies = el('div', 'pies');
     pies.append(pie('磁盘', size(j.disk.total), [own, { label: '其他已用', bytes: otherBytes, cls: 'other' }, { label: '可用', bytes: j.disk.free, cls: 'free' }]));
     // 各对话各占多少；同名的分组合在一起看各种类占多少（只有一段、一种的不画）
-    const byChat = parts.map(p => ({ label: p.owner, bytes: p.size || 0, noTrans: true }));
+    const byChat = parts.map(p => ({ label: p.owner, bytes: p.size || 0, noTrans: p.owner !== '猫窝' && p.owner !== 'CatBox' }));
     if (byChat.length > 1) pies.append(pie('按对话', size(total), fold(byChat)));
     const kinds = new Map();
     for (const p of parts) for (const g of p.groups) kinds.set(kind(g.name), (kinds.get(kind(g.name)) || 0) + (g.size || 0));

@@ -1,5 +1,5 @@
-:root { --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-ink: #2b1f00; --bad: #d64541; color-scheme: light dark; }
-@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; } }
+:root { --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --honey-ink: #2b1f00; --bad: #c62828; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; --bad: #f87171; } }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.55 -apple-system, "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
 body { padding: 6px 18px 24px; }
@@ -19,10 +19,11 @@ button.main:hover { background: color-mix(in oklab, var(--honey) 88%, #000); }
 button.danger { color: var(--bad); }
 /* 手机：按钮挪到下面一行，名字和「还留几天」占满一行，不被截掉 */
 @media (max-width: 520px) { .item { flex-wrap: wrap; } .what small { white-space: normal; } .acts { width: 100%; justify-content: flex-end; } }
-button.danger.sure, button.danger.sure:hover { border-color: var(--bad); background: var(--bad); color: #fff; font-weight: 600; animation: arm .28s ease-in-out; }
+button.danger.sure, button.danger.sure:hover { border-color: var(--bad); background: var(--bad); color: var(--paper); font-weight: 600; animation: arm .28s ease-in-out; }
 @keyframes arm { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
 @media (prefers-reduced-motion: reduce) { button.danger.sure { animation: none !important; } }
 button:disabled { opacity: .5; cursor: default; }
+button[aria-busy="true"] { opacity: .78; cursor: progress; }
 .err { margin: 0 0 10px; color: var(--bad); font-size: 13px; }
 .item.gone .what b { color: var(--mute); }
 .what small.from { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }

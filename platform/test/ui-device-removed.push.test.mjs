@@ -40,6 +40,7 @@ for (const unsent of [false, true]) test(`设备被移除，${unsent ? '有没�
     if (!unsent) {
       await page.waitForFunction(() => document.title === 'PAIR');
       assert.equal(new URL(page.url()).search, '?probe=1');
+      assert.equal(await page.evaluate(() => localStorage.getItem('catbox.lang')), 'zh');
       assert.equal(loads, 1);
       return;
     }

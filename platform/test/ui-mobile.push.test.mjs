@@ -105,3 +105,39 @@ test('手机：服务慢、还没起好就点了「页面」或「列表」：�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('手机：滑屏动画途中调 catboxBack 优先按目标栏判断，点「列表」后立刻按返回能退回对话', ui, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-ui-'));
+  const home = path.join(top, 'home');
+  await mkdir(home, { recursive: true }); await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(base + '/');
+    await page.waitForFunction(() => document.body.dataset.pane === 'mid' && document.getElementById('cols').scrollLeft >= 300);
+    // 点「列表」启动 200ms 滑屏动画后立刻（仍在 mid 一侧、未滑过半屏时）触发 catboxBack
+    const res = await page.evaluate(() => {
+      document.querySelector('#mtop [data-pane="left"]').click();
+      const cols = document.getElementById('cols');
+      const midScroll = cols.scrollLeft;
+      const targetBefore = document.body.dataset.pane;
+      const handled = window.catboxBack();
+      return { midScroll, width: cols.clientWidth, targetBefore, handled, targetAfter: document.body.dataset.pane };
+    });
+    assert.ok(res.midScroll > res.width * 0.5, `触发返回时确实还在滑屏前半段：${JSON.stringify(res)}`);
+    assert.equal(res.targetBefore, 'left');
+    assert.equal(res.handled, true, `动画途中 catboxBack 应返回 true：${JSON.stringify(res)}`);
+    assert.equal(res.targetAfter, 'mid');
+    await page.waitForFunction(() => {
+      const c = document.getElementById('cols'), w = c.clientWidth;
+      return Math.abs(c.scrollLeft - w) < 2 && document.body.dataset.pane === 'mid';
+    });
+  } finally {
+    await ctx.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

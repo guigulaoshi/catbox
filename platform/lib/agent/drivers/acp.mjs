@@ -9,7 +9,7 @@ const dirOf = c => {
   const t = String(c || '').replace(/^file:\/\//, '').replace(/[\\/]+$/, '');
   try { return decodeURIComponent(t); } catch { return t; }
 };
-const realOf = p => { const d = dirOf(p); if (!d) return ''; try { return realpathSync(d); } catch { return d; } };
+const realOf = p => { const d = dirOf(p); if (!d) return ''; try { return realpathSync.native(d); } catch { return d; } };
 const sameDir = (a, b) => {
   const x = realOf(a), y = realOf(b);
   if (!x || !y) return true;

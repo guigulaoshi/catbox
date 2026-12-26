@@ -8,8 +8,8 @@ import { homedir, hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 
 // 是不是 Windows、PATH 叫什么、找命令、起 .cmd 命令、起 Python：跟模板共用的那一份在 portable.mjs（模板和技能拷一份走）
-import { IS_WIN, IS_MAC, pathKey, which, command, python, venvPython, psArgs, ps1File } from './portable.mjs';
-export { IS_WIN, IS_MAC, pathKey, command, python, venvPython, psArgs, ps1File };
+import { IS_WIN, IS_MAC, pathKey, which, command, python, venvPython, psArgs, ps1File, strayNetPath } from './portable.mjs';
+export { IS_WIN, IS_MAC, pathKey, command, python, venvPython, psArgs, ps1File, strayNetPath };
 
 export const pathOf = (env = process.env) => String(env[pathKey(env)] || '');
 

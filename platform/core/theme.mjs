@@ -10,8 +10,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
 
 const SETS = {
-  light: { paper: '#ffffff', ink: '#14151a', mute: '#7b7f8c', line: '#e7e8ec', wash: '#f1f2f5', side: '#f7f7f9', code: '#f6f6f8', 'honey-deep': '#fde9b0', bar: '#fae8be', 'bar-line': '#e5cb8d' },
-  dark: { paper: '#16171c', ink: '#eceef3', mute: '#9a9cab', line: '#2a2c35', wash: '#22242c', side: '#121318', code: '#1d1f25', 'honey-deep': '#5b4a1c', bar: '#26221d', 'bar-line': '#3a3426' },
+  light: { paper: '#ffffff', ink: '#14151a', mute: '#7b7f8c', line: '#e7e8ec', wash: '#f1f2f5', side: '#f7f7f9', code: '#f6f6f8', 'honey-deep': '#fde9b0', bar: '#fae8be', 'bar-line': '#e5cb8d', bad: '#c62828' },
+  dark: { paper: '#16171c', ink: '#eceef3', mute: '#9a9cab', line: '#2a2c35', wash: '#22242c', side: '#121318', code: '#1d1f25', 'honey-deep': '#5b4a1c', bar: '#26221d', 'bar-line': '#3a3426', bad: '#f87171' },
 };
 const modeOf = t => (t && (t.mode === 'light' || t.mode === 'dark') ? t.mode : '');
 const langOf = t => (t?.lang === 'en' ? 'en' : 'zh');

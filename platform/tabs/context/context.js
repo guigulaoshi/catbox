@@ -3,7 +3,7 @@
 // 文件一变外壳转发 context / tree 事件，原地重画（记住展开状态和正在看的文件）。
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-import { followLink, md, resolveRel, toHeading } from './md.js';
+import { fileImgUrl, followLink, md, resolveRel, splitFragment, toHeading } from './md.js';
 const id = new URLSearchParams(location.search).get('id') || 'catbox';
 const isDark = () => {
   const cs = getComputedStyle(document.documentElement).colorScheme || '';
@@ -27,7 +27,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => sync
 window.addEventListener('load', () => syncShots());
 
 const EMPTY = { template: {}, tabs: [], subs: [], manage: false, readme: null };
-let levels = [], view = EMPTY, openDoc = null, readmeLang = '', editingReadme = false;
+let levels = [], view = EMPTY, openDoc = null, readmeLang = '', readmeAnchor = '', editingReadme = false;
 let fileScopes = [], designDocs = [], curTab = ['files', 'rules'].includes(new URLSearchParams(location.search).get('view')) ? new URLSearchParams(location.search).get('view') : 'about';
 let curScope = '', curPath = '';
 const openState = new Map();
@@ -57,8 +57,10 @@ function wireLinks(box, level) {
     if (rel !== c.textContent && level.docs.some(d => d.rel === rel)) { c.classList.add('doclink'); c.onclick = () => void showDoc(level.index, rel); }
   }
   box.addEventListener('click', e => followLink(e, (href, a) => {
-    const rel = href.replace(/^\.?\/?(\.catbox\/)?docs\//, '');
-    if (level.docs.some(d => d.rel === rel)) void showDoc(level.index, rel);
+    const [file, hash] = splitFragment(href);
+    let rel = file.replace(/^\.?\/?(\.catbox\/)?docs\//, '');
+    try { rel = decodeURIComponent(rel); } catch { /* 原样 */ }
+    if (level.docs.some(d => d.rel === rel)) void showDoc(level.index, rel, hash);
     else void openRel(chatDirOf(level), href, a);
   }));
 }
@@ -96,11 +98,11 @@ function drawLevels() {
   const box = $('levels');
   box.textContent = '';
   for (const lv of levels.filter(l => l.own || id === 'catbox')) {
-    const name = el('span', 'lv-name', lv.name); name.title = lv.name; if (lv.id || lv.name !== '全部对话') name.translate = false;
+    const name = el('span', 'lv-name', lv.name); name.title = lv.name; if ((lv.id && lv.id !== 'catbox') || (lv.name !== '全部对话' && lv.name !== '猫窝')) name.translate = false;
     // 放不下时省掉前面、露着最后几层（各级都叫 AGENTS.md，分得出是哪一级的是后面那段）
     const p = el('span', 'lv-path tail'), pb = document.createElement('bdi'); pb.textContent = lv.path; p.append(pb); p.translate = false; p.title = lv.path;
     const body = el('div', 'lv-body');
-    if (lv.exists && lv.text.trim()) { const m = el('div', 'md'); m.translate = false; m.innerHTML = md(lv.text); wireLinks(m, lv); body.append(m); }
+    if (lv.exists && lv.text.trim()) { const m = el('div', 'md'); m.translate = false; m.innerHTML = md(lv.text, fileImgUrl(lv.dir || ''), { github: true }); syncShots(m); wireLinks(m, lv); body.append(m); }
     else body.append(el('div', 'empty', '暂无'));
     if (lv.docs.length) body.append(chips('文档', lv.docs.map(d => d.rel), rel => void showDoc(lv.index, rel)));
     box.append(card(`lv:${lv.index}`, false, [name, p], body));
@@ -108,8 +110,9 @@ function drawLevels() {
 }
 const mono = (t, cls = 'lv-path') => { const e = el('span', cls, t); e.translate = false; return e; };
 const icon = src => { const i = el('img', 'ic'); i.alt = ''; if (src) i.src = src; else i.hidden = true; return i; };
-// 系统页签每段对话都有，介绍里也列上
-const SYSTEM = { name: '系统', description: '设置、任务、Token、开发、文档' };
+// 系统页签每段对话都有，介绍里也列上（只有猫窝有「设置」）
+const SYSTEM_MANAGE = { name: '系统', description: '设置、任务、Token、开发、文档' };
+const SYSTEM_CHAT = { name: '系统', description: '任务、Token、开发、文档' };
 // 上面：有 GitHub 同款 README（猫窝、自媒体、旅游等）时直接按 GitHub 排版渲染（含深浅色切换配图），否则显示精简模板头
 function drawReadme() {
   const wrap = $('readme-wrap'), box = $('readme'), editBox = $('readme-edit');
@@ -134,8 +137,14 @@ function drawReadme() {
   enBtn.classList.toggle('active', r.lang === 'en');
   // 改过没存的，丢掉前先问一句
   const mayDrop = () => !editingReadme || $('readme-ta').value === r.text || confirm('改过的还没存，不要了？');
-  zhBtn.onclick = () => { if (r.lang !== 'zh' && mayDrop()) { showEdit(false); readmeLang = 'zh'; void load(); } };
-  enBtn.onclick = () => { if (r.lang !== 'en' && mayDrop()) { showEdit(false); readmeLang = 'en'; void load(); } };
+  function switchReadme(lang, hash = '') {
+    showEdit(false);
+    readmeLang = lang;
+    readmeAnchor = hash;
+    void load();
+  }
+  zhBtn.onclick = () => { if (r.lang !== 'zh' && mayDrop()) switchReadme('zh'); };
+  enBtn.onclick = () => { if (r.lang !== 'en' && mayDrop()) switchReadme('en'); };
 
   const showEdit = on => {
     editingReadme = on;
@@ -164,7 +173,7 @@ function drawReadme() {
         body: JSON.stringify({ id, lang: r.lang, text }),
       });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok || !j?.ok) throw new Error(j?.error || '没存上，稍后再试');
+      if (!res.ok || !j?.ok) throw new Error(window.catboxErr ? window.catboxErr(res.status, j?.error, '没存上，稍后再试') : (j?.error || '没存上，稍后再试'));
       view.readme = j.readme;
       showEdit(false);
       drawReadme();
@@ -185,15 +194,19 @@ function drawReadme() {
   const imgUrl = src => (outside(src) ? src : `/api/about/asset?id=${encodeURIComponent(id)}&path=${encodeURIComponent(src.replace(/^\.\//, ''))}`);
   box.innerHTML = md(r.text, imgUrl, { github: true });
   syncShots(box);
+  if (readmeAnchor && r.lang === readmeLang) {
+    toHeading(readmeAnchor, box);
+    readmeAnchor = '';
+  }
   box.onclick = e => followLink(e, (href, a) => {
-    const [clean0, hash = ''] = href.split('#'), clean = clean0.replace(/^\.\//, '');
+    const [clean0, hash] = splitFragment(href), clean = clean0.replace(/^\.\//, '');
     // 指着自己这份 README 的锚点：滚到那个标题
     if (!clean || (hash && clean === String(r.file || '').split(/[\\/]/).pop())) {
-      toHeading(hash);
+      toHeading(hash, box);
       return;
     }
-    if (clean === 'README.md' && r.hasEn) { editingReadme = false; readmeLang = 'en'; void load(); return; }
-    if (clean === 'README.zh.md' && r.hasZh) { editingReadme = false; readmeLang = 'zh'; void load(); return; }
+    if (clean === 'README.md' && r.hasEn) { switchReadme('en', hash); return; }
+    if (clean === 'README.zh.md' && r.hasZh) { switchReadme('zh', hash); return; }
     if (r.dir && clean) openFilePopup(a.textContent?.trim() || clean, resolveRel(r.dir, String(href).replace(/^\/+/, '')));
   });
 }
@@ -216,7 +229,7 @@ function drawHead() {
 function drawTabs() {
   const box = $('tabs');
   box.textContent = '';
-  for (const x of [...view.tabs, SYSTEM]) {
+  for (const x of [...view.tabs, view.manage ? SYSTEM_MANAGE : SYSTEM_CHAT]) {
     const r = el('div', 'row');
     const nm = el('b', 'row-name', x.name);
     const d = el('span', 'row-desc', x.description || '');
@@ -238,18 +251,21 @@ function drawSubs() {
     box.append(r);
   }
 }
-function showText(name, text, onLink) {
+function showText(name, text, onLink, baseDir = '') {
   $('doc-name').textContent = name;
-  $('doc-body').innerHTML = md(text);
-  $('doc-body').onclick = e => followLink(e, onLink);
+  const body = $('doc-body');
+  body.innerHTML = md(text, fileImgUrl(baseDir), { github: true });
+  syncShots(body);
+  body.onclick = e => followLink(e, onLink);
   $('list').hidden = true; $('doc').hidden = false;
-  scrollTo(0, 0);
 }
 const closeDoc = () => { openDoc = null; $('doc').hidden = true; $('list').hidden = false; };
-async function showDoc(level, rel) {
+async function showDoc(level, rel, hash = '') {
+  const different = openDoc?.level !== level || openDoc?.rel !== rel;
+  const request = { level, rel, hash };
+  openDoc = request;
   // 新打开一份：先切到文档视图转圈，再去读（重读开着的那份不闪）
-  if (openDoc?.level !== level || openDoc?.rel !== rel) {
-    openDoc = { level, rel };
+  if (different) {
     $('doc-name').textContent = rel.split('/').pop();
     $('doc-body').onclick = null;
     $('doc-body').replaceChildren(el('div', 'cb-loading'));
@@ -257,27 +273,45 @@ async function showDoc(level, rel) {
     scrollTo(0, 0);
   }
   const j = await fetch(`/api/context/doc?${new URLSearchParams({ id, level: String(level), path: rel })}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  if (openDoc?.level !== level || openDoc?.rel !== rel) return;
+  if (openDoc !== request) return;
   if (!j || j.error) { closeDoc(); return; }
   // 同级的另一份文档在页内换过去，别的文件弹出来看
   const lv = levels.find(l => l.index === level), at = dirOf(`/${j.rel}`);
   showText(j.rel, j.text, (href, a) => {
-    const to = resolveRel(at, href.split('#')[0]).slice(1);
-    if (lv?.docs.some(d => d.rel === to)) void showDoc(level, to);
+    const [file, target] = splitFragment(href);
+    const to = resolveRel(at, file).slice(1);
+    if (lv?.docs.some(d => d.rel === to)) void showDoc(level, to, target);
     else if (lv) void openRel(`${chatDirOf(lv)}/.catbox/docs${at}`, href, a);
-  });
+  }, j.dir || '');
+  if (hash) toHeading(hash, $('doc-body'));
+  request.hash = '';
 }
 $('back').onclick = closeDoc;
 
-// 兼容：GET /api/compat。只在猫窝那层画两张总表
-let compat = null;
+// 兼容：GET /api/compat。只在猫窝那层画两张总表；独立异步加载，不阻塞首屏简介
+let compat = null, compatState = 'idle', compatSeq = 0;
 const STATUS_NAME = { ok: '能用', warn: '能用有坑', untested: '没测', no: '不行' };
 const badge = (status, label, title = '') => { const b = el('span', `cb ${status}`, label); if (title) b.title = title; return b; };
+async function loadCompat() {
+  const seq = ++compatSeq;
+  if (!compat) { compatState = 'wait'; drawCompat(); }
+  const cp = await fetch('/api/compat').then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (seq !== compatSeq) return;
+  if (cp) { compat = cp; compatState = 'ok'; }
+  else if (!compat) compatState = 'fail';
+  drawCompat();
+}
 function drawCompat() {
   const box = $('compat'), head = $('compat-head');
   box.textContent = '';
+  if (!view.manage) { box.hidden = head.hidden = true; return; }
+  if (compatState === 'wait' && !compat) {
+    box.hidden = head.hidden = false;
+    box.replaceChildren(el('div', 'cb-loading'));
+    return;
+  }
   const list = compat?.templates || [];
-  const show = view.manage && list.length;
+  const show = list.length > 0;
   box.hidden = head.hidden = !show;
   if (!show) return;
   // 模板 × 各家 App
@@ -325,6 +359,21 @@ const fmtDate = ms => {
   if (!+d) return '';
   return `${d.getMonth() + 1}/${String(d.getDate()).padStart(2, '0')}`;
 };
+function syncSubtabFade() {
+  const bar = $('subtabs');
+  if (!bar) return;
+  const max = bar.scrollWidth - bar.clientWidth;
+  const left = bar.scrollLeft > 1;
+  const right = max - bar.scrollLeft > 1;
+  const fade = left && right ? 'both' : left ? 'left' : right ? 'right' : '';
+  if (fade) bar.dataset.fade = fade;
+  else bar.removeAttribute('data-fade');
+}
+$('subtabs')?.addEventListener('scroll', syncSubtabFade, { passive: true });
+if ($('subtabs') && typeof ResizeObserver !== 'undefined') new ResizeObserver(syncSubtabFade).observe($('subtabs'));
+if ($('subtabs') && typeof MutationObserver !== 'undefined') {
+  new MutationObserver(syncSubtabFade).observe($('subtabs'), { childList: true, subtree: true, characterData: true });
+}
 function syncSubtabs() {
   for (const b of document.querySelectorAll('#subtabs button')) {
     b.setAttribute('aria-selected', String(b.dataset.tab === curTab));
@@ -332,6 +381,7 @@ function syncSubtabs() {
   $('pane-about').hidden = curTab !== 'about';
   $('pane-files').hidden = curTab !== 'files';
   $('pane-rules').hidden = curTab !== 'rules';
+  syncSubtabFade();
 }
 // 「规范」：这段对话的 Agent 读到的规范，按继承顺序一级一级列；每份折起来，点开看全文；搜的时候只留对得上的、自动展开
 let rules = null, rulesState = 'wait';
@@ -352,10 +402,10 @@ function drawRules() {
   if (!shown.length) { box.append(el('div', 'empty', q ? '没有对上的规范' : '暂无')); return; }
   let level = null;
   for (const [i, r] of shown.entries()) {
-    if (r.level !== level) { level = r.level; const h = el('h2', 'sec', r.level); if (!['总目录', '全部对话', '技能'].includes(r.level)) h.translate = false; box.append(h); }
+    if (r.level !== level) { level = r.level; const h = el('h2', 'sec', r.level); if (!['总目录', '全部对话', '猫窝', '技能'].includes(r.level)) h.translate = false; box.append(h); }
     const kind = el('span', 'rule-kind', RULE_KIND[r.kind] || ''), name = mono(r.name, 'lv-name'), p = el('span', 'lv-path tail'), pb = document.createElement('bdi');
     pb.textContent = r.path; p.append(pb); p.translate = false; p.title = r.path;
-    const body = el('div', 'lv-body'), m = el('div', 'md'); m.translate = false; m.innerHTML = md(r.text); m.onclick = e => followLink(e, (href, a) => void openRel(dirOf(r.path), href, a)); body.append(m);
+    const body = el('div', 'lv-body'), m = el('div', 'md'); m.translate = false; m.innerHTML = md(r.text, fileImgUrl(r.dir || ''), { github: true }); syncShots(m); m.onclick = e => followLink(e, (href, a) => void openRel(dirOf(r.path), href, a)); body.append(m);
     const d = card(`rule:${r.path}:${r.kind}`, false, [kind, name, p], body, `rule-${i}`);
     if (q) d.open = true;
     box.append(d);
@@ -447,21 +497,22 @@ for (const b of document.querySelectorAll('#subtabs button')) {
   };
 }
 
-let loading = false, loadAgain = false, loadedOnce = false;
+let loading = false, loadAgain = false, loadedOnce = false, scopesSeq = 0;
 async function load() {
   if (loading) { loadAgain = true; return; }
   loading = true;
   try {
     const wantLang = readmeLang || (window.catboxLang === 'en' ? 'en' : 'zh');
-    const [c, k, cp, fs] = await Promise.all([
+    const sSeq = ++scopesSeq;
+    const scopesP = fetch(`/api/files/scopes?id=${encodeURIComponent(id)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const [c, k] = await Promise.all([
       fetch(`/api/context?id=${encodeURIComponent(id)}`).then(r => (r.ok ? r.json() : null)).catch(() => null),
       fetch(`/api/skills/about?id=${encodeURIComponent(id)}&lang=${wantLang}`).then(r => (r.ok ? r.json() : null)).catch(() => null),
-      fetch('/api/compat').then(r => (r.ok ? r.json() : null)).catch(() => null),
-      fetch(`/api/files/scopes?id=${encodeURIComponent(id)}`).then(r => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     // 没读到（服务出错、断了一下）：画过的留着；头一次就说没连上、能重试，不画成空对话
     if (!k || !c) {
       if (loadedOnce) return;
+      scopesSeq++;
       const again = el('button', 'btn sm', '重试'); again.type = 'button';
       again.onclick = () => { $('head').replaceChildren(el('div', 'cb-loading')); void load(); };
       $('head').hidden = false; $('head').replaceChildren(el('p', 'empty', '没连上，稍后再试'), again);
@@ -470,18 +521,23 @@ async function load() {
       return;
     }
     loadedOnce = true;
-    compat = cp;
     levels = Array.isArray(c?.levels) ? c.levels : [];
     view = k && k.template ? k : EMPTY;
-    fileScopes = Array.isArray(fs?.scopes) ? fs.scopes : [];
-    scopesState = fs ? 'ok' : 'fail';
-    designDocs = Array.isArray(fs?.designDocs) ? fs.designDocs : [];
     syncSubtabs();
-    drawHead(); drawReadme(); drawTabs(); drawSubs(); drawDesignDocs(); drawLevels(); drawCompat();
-    drawScopePills();
-    if (curTab === 'files') void loadFiles();
+    drawHead(); drawReadme(); drawTabs(); drawSubs(); drawDesignDocs(); drawLevels();
+    if (view.manage) void loadCompat();
+    else { compatSeq++; compatState = 'idle'; drawCompat(); }
+    void scopesP.then(fs => {
+      if (sSeq !== scopesSeq) return;
+      fileScopes = Array.isArray(fs?.scopes) ? fs.scopes : [];
+      scopesState = fs ? 'ok' : 'fail';
+      designDocs = Array.isArray(fs?.designDocs) ? fs.designDocs : [];
+      drawDesignDocs();
+      drawScopePills();
+      if (curTab === 'files') void loadFiles();
+    });
     if (rules || curTab === 'rules') void loadRules();
-    if (openDoc) await showDoc(openDoc.level, openDoc.rel);
+    if (openDoc) await showDoc(openDoc.level, openDoc.rel, openDoc.hash);
   } finally {
     loading = false;
     if (loadAgain) { loadAgain = false; void load(); }

@@ -31,6 +31,14 @@ const expand = (base, rel, exists = existsSync, list = readdirSync) => {
   return names.flatMap(n => expand(head, [n, ...parts.slice(star + 1)].join('/'), exists, list));
 };
 
+const readJson = f => { try { return JSON.parse(readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } };
+// 无痕/不备份目录判定：目录根有 .catbox-nobackup 标记，或 .catbox/chat.json 声明了 hidden: true（二者满足其一即不备份）
+export const isHiddenDir = (dir, exists = existsSync) => {
+  if (exists(path.join(dir, NO_BACKUP_MARK))) return true;
+  const meta = path.join(dir, '.catbox', 'chat.json');
+  return exists(meta) && readJson(meta)?.hidden === true;
+};
+
 const inside = (parent, child) => {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
@@ -45,7 +53,7 @@ function treeDirs({ root, dataDir, chatsDir, exists = existsSync }) {
   // scan：目录里面的对话也找一遍（已经在扫过的目录里的不重复扫）；inline：上级清单里直接写着的下级
   const visit = (dir, { depth = 0, off = false, scan = true, inline = [] } = {}) => {
     if (depth > 8) return;
-    off ||= exists(path.join(dir, NO_BACKUP_MARK)) || readJson(path.join(dir, '.catbox', 'chat.json'))?.hidden === true;
+    off ||= isHiddenDir(dir, exists);
     const to = off ? hidden : normal, seen = to.has(dir);
     to.add(dir);
     const own = seen ? [] : list(readJson(path.join(dir, 'catbox.json'))?.children);
@@ -126,26 +134,28 @@ export const backupSkipsName = name => {
 // Windows 上反斜杠是分隔符、不能当转义用；别的系统上名字里的反斜杠要转义
 export const resticLiteral = (p, win = IS_WIN) => (win ? String(p) : String(p).replace(/\\/g, '\\\\')).replace(/[[*?]/g, '[$&]');
 
-// 交给 restic backup 的排除参数
-export function excludeArgs(root) {
+// 交给 restic backup 的排除参数（含 extraTops 与 root 下所有无痕/不备份目录，确保缺少 .catbox-nobackup 时也完整排除）
+export function excludeArgs(root, extraTops = []) {
   root = path.resolve(root);
+  const tops = [...new Set([...extraTops.filter(Boolean).map(d => path.resolve(d)), root])];
   return [
     ...['tools', 'runtime', '.worktrees'].flatMap(d => ['--exclude', resticLiteral(path.join(root, d))]),
     ...SKIP_NAMES.flatMap(p => ['--exclude', p]),
     ...VIDEO_EXTS.flatMap(e => ['--iexclude', `*.${e}`]),
     '--exclude-if-present', NO_BACKUP_MARK, '--exclude-caches',
+    ...unbackedDirs(tops).flatMap(d => ['--exclude', resticLiteral(d)]),
   ];
 }
 
-// 放了不备份记号的目录（无痕对话、旧版资料）：--exclude-if-present 只挡里面的东西，目录名还会进快照，所以把它们整个排除
+// 放了不备份记号或 chat.json 标了 hidden 的目录（无痕对话、旧版资料）：--exclude-if-present 只挡里面的东西，目录名还会进快照，且缺少 .catbox-nobackup 时挡不住，所以把它们整个排除
 export function unbackedDirs(tops, depth = 8) {
   const out = new Set(), seen = new Set();
   const walk = (d, left) => {
     if (seen.has(d)) return;
     seen.add(d);
+    if (isHiddenDir(d)) { out.add(d); return; }
     let list = [];
     try { list = readdirSync(d, { withFileTypes: true }); } catch { return; }
-    if (list.some(e => e.name === NO_BACKUP_MARK)) { out.add(d); return; }
     if (left > 0) for (const e of list) if (e.isDirectory() && !backupSkipsName(e.name) && !['.git', '.worktrees', 'tools', 'runtime'].includes(e.name)) walk(path.join(d, e.name), left - 1);
   };
   for (const d of tops) walk(path.resolve(d), depth);
@@ -199,8 +209,8 @@ export async function sizeOf(from) {
     if (!st || st.isSymbolicLink()) return 0;
     if (!st.isDirectory()) return st.size;
     if (SKIP_DIR.has(path.basename(p))) return 0;
+    if (isHiddenDir(p)) return 0;
     const names = await readdir(p).catch(() => []);
-    if (names.includes(NO_BACKUP_MARK)) return 0;
     let sum = 0;
     for (const name of names) sum += await walk(path.join(p, name));
     return sum;
@@ -208,13 +218,12 @@ export async function sizeOf(from) {
   return walk(from);
 }
 
-const readJson = f => { try { return JSON.parse(readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } };
 // 找带 .catbox/chat.json 的对话目录（不进 .local、依赖、隐藏目录）
 export function chatDirs(chatsDir, depth = 8) {
   const out = [];
   const walk = (dir, d) => {
     if (d > depth) return;
-    if (existsSync(path.join(dir, NO_BACKUP_MARK))) return;
+    if (isHiddenDir(dir)) return;
     if (existsSync(path.join(dir, '.catbox', 'chat.json'))) out.push(dir);
     let list = [];
     try { list = readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -234,7 +243,7 @@ function isSqlite(file) {
   return head.toString('latin1') === 'SQLite format 3';
 }
 // 软链指着哪：指的东西不在了照字面算
-const linkTarget = src => { try { return realpathSync(src); } catch { return path.resolve(realpathSync(path.dirname(src)), readlinkSync(src)); } };
+const linkTarget = src => { try { return realpathSync.native(src); } catch { return path.resolve(realpathSync.native(path.dirname(src)), readlinkSync(src)); } };
 // 把一项（文件或整个目录）拷过去：SQLite 拍一致的一份，拍不成（坏了、锁着）就连 -wal 原样拷。哪个文件出错只报那个（bad），别的照拷。
 // 软链指在对话目录（top，真实路径）里面的照原样拷链接，指到外面的不跟过去、报一句
 function copyKeep(DatabaseSync, src, dest, bad, top) {
@@ -291,11 +300,11 @@ export async function keepCopies({ chatsDir, templatesDir, root = path.dirname(p
       const keep = [...(tpl.backup?.keep || []), ...(chat.backup?.keep || [])].filter(x => typeof x === 'string' && x && !x.includes('\\') && !path.isAbsolute(x) && !x.split(/[\\/]/).includes('..'));
       const out = path.join(dir, '.catbox', 'keep');
       rmSync(out, { recursive: true, force: true });
-      const realDir = realpathSync(dir);
+      const realDir = realpathSync.native(dir);
       for (const rel of keep.flatMap(k => expandRel(dir, k))) {
         const src = path.join(dir, rel), dest = path.join(out, keepPath(rel));
         // 隔着一层软链声明的：真正的位置在对话目录外面不拷；那层链接已经拷过来的不再往里写（会写回原件上）
-        let up; try { lstatSync(src); up = realpathSync(path.dirname(src)); } catch { continue; }
+        let up; try { lstatSync(src); up = realpathSync.native(path.dirname(src)); } catch { continue; }
         if (!inside(realDir, up)) { bad(src, new Error('在指到对话目录外面的链接里，没备份')); continue; }
         if (underLink(out, dest)) continue;
         copyKeep(DatabaseSync, src, dest, bad, realDir);

@@ -218,7 +218,7 @@ test('清单里写 ~/ 的对话按用户主目录找，和左栏一个算法', (
 });
 
 test('挂在别的对话下面的外部目录也进快照（一层层找、相对路径、绕成环都行）；无痕的和无痕下面的不带', async () => {
-  const top = realpathSync(mkdtempSync(path.join(tmpdir(), 'tiers-kids-')));
+  const top = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'tiers-kids-')));
   try {
     const root = path.join(top, 'CatBox'), chats = path.join(root, 'chats'), data = path.join(chats, '.catbox'), out = n => path.join(top, 'out', n);
     const chat = (dir, more = {}, kids = null) => { put(path.join(dir, '.catbox', 'chat.json'), JSON.stringify({ id: path.basename(dir), ...more })); if (kids) put(path.join(dir, 'catbox.json'), `\uFEFF${JSON.stringify({ children: kids })}`); };
@@ -243,7 +243,7 @@ test('挂在别的对话下面的外部目录也进快照（一层层找、相�
 });
 
 test('backup.keep 里的软链：指在对话里的照拷链接、恢复时原样回去；指到外面的跳过并报；隔着链接声明的不会写回原件', { skip: process.platform === 'win32' && 'Windows 建软链要特权' }, async () => {
-  const top = realpathSync(mkdtempSync(path.join(tmpdir(), 'tiers-link-')));
+  const top = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'tiers-link-')));
   try {
     const chats = path.join(top, 'chats'), a = path.join(chats, 'a'), at = f => path.join(a, '.local', f);
     put(path.join(a, '.catbox', 'chat.json'), JSON.stringify({ id: 'a', backup: { keep: ['.local/data', '.local/now', '.local/abs', '.local/abs/x.sqlite3', '.local/away', '.local/away/f.txt'] } }));

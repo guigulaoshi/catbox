@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { foregroundOf, parseAgentTrace, waitingDetail, waitingOf, waitingTalks } from '../core/waiting.mjs';
+import { createSession } from '../lib/agent/session.mjs';
 import { BUILTIN_AGENTS, IMAGE_AGENTS, IMAGE_MODELS } from '../lib/agent/agents.mjs';
 import { createCatbox } from '../server.mjs';
 import { chatPageServer, openBrowser } from './_browser.mjs';
@@ -185,12 +186,34 @@ test('对话页：后台在等的写在输入框上面，等完了收掉', { ski
     items = [{ kind: 'test', name: '推送档', task: '英文界面巡检' }];
     await page.waitForFunction(() => document.getElementById('bgwait').classList.contains('testing'), null, { timeout: 5000 });
     assert.match(await page.$eval('#bgwait', e => e.textContent), /后台 · 测试中.*推送档.*英文界面巡检/);
-    // 英文界面：测试中、档位与步骤名全部翻成英文，不留中文
+    // 英文界面：测试中、档位与步骤名全部翻成英文，不留中文；procs 事件也能实时刷新 #bgwait
     await page.goto(`http://127.0.0.1:${server.address().port}/term/chat?id=demo&lang=en`);
     await page.waitForFunction(() => document.getElementById('bgwait').classList.contains('testing'), null, { timeout: 5000 });
     const enText = await page.$eval('#bgwait', e => e.textContent);
     assert.match(enText, /Background · Testing.*Push tier.*English UI audit/);
     assert.doesNotMatch(enText, /[\u4e00-\u9fff]/, '英文界面测试底条不留中文');
+
+    // 停留在对话页时收到 procs 广播：后台任务出现与结束都能实时刷新 #bgwait
+    items = [{ kind: 'job', name: '后台命令', task: 'sync-worker' }];
+    await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'procs', data: {} }));
+    await page.waitForFunction(() => document.getElementById('bgwait').textContent.includes('sync-worker'), null, { timeout: 3000 });
+    items = [];
+    await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'procs', data: {} }));
+    await page.waitForFunction(() => document.getElementById('bgwait').hidden, null, { timeout: 3000 });
+
+    // 英文界面：前台状态条 #working 只翻开头的工具动作动词，后面的命令保持 translate="no" 且不残留中文
+    push({ op: 'phase', phase: 'run' });
+    push({ op: 'put', i: 1, item: { k: 'tools', n: 2, list: ['读文件 waiting.mjs', '跑命令 echo hi'] } });
+    await page.waitForFunction(() => document.getElementById('workwhat').textContent.includes('Run echo hi'), null, { timeout: 3000 });
+    const fgEn = await page.$eval('#working', e => ({
+      text: e.textContent,
+      title: e.title,
+      argNo: e.querySelector('#workwhat [translate="no"]')?.textContent || '',
+    }));
+    assert.match(fgEn.text, /Foreground.*Step 2 · Run echo hi/);
+    assert.doesNotMatch(fgEn.text, /[\u4e00-\u9fff]/, '英文界面前台状态条不留中文');
+    assert.doesNotMatch(fgEn.title, /[\u4e00-\u9fff]/, '英文界面前台状态条 title 不留中文');
+    assert.equal(fgEn.argNo, 'echo hi');
   } finally {
     await page.close();
     server.closeAllConnections?.(); server.close();
@@ -281,10 +304,10 @@ test('后台任务详情弹窗（waiting.html）：展示步数、每步动作�
     const mockDetail = {
       items: [
         {
-          id: 'fg', kind: 'fg', name: 'Antigravity', task: 'Run unit tests', elapsedMs: 12000, totalSteps: 2,
+          id: 'fg', kind: 'fg', name: 'Antigravity', task: '跑命令 echo hi', elapsedMs: 12000, totalSteps: 2,
           steps: [
-            { step: 1, tool: '', detail: 'read waiting.mjs', status: 'done', at: Date.now() - 8000 },
-            { step: 2, tool: '', detail: 'Run unit tests', status: 'run', at: Date.now() - 2000 },
+            { step: 1, tool: '', detail: '读文件 waiting.mjs', status: 'done', at: Date.now() - 8000 },
+            { step: 2, tool: '', detail: '跑命令 echo hi', status: 'run', at: Date.now() - 2000 },
           ],
         },
         {
@@ -314,6 +337,15 @@ test('后台任务详情弹窗（waiting.html）：展示步数、每步动作�
 
     await page.goto(`http://127.0.0.1:${port}/raw/catbox/tabs/dev/waiting.html?id=catbox&focus=fg`);
     await page.waitForSelector('.w-card.focus', { timeout: 5000 });
+    // 等两帧让 focus 的 requestAnimationFrame 跑完，确认首张卡片不会把 .w-top 和刷新按钮顶出视口
+    const topPos = await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const top = document.querySelector('.w-top').getBoundingClientRect();
+      const btn = document.querySelector('.w-top .w-btn').getBoundingClientRect();
+      r({ scrollY: window.scrollY, topTop: top.top, btnTop: btn.top, scrollable: document.documentElement.scrollHeight > window.innerHeight });
+    }))));
+    assert.equal(topPos.scrollable, true, '内容高度应超过视口以真正触发滚动回归');
+    assert.equal(topPos.scrollY, 0, '聚焦首张卡片时页面保持在顶部');
+    assert.ok(topPos.topTop >= 0 && topPos.btnTop >= 0, '.w-top 状态栏与刷新按钮完整留在可视区内');
     const zh = await page.$eval('#root', e => e.textContent);
     assert.match(zh, /共 4 项任务运行中/);
     assert.match(zh, /前台/);
@@ -328,6 +360,9 @@ test('后台任务详情弹窗（waiting.html）：展示步数、每步动作�
     const en = await page.$eval('#root', e => e.textContent);
     assert.match(en, /4 tasks running/);
     assert.match(en, /Foreground/);
+    assert.match(en, /Run echo hi/);
+    assert.match(en, /Read waiting\.mjs/);
+    assert.doesNotMatch(en, /跑命令|读文件/, '英文界面 waiting.html 工具动词前缀不留中文');
     assert.match(en, /2 steps executed/);
     assert.match(en, /1 step completed/);
     assert.match(en, /Live output/);
@@ -373,4 +408,70 @@ test('运行概况：前台带上这一轮在做的那句话；测试带平时�
     const noExpect = await waitingDetail({ ...base, expect: async () => 0 });
     assert.equal('expectMs' in noExpect.find(x => x.kind === 'test'), false, '不知道平时要多久就不写');
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('foregroundOf 与 session：连续工具步骤维护独立时间戳，老记录缺少 ats 时仅末步带时间', async () => {
+  const now = 1_700_000_000_000;
+  // 带 ats 的新记录：每步各自保留独立时间戳
+  const withAts = foregroundOf({
+    phase: 'run',
+    agent: 'antigravity',
+    runAt: now - 10_000,
+    items: [
+      { k: 'me', text: '排查问题' },
+      { k: 'tools', list: ['读文件 a.mjs', '跑命令 npm test', '改文件 b.mjs'], ats: [now - 9000, now - 5000, now - 1000], n: 3, at: now - 1000 },
+    ],
+  }, now);
+  assert.deepEqual(withAts.steps.map(s => s.at), [now - 9000, now - 5000, now - 1000]);
+
+  // 无 ats 的老记录：只在最后一步显示块时间戳，其余步为 0 不重复伪造
+  const legacy = foregroundOf({
+    phase: 'run',
+    agent: 'antigravity',
+    runAt: now - 10_000,
+    items: [
+      { k: 'me', text: '旧记录' },
+      { k: 'tools', list: ['读文件 a.mjs', '跑命令 npm test', '改文件 b.mjs'], n: 3, at: now - 2000 },
+    ],
+  }, now);
+  assert.deepEqual(legacy.steps.map(s => s.at), [0, 0, now - 2000]);
+
+  // session.mjs 合并连续 tool 事件时同步维护 ats 且与 list 同步截断到 30 条
+  let emit = null;
+  const origNow = Date.now;
+  let clock = now;
+  Date.now = () => clock;
+  try {
+    const sess = createSession({
+      id: 'demo',
+      agent: 'mock',
+      drivers: {
+        mock: (_o, e) => {
+          emit = e;
+          return { kind: 'mock', start: async () => {}, send: () => {}, history: async () => [], close: () => {}, interrupt: () => {} };
+        },
+      },
+    });
+    await sess.start();
+    sess.send('干活');
+    emit({ t: 'turn', phase: 'run' });
+    for (let i = 1; i <= 32; i++) {
+      clock = now + i * 1000;
+      emit({ t: 'tool', label: `步骤 ${i}` });
+    }
+    const snap = sess.snapshot();
+    const toolsItem = snap.items.find(x => x.k === 'tools');
+    assert.equal(toolsItem.n, 32);
+    assert.equal(toolsItem.list.length, 30);
+    assert.equal(toolsItem.ats.length, 30);
+    assert.equal(toolsItem.ats[0], now + 3000);
+    assert.equal(toolsItem.ats[29], now + 32000);
+    const fg = foregroundOf(snap, now + 33000);
+    assert.equal(fg.steps.length, 30);
+    assert.equal(fg.steps[0].at, now + 3000);
+    assert.equal(fg.steps[29].at, now + 32000);
+    sess.close({ persist: false });
+  } finally {
+    Date.now = origNow;
+  }
 });

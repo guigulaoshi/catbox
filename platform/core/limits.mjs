@@ -113,12 +113,14 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
       log(`额度：${id} 换给 ${key}`);
       try {
         const effort = entry.efforts?.includes(want) ? want : '';
-        await store.setTune(id, entry.agent, { model: entry.model, effort });
+        const tune = { model: entry.model, effort };
         if (cur?.agent === entry.agent) {
-          const r = await chat.term('agent/retune', { method: 'POST', id, body: { model: entry.model, effort, label } }).catch(() => null);
+          const r = await chat.term('agent/retune', { method: 'POST', id, body: { ...tune, label } }).catch(() => null);
           // 当场换不了、收掉重开的：这句由那边换好了再说
-          if (!r?.ok) { const re = await switcher.retune(id, { model: entry.model, effort }, { say: text }); if (re?.held || re?.said) return; }
+          if (r?.ok) await store.setTune(id, entry.agent, tune);
+          else { const re = await switcher.retune(id, tune, { say: text }); if (re?.held || re?.said || re?.dropped) return; }
         } else {
+          await store.setTune(id, entry.agent, tune);
           // 后台还有任务在跑：等它跑完才换得过去，这句也等换好了由那边说；这会儿发只会又撞上旧 Agent 的额度
           const r = await switcher.move(id, entry.agent, { model: entry.model, effort, label, say: text });
           if (r?.held) return;

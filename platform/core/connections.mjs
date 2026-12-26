@@ -53,8 +53,8 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     const labels = groups.map(g => GOOGLE_SCOPES[g]?.name || g).join('、') || 'Google';
     return alerts?.report({ key: `google-dead:${groups.join(',') || 'all'}`, title: 'Google 授权失效了', text: [
       `⚠️【Google 授权失效了】${error}`,
-      `用到它的连接（${labels}）现在用不了，要用户去「设置 › 连接」重新连 Google。`, '',
-      '平台发来的，没有人在旁边等着：这个只能用户自己点授权，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。'].join('\n') });
+      `用到它的连接（${labels}）现在用不了，要用户去「设置 › 连接」重新连 Google。`].join('\n'),
+      ask: '平台发来的，没有人在旁边等着：这个只能用户自己点授权，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。' });
   };
   const google = createGoogleAuth({ dir: path.join(dir, 'google'), fetch: get, onDead });
   let shell = null, webCache = { at: 0, map: {} };

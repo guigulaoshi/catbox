@@ -235,3 +235,110 @@ test('桌面外壳边界：hosts.add 规范化大写 origin，main.mjs 对已保
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与地址标 translate="no"、按钮即时防重入与失败恢复', { skip: SKIP }, async () => {
+  const ctx = await browser.newContext({ viewport: { width: 560, height: 640 }, colorScheme: 'light' });
+  try {
+    const page = await ctx.newPage();
+    await page.addInitScript(() => {
+      window.__calls = [];
+      window.__pending = [];
+      const defer = (op, arg) => new Promise((resolve, reject) => {
+        window.__calls.push(arg === undefined ? { op } : { op, arg });
+        window.__pending.push({ resolve, reject });
+      });
+      window.catbox = {
+        hosts: {
+          list: async () => ({
+            current: 'h1',
+            list: [
+              { id: 'local', name: '本机', local: true },
+              { id: 'h1', name: '工作室', origin: 'https://studio.ts.net:4502', current: true },
+              { id: 'h2', name: '客厅主机', origin: 'https://living.ts.net:4502' },
+            ],
+          }),
+          retry: () => defer('retry'),
+          use: id => defer('use', id),
+        },
+      };
+    });
+
+    const failUrl = new URL('../app/remote-fail.html', import.meta.url);
+    failUrl.search = '?lang=en&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4&url=https://studio.ts.net:4502&err=ERR_CONNECTION_REFUSED';
+    await page.goto(failUrl.href);
+    await page.waitForSelector('.hrow', { timeout: 3000 });
+
+    // 1. 浅色模式 --mute 对比度达标 WCAG AA（#5f6370）
+    const muteVal = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--mute').trim());
+    assert.equal(muteVal, '#5f6370');
+
+    // 2. 中文主机名与 URL 均标 translate="no"，且英文模式下 translate="no" 外无残留中文
+    const i18nCheck = await page.evaluate(() => {
+      const titleSpan = document.querySelector('#title span[translate="no"]');
+      const urlAttr = document.querySelector('#url')?.getAttribute('translate');
+      const rowNameAttr = document.querySelector('.hrow b')?.getAttribute('translate');
+      const rowOriginAttr = document.querySelector('.hrow span')?.getAttribute('translate');
+      const leaked = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        if (/[\u3400-\u9fff]/.test(n.nodeValue) && !n.parentElement?.closest('[translate="no"], script, style')) {
+          leaked.push(n.nodeValue.trim());
+        }
+      }
+      return { titleHost: titleSpan?.textContent, urlAttr, rowNameAttr, rowOriginAttr, leaked };
+    });
+    assert.deepEqual(i18nCheck, {
+      titleHost: '工作室',
+      urlAttr: 'no',
+      rowNameAttr: 'no',
+      rowOriginAttr: 'no',
+      leaked: [],
+    });
+
+    // 3. 点击 #retry、#local、.hrow button：立刻禁用全部按钮、切「正在…」文案、防重入，Promise 失败或返回后恢复
+    const checkBtn = async (selector, origText, busyText, settleMode, expectCall) => {
+      await page.click(selector);
+      const during = await page.evaluate(sel => ({
+        text: document.querySelector(sel).textContent,
+        allDisabled: [...document.querySelectorAll('button.btn')].every(b => b.disabled),
+        calls: window.__calls.length,
+      }), selector);
+      assert.equal(during.text, busyText);
+      assert.equal(during.allDisabled, true);
+      // 禁用期间再尝试触发点击不应重入
+      await page.evaluate(sel => document.querySelector(sel).click(), selector);
+      assert.equal(await page.evaluate(() => window.__calls.length), during.calls);
+
+      await page.evaluate(mode => {
+        const p = window.__pending.shift();
+        if (mode === 'reject') p.reject(new Error('boom'));
+        else p.resolve({ ok: true });
+      }, settleMode);
+
+      await page.waitForFunction(sel => !document.querySelector(sel).disabled, selector, { timeout: 3000 });
+      const after = await page.evaluate(sel => ({
+        text: document.querySelector(sel).textContent,
+        anyDisabled: [...document.querySelectorAll('button.btn')].some(b => b.disabled),
+        last: window.__calls[window.__calls.length - 1],
+      }), selector);
+      assert.equal(after.text, origText);
+      assert.equal(after.anyDisabled, false);
+      assert.deepEqual(after.last, expectCall);
+    };
+
+    await checkBtn('#retry', 'Retry', 'Retrying…', 'reject', { op: 'retry' });
+    await checkBtn('#local', 'Switch to this computer', 'Switching…', 'resolve', { op: 'use', arg: 'local' });
+    await checkBtn('.hrow button', 'Switch', 'Switching…', 'reject', { op: 'use', arg: 'h2' });
+
+    // 中文模式下反馈文案正确
+    failUrl.search = '?lang=zh&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4&url=https://studio.ts.net:4502';
+    await page.goto(failUrl.href);
+    await page.waitForSelector('.hrow', { timeout: 3000 });
+    await checkBtn('#retry', '重试', '正在重试…', 'resolve', { op: 'retry' });
+    await checkBtn('#local', '切回本机', '正在切回…', 'reject', { op: 'use', arg: 'local' });
+    await checkBtn('.hrow button', '切换', '正在切换…', 'resolve', { op: 'use', arg: 'h2' });
+  } finally {
+    await ctx.close();
+  }
+});

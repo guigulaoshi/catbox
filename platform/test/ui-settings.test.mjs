@@ -314,10 +314,10 @@ test('设置页英文界面：Agent 名、模型名、生图档位、备份说�
     await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/settings/index.html?lang=en`);
     await page.waitForSelector('.int-val', { state: 'attached' });
     await page.waitForSelector('#image-models .mchip', { state: 'attached' });
-    const han = await page.evaluate(() => [...document.querySelectorAll('#chat-models .ag-head b, #chat-models .model-check, #image-models .ag-head b, #image-models .mchip, .int-val')].map(e => e.textContent).join('\n').match(/[一-鿿]+/g));
+    const han = await page.evaluate(() => [...document.querySelectorAll('#chat-models .ag-head b, #chat-models .model-check, #image-models .ag-head b, #image-models .ag-head small, #image-models .mchip, .int-val')].map(e => e.textContent).join('\n').match(/[一-鿿]+/g));
     assert.equal(han, null, `没有中文：${han}`);
     const text = await page.evaluate(() => document.body.textContent);
-    for (const want of ['Goose (local)', 'Hy4 flash', 'gpt-image-1.5 · high', 'Local (Z-Image)', 'Hourly incremental snapshots', 'No remote repository set up']) assert.ok(text.includes(want), want);
+    for (const want of ['Goose (local)', 'Hy4 flash', 'gpt-image-1.5 · High', 'gpt-image-1.5 · Medium', 'Local (Z-Image)', 'Hourly incremental snapshots', 'No remote repository set up']) assert.ok(text.includes(want), want);
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();
@@ -586,4 +586,62 @@ test('备份页：快照拍成了但有几项没备好，列出是哪几项', { 
   await page.waitForSelector('#bk-head .bk-err');
   assert.match(await page.textContent('#bk-head'), /1 项没备好.*甲\/\.local\/bad\.sqlite3：打不开/);
   assert.equal(await page.locator('#bk-head .bk-dot.warn').count(), 1);
+});
+
+test('窄桌面（260px）英文模式：通用/Agent/备份无横向溢出、Theme/Language 胶囊同行、.bk-stat small 不越界、生图模型显示 High/Medium', { skip: noUi }, async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-settings-narrow-')), home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage({ viewport: { width: 260, height: 800 } });
+  t.after(async () => { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const json = body => r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/api/agents/models', json({ hidden: [], models: [{ agent: 'codex', group: 'Codex', model: 'gpt-5', name: 'GPT-5', efforts: ['high', 'medium'], enabled: true }] }));
+  await page.route('**/api/agents', json({ agents: [{ id: 'codex', name: 'Codex' }], imageModels: { codex: ['gpt-image-1.5', 'gpt-image-1'] }, imageTune: { codex: { model: 'gpt-image-1.5', effort: 'medium' } }, onLimit: { mode: 'wait', fallbacks: [] } }));
+  await page.route('**/api/dev/backup-stats', json({ target: { kind: 'drive', configured: true }, runs: {}, stats: null }));
+  await page.route('**/api/dev/backup-local', json({ platform: [{ name: '设置与对话列表', size: 204800 }], archive: [], chats: [] }));
+
+  const noOverflow = async label => {
+    const m = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+    assert.ok(m.scroll <= m.client, `${label} 横向溢出：scrollWidth=${m.scroll} > clientWidth=${m.client}`);
+  };
+  await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/settings/index.html?lang=en`);
+  await page.waitForSelector('#modes .pill');
+  await page.waitForSelector('#langs .pill');
+  await noOverflow('通用页');
+  for (const id of ['modes', 'langs']) {
+    const info = await page.evaluate(boxId => {
+      const box = document.getElementById(boxId), boxR = box.getBoundingClientRect();
+      const pills = [...box.querySelectorAll('.pill')].map(b => {
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent.trim(), top: Math.round(r.top), right: r.right, boxRight: boxR.right };
+      });
+      return { pills, spread: Math.max(...pills.map(p => p.top)) - Math.min(...pills.map(p => p.top)) };
+    }, id);
+    assert.ok(info.spread <= 2, `#${id} 胶囊折行：${JSON.stringify(info)}`);
+    for (const p of info.pills) assert.ok(p.right <= p.boxRight + 1, `#${id} 胶囊超出容器：${JSON.stringify(p)}`);
+  }
+
+  await page.click('#subtabs > :nth-child(2)');
+  await page.waitForSelector('#image-models .mchip');
+  await noOverflow('Agent 页');
+  const winautoOver = await page.evaluate(() => [...document.querySelectorAll('#pane-agent .winauto')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).map(e => e.textContent.trim()));
+  assert.deepEqual(winautoOver, [], `勾选文案越界：${JSON.stringify(winautoOver)}`);
+  const imgTexts = await page.evaluate(() => ({
+    subs: [...document.querySelectorAll('#image-models .ag-head small')].map(e => e.textContent.trim()),
+    chips: [...document.querySelectorAll('#image-models .mchip')].map(e => e.textContent.trim()),
+  }));
+  assert.deepEqual(imgTexts.subs, ['gpt-image-1.5 · Medium']);
+  assert.ok(imgTexts.chips.includes('gpt-image-1.5 · High') && imgTexts.chips.includes('gpt-image-1.5 · Medium'), JSON.stringify(imgTexts));
+  assert.equal([...imgTexts.subs, ...imgTexts.chips].join('\n').match(/[一-鿿]/), null, `生图模型含中文：${JSON.stringify(imgTexts)}`);
+
+  await page.click('#subtabs > :nth-child(4)');
+  await page.waitForSelector('.bk-stat small');
+  await noOverflow('备份页');
+  const statOver = await page.evaluate(() => [...document.querySelectorAll('.bk-stat small')].map(s => {
+    const sr = s.getBoundingClientRect(), pr = s.parentElement.getBoundingClientRect(), cs = getComputedStyle(s);
+    return { text: s.textContent.trim(), right: sr.right, cardRight: pr.right, overflow: cs.overflow, ellipsis: cs.textOverflow };
+  }).filter(x => x.right > x.cardRight + 0.5 || x.overflow !== 'hidden' || x.ellipsis !== 'ellipsis'));
+  assert.deepEqual(statOver, [], `.bk-stat small 越界或未省略：${JSON.stringify(statOver)}`);
 });

@@ -80,6 +80,10 @@ const make = (img = src => src, { github = false } = {}) => { const used = new M
 const plain = make();
 export const md = (src, img, opts) => (img || opts?.github ? make(img || (x => x), opts) : plain).parse(String(src || ''));
 export const inline = src => plain.parseInline(String(src || ''));
+export function splitFragment(href) {
+  const cut = href.indexOf('#');
+  return cut < 0 ? [href, ''] : [href.slice(0, cut), href.slice(cut + 1)];
+}
 
 // 文档里点了链接：网址、邮件、电话开新窗口（外壳和安卓 App 接过去交给系统），页内目录滚到那个标题；别的（指着本机文件的）交给 open(地址, 链接)
 export function followLink(e, open) {
@@ -87,13 +91,27 @@ export function followLink(e, open) {
   if (!a) return;
   e.preventDefault();
   if (/^(?:https?|mailto|tel):/i.test(href)) { window.open(href, '_blank', 'noopener'); return; }
-  if (href.startsWith('#')) { toHeading(href.slice(1)); return; }
+  if (href.startsWith('#')) { toHeading(href.slice(1), e.currentTarget); return; }
   open?.(href, a);
 }
-export function toHeading(hash) {
+export function toHeading(hash, root = document) {
   let h = hash; try { h = decodeURIComponent(hash); } catch { /* 原样 */ }
-  (document.getElementById(`md-${h}`) || document.getElementById(`md-${slug(h)}`))?.scrollIntoView({ block: 'start' });
+  const find = id => {
+    if (root && root !== document && root.querySelectorAll) {
+      for (const el of root.querySelectorAll('[id]')) if (el.id === id) return el;
+    }
+    return document.getElementById(id);
+  };
+  (find(`md-${h}`) || find(`md-${slug(h)}`))?.scrollIntoView({ block: 'start' });
 }
+
+const OUTSIDE_URL = /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i;
+export const fileImgUrl = baseDir => src => {
+  const s = String(src || '');
+  if (!s || OUTSIDE_URL.test(s) || !baseDir) return s;
+  const abs = resolveRel(baseDir, s);
+  return abs ? `/api/file/read?raw=1&path=${encodeURIComponent(abs)}` : s;
+};
 
 // Markdown 里的链接、图片地址 → 本机绝对路径（相对的照这份文件所在的目录算）
 export function resolveRel(baseDir, href) {
@@ -103,9 +121,8 @@ export function resolveRel(baseDir, href) {
     try { return decodeURIComponent(clean); } catch { return clean; }
   }
   if (href.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(href)) return href;
-  const cut = href.indexOf('#'), hash = cut < 0 ? '' : href.slice(cut + 1);
   // Markdown 里的相对路径常是编码过的（空格、中文）：先解开再拼，解不开的照原样
-  let rel = cut < 0 ? href : href.slice(0, cut);
+  let [rel, hash] = splitFragment(href);
   try { rel = decodeURIComponent(rel); } catch { /* 原样 */ }
   const normBase = String(baseDir || '').replace(/\\/g, '/');
   const winDrive = /^([a-zA-Z]:)\/?(.*)$/.exec(normBase);

@@ -20,9 +20,12 @@ test('存储扫描：close() 后正在跑的项目命令被收掉、扫描马上
   const inv = createInventory({ home, tree, toolsDir: path.join(top, 'tools'), trash: path.join(top, 'trash') });
   try {
     const scan = inv.count();
-    // 等那个命令真的起来了（看记号文件），再关
-    while (!existsSync(mark)) await new Promise(r => setImmediate(r));
-    const pid = Number(await readFile(mark, 'utf8'));
+    // 等那个命令真的起来并把 pid 写完（文件刚创建时内容可能还是空串，Number('') === 0 会误查当前进程组）
+    let pid = 0;
+    while (!(pid > 0)) {
+      if (existsSync(mark)) pid = Number((await readFile(mark, 'utf8')).trim());
+      if (!(pid > 0)) await new Promise(r => setImmediate(r));
+    }
     inv.close();
     await scan;
     assert.equal(existsSync(path.join(home, 'inventory.json')), false, '数了一半的不存');

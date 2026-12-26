@@ -226,3 +226,69 @@ test('离线新建没建成的能整段删掉：连它的稿子和话；别的�
   await a.dropChat(c.uid);
   assert.deepEqual([a.chats().length, a.messages(c.id).length, a.docs(c.uid).length], [0, 0, 0]);
 });
+
+test('离线新建落地时先报 onMoved 再删本地条目，不留空窗期', async t => {
+  const { net, open } = await setup(t);
+  const events = [], base = mem();
+  const store = {
+    ...base,
+    async del(k) {
+      if (k.startsWith('chat:')) events.push(['del', k]);
+      return base.del(k);
+    },
+  };
+  const a = open(store, { onMoved: m => events.push(['moved', m]) });
+  await a.refresh();
+  net.up = false;
+  const n = await a.newChat({ name: '无空窗新片', parent: null, template: 'film' });
+  net.up = true;
+  await a.flush();
+  assert.equal(events.length, 2);
+  assert.equal(events[0][0], 'moved');
+  assert.ok(events[0][1][n.id], '先登记 localId -> 正式编号');
+  assert.deepEqual(events[1], ['del', `chat:${n.uid}`]);
+});
+
+test('多文稿经重载（按主键字典序读出）后仍保持模板声明顺序，兼容无 order 旧记录', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-outbox-order-')), home = path.join(top, 'home'), chats = path.join(top, 'chats'), tpl = path.join(top, 'templates', 'multi');
+  for (const d of [home, chats, tpl]) await mkdir(d, { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), '[]');
+  const spec = [{ path: 'script.txt', name: '口播稿' }, { path: 'outline.txt', name: '大纲' }, { path: 'a-notes.txt', name: '备注' }];
+  await writeFile(path.join(tpl, 'template.json'), JSON.stringify({ name: '多稿', offline: { docs: spec } }));
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), templatesDir: path.dirname(tpl), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  t.after(async () => { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const id = await box.tree.add({ name: '多稿片', template: 'multi' }), dir = (await box.tree.find(id)).dir;
+  for (const d of spec) await writeFile(path.join(dir, d.path), `内容:${d.name}`);
+  // 模拟 IndexedDB：all() 始终按主键字典序返回
+  const sortedMem = (data = new Map()) => ({
+    data,
+    all: async () => Object.fromEntries([...data].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, JSON.parse(v)])),
+    put: async (k, v) => { data.set(k, JSON.stringify(v)); },
+    del: async k => { data.delete(k); },
+  });
+  const ask = async (p, init) => { const r = await fetch(base + p, init), j = await r.json(); if (!r.ok) throw Object.assign(new Error(j.error), { status: r.status }); return j; };
+  const open = store => createOutbox({ store, get: p => ask(p), post: (p, b) => ask(p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(b) }) });
+
+  const store = sortedMem(), a = open(store);
+  await a.refresh();
+  const uid = a.uidOf(id);
+  const made = await a.newChat({ name: '离线多稿', parent: null, template: 'multi', docs: spec });
+
+  // 模拟关闭重开：按主键字典序从存储恢复
+  const b = open(sortedMem(store.data));
+  await b.ready;
+  assert.deepEqual(b.docs(uid).map(d => d.path), ['script.txt', 'outline.txt', 'a-notes.txt']);
+  assert.deepEqual(b.docs(made.uid).map(d => d.path), ['script.txt', 'outline.txt', 'a-notes.txt']);
+
+  // 兼容无 order 字段的旧记录：有 order 的在前，无 order 的按原序兜底
+  const legacyData = new Map([
+    ['doc:old|z.txt', JSON.stringify({ uid: 'old', id: 'old', path: 'z.txt', name: 'Z', base: { text: '', hash: '' }, text: '', at: 0 })],
+    ['doc:old|a.txt', JSON.stringify({ uid: 'old', id: 'old', path: 'a.txt', name: 'A', base: { text: '', hash: '' }, text: '', at: 0 })],
+    ['doc:old|m.txt', JSON.stringify({ uid: 'old', id: 'old', path: 'm.txt', name: 'M', order: 0, base: { text: '', hash: '' }, text: '', at: 0 })],
+  ]);
+  const c = open(sortedMem(legacyData));
+  await c.ready;
+  assert.deepEqual(c.docs('old').map(d => d.path), ['m.txt', 'a.txt', 'z.txt']);
+});
