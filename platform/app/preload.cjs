@@ -22,6 +22,7 @@ if (process.isMainFrame) {
       remove: id => ipcRenderer.invoke('catbox:hosts-remove', String(id || '')),
       rename: name => ipcRenderer.send('catbox:hosts-name', String(name || '')),
       retry: () => ipcRenderer.invoke('catbox:hosts-retry'),
+      wake: () => ipcRenderer.send('catbox:hosts-wake'),
     },
   });
 } else if ((() => { try { const u = new URL(location.href); return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost'); } catch { return false; } })()) {

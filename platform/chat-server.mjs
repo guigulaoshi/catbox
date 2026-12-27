@@ -1,6 +1,7 @@
 // CatBox 的对话服务进程：平台的对话服务（platform/term/service.mjs）配上 CatBox 的规矩——
 // 编号是项目编号（core/tree.mjs），一段在哪个目录、用哪个 Agent、接哪段去问主服务（/api/talk/resolve），底下新开了一段报给主服务记下。
 // 单独一个进程（4501，只听本机）：重启主服务不打断对话。Agent 操作电脑的权限按“谁带起来的”算，所以它要由平常用的那个程序带起来（scripts/start.sh）。
+import { isolationEnv } from './lib/agent-isolate.mjs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,7 +9,7 @@ import { realpathSync } from 'node:fs';
 import { createTerm as createService } from './lib/term/service.mjs';
 import { idOk } from './core/tree.mjs';
 import { holdsBack } from './lib/start-plan.mjs';
-import { defaultChats, homeDir, personalDir } from './server.mjs';
+import { defaultChats, homeDir, personalDir } from './lib/places.mjs';
 import { assertIsolated, prodDirs } from './lib/isolate.mjs';
 import { HISTORY } from './core/personal.mjs';
 
@@ -33,6 +34,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   { const { pathKey, withPath } = await import('./lib/os.mjs'); process.env[pathKey()] = withPath(process.env)[pathKey()]; }
   const { killAll, reapStale, usePidBook } = await import('./lib/agent/proc.mjs');
   (await import('./lib/stamp.mjs')).stampConsole();
+  Object.assign(process.env, isolationEnv(process.env));
   if (process.env.CATBOX_STAGING) assertIsolated({ prod: prodDirs(path.dirname(fileURLToPath(import.meta.url))), home: homeDir(), dataDir: personalDir(), chatsDir: defaultChats() });
   const run = path.join(homeDir(), 'run');
   // 已经有一份在跑（两边同时起了）：自己退，不然下面会把它的 Agent 当成上次留下的收掉

@@ -42,6 +42,7 @@ function userText(t) {
 }
 
 // 对话记录的若干行 → 条目。done：已经有回答的提问（tool_result 里能看到）
+export const cliError = o => !!o.isApiErrorMessage && (o.error === 'authentication_failed' || o.error === 'rate_limit');
 export function parseLog(lines) {
   const items = [], asks = new Map(), answered = new Set();
   const push = item => {
@@ -91,6 +92,8 @@ export function parseLog(lines) {
             const raw = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map(x => x.text || '').join('\n') : '';
             const picks = [...raw.matchAll(/"[^"]*"="([^"]*)"/g)].map(m => m[1]);
             ask.done = true;
+            // 按停打断掉的不算回答过（和当场看到的一样）
+            if (b.is_error && raw.includes('用户打断了')) ask.skipped = true;
             if (picks.length) push({ k: 'me', text: picks.join('、'), at });
           }
         } else if (b.type === 'text') {
@@ -102,6 +105,8 @@ export function parseLog(lines) {
       if (text || pics) push({ k: 'me', text, pics, at });
       continue;
     }
+    // 没登录、额度用完时它往记录里写的回话是英文报错原话：对话页已经用中文说过了，读记录时同样不当回复
+    if (cliError(o)) continue;
     for (const b of Array.isArray(content) ? content : []) {
       if (b.type === 'text' && String(b.text || '').trim()) push({ k: 'ai', text: String(b.text).trim(), mid: o.message?.id || '', at });
       else if (b.type === 'tool_use') {

@@ -320,3 +320,22 @@ test('项目静态界面与图标自动刷新（ui-watch.mjs）：产物与图�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('热插拔：重载没成就不记新基线，下一轮接着试，成了才算', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-hotplug-retry-'));
+  const file = path.join(top, '.claude.json');
+  await writeFile(file, JSON.stringify({ mcpServers: {} }));
+  let ok = false, calls = 0;
+  const chat = { term: async () => { calls++; return { ok, status: ok ? 200 : 503, json: async () => ({ count: 0, ids: [] }) }; } };
+  const hp = createHotplug({ homeDir: top, skillsDir: path.join(top, 'skills'), chat, log: () => {} });
+  try {
+    await hp.tick();
+    await writeFile(file, JSON.stringify({ mcpServers: { a: { command: '/x.sh' } } }));
+    await utimes(file, 2e9, 2e9);
+    assert.deepEqual((await hp.tick()).changed, ['claude']);
+    ok = true;
+    assert.deepEqual((await hp.tick()).changed, ['claude'], '上次没成，这轮接着试');
+    assert.deepEqual((await hp.tick()).changed, []);
+    assert.equal(calls, 2);
+  } finally { await rm(top, { recursive: true, force: true }); }
+});

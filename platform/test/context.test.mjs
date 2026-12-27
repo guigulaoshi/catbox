@@ -38,7 +38,7 @@ test('上下文：按继承顺序列出各级入口与文档，文档不许读�
     await assert.rejects(c.doc('media.v1', 1, '../secret.md'), /没有这份文档/);
     await assert.rejects(c.doc('media.v1', 1, '图.png'), /没有这份文档/);
     await assert.rejects(c.levels('nope'), /没有这个对话/);
-  } finally { c.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { c.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('文档渲染：按 GitHub 的 Markdown 来（列表里缩进的代码块、任务列表、分割线），原始 HTML 照字面，相对图片走 /raw', async () => {

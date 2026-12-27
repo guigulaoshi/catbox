@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { manifest, stale } from '../bin/portable-sync.mjs';
 
@@ -65,6 +65,7 @@ const RULES = [
   [/process\.platform\s*[!=]==?\s*['"]win32['"]/, "直接判断 win32：用兼容层的 IS_WIN"],
   [/\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*['"](?:npm|npx|pnpm|yarn)(?:\.cmd)?['"]/, '直接起 npm：Windows 上它是 .cmd，用兼容层的 command()'],
   [/['"]python3?['"]/, "写死 python / python3：Windows 上没有 python3，用兼容层的 python()"],
+  [/Scripts[\\/]+python(?:\.exe)?/, '写死虚拟环境里 python 的位置：用兼容层的 venvPython()'],
   [/venv['"]?\s*,?\s*['"/]?\s*bin['"]?\s*[,/]\s*['"]?python/, '写死 venv/bin/python：Windows 上在 Scripts\\python.exe，用兼容层的 venvPython()'],
   [/['"`]-Command['"`]|powershell[^\n]*\s-Command\b/i, '直接拼 PowerShell 的 -Command：外面再套一层 shell 会先展开 $变量、输出走系统代码页，用兼容层的 psArgs()'],
 ];
@@ -130,4 +131,11 @@ test('兼容层：PowerShell 的命令和脚本文件都按 UTF-8 走', async ()
       assert.equal(out2, '猫窝 abc');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('桌面外壳的系统差别只在 app/os-shell.mjs：别的文件不自己判断是哪个系统', () => {
+  const dir = path.join(root, 'platform/app');
+  const bad = readdirSync(dir).filter(f => /\.(mjs|cjs)$/.test(f) && f !== 'os-shell.mjs')
+    .filter(f => /process\.platform|\bIS_MAC\b|\bisMac\b|\bIS_WIN\b|\bisWin\b/.test(readFileSync(path.join(dir, f), 'utf8')));
+  assert.deepEqual(bad, []);
 });

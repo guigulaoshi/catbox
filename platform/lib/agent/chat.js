@@ -74,6 +74,31 @@ function stepLabel(node, text) {
 }
 const fileHtml = (href, label) => { const tip = decodePath(localPath(href)); return `<a class="filelink" href="#file" data-file="${esc(tip)}" title="${esc(tip)}">${label}</a>`; };
 const linkHtml = (u, label) => `<a href="${esc(u)}" target="_blank" rel="noreferrer">${label}</a>`;
+// —— 反馈问题的卡片：Agent 在回复末尾附的 catbox-issue 代码块（title / problem / fixed / log）。没写完整、认不出的照代码块显示 ——
+function parseIssue(text) {
+  const out = {};
+  let key = '';
+  for (const line of String(text || '').split('\n')) {
+    const m = /^(title|problem|fixed|log)[ \t]*[:：][ \t]?(.*)$/.exec(line);
+    if (m && !(m[1] in out)) { key = m[1]; out[key] = m[2]; }
+    else if (key) out[key] += `\n${line}`;
+    else if (line.trim()) return null;
+  }
+  for (const k of Object.keys(out)) out[k] = out[k].replace(/^\s*\|?[ \t]*\n|\s+$/g, '').trim();
+  return out.title && out.problem ? out : null;
+}
+const ISSUE_BLOCK = /(^|\n)[ \t]*(`{3,}|~{3,})catbox-issue[ \t]*\n([\s\S]*?)\n[ \t]*\2[`~]*[ \t]*(?=\n|$)/g;
+// 复制整条回复、认快捷回复时不带这一块
+const dropIssue = text => String(text || '').replace(ISSUE_BLOCK, (all, lead, fence, inner) => (parseIssue(inner) ? lead : all)).trimEnd();
+function issueHtml(it) {
+  return `<div class="issuecard" data-issue="${esc(JSON.stringify(it))}"><div class="issuetext"><span class="issuelabel" translate="yes">猫窝的问题</span><span class="issuetitle">${esc(it.title.replace(/\s+/g, ' '))}</span></div><button type="button" class="issuego" translate="yes">提交问题</button></div>`;
+}
+function wireIssue(box) {
+  box.querySelector('.issuego').onclick = () => {
+    const more = encodeURIComponent(JSON.stringify({ ...JSON.parse(box.dataset.issue), chat: params.get('id') || '' }));
+    openPopupPage(window.catboxT ? window.catboxT('反馈问题') : '反馈问题', `/raw/catbox/tabs/feedback/index.html#${more}`);
+  };
+}
 const mdr = window.marked ? new window.marked.Marked({
   gfm: true, breaks: true,
   renderer: {
@@ -81,7 +106,10 @@ const mdr = window.marked ? new window.marked.Marked({
     html({ text }) { const clean = String(text || '').replace(/<!--[\s\S]*?-->/g, ''); return clean.trim() ? esc(clean) : ''; },
     table(t) { return window.catboxTables ? window.catboxTables.html(this, t) : false; },   // tables.js 没载入：退回默认画法，不让整页空白
     heading({ tokens }) { return `<h3>${this.parser.parseInline(tokens)}</h3>`; },
-    code({ text }) { return `<div class="codebox"><pre><code>${esc(text)}</code></pre></div>`; },
+    code({ text, lang, raw }) {
+      const issue = lang === 'catbox-issue' && /\n[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(String(raw).trimEnd()) ? parseIssue(text) : null;
+      return issue ? issueHtml(issue) : `<div class="codebox"><pre><code>${esc(text)}</code></pre></div>`;
+    },
     // 引用块多半是写给别人的话：套 quotebox 带复制，复制的是去掉「> 」的原文
     blockquote({ tokens, raw }) { return `<div class="quotebox" data-copy="${esc(raw.replace(/^ {0,3}> ?/gm, '').trim())}"><blockquote>${this.parser.parse(tokens)}</blockquote></div>`; },
     codespan({ text }) {
@@ -354,7 +382,21 @@ function skillHead(said) {
   const known = slashSkills.some(x => x.name === m[2]);
   return known || (m[1] === '/' && /^[a-z][a-z0-9.:-]*$/.test(m[2])) ? { name: m[2], rest: said.slice(m[0].length).trim() } : null;
 }
+// 定时任务发进来的那条是给 Agent 的内部指令：气泡只写「定时任务：名字」，点开才看全文。照开头认（core/schedules.mjs 的 said），老记录、从 Agent 自己记录里恢复的都一样
+const SCHEDULED = /^【定时任务「([^\n]+?)」\d{1,2}月\d{1,2}日 \d{1,2}:\d\d】/;
+function schedView(row, it, name) {
+  const text = String(it.text || '').trim(), box = el('div', 'sent'), b = el('details', 'bubble sched'), sum = el('summary'), who = el('span', 'schedname', name), full = el('div', 'schedfull');
+  who.translate = false; full.translate = false;
+  sum.append(el('span', '', '定时任务：'), who);
+  appendLinkedText(full, text); linkActions(full);
+  b.append(sum, full); box.append(b);
+  const acts = msgActs(it.at, () => text);
+  if (acts) box.append(acts);
+  row.append(box);
+}
 function meView(row, it) {
+  const sched = SCHEDULED.exec(String(it.text || '').trim());
+  if (sched) return schedView(row, it, sched[1]);
   const text = String(it.text || ''), got = [...text.matchAll(PASTED)];
   const whole = text.replace(PASTED, '').trim(), head = skillHead(whole), said = head ? head.rest : whole, box = el('div', 'sent');
   // 技能标签和正文排在同一行（标签打头）；只有标签没有字时单独一枚
@@ -393,9 +435,10 @@ function view(it) {
       box.append(copyBtn(() => box.querySelector('code')?.textContent || ''));
     }
     for (const box of body.querySelectorAll('.quotebox')) box.append(copyBtn(() => box.dataset.copy || ''));
+    for (const box of body.querySelectorAll('.issuecard')) wireIssue(box);
     linkActions(body); attachLinkCopy(body);
     row.append(body);
-    const acts = msgActs(it.at, String(it.text || '').trim() ? () => it.text || '' : null);
+    const acts = msgActs(it.at, String(it.text || '').trim() ? () => dropIssue(it.text) : null);
     if (acts) row.append(acts);
   }
   else if (it.k === 'note') {
@@ -408,9 +451,9 @@ function view(it) {
       last = end;
     }
     if (last < text.length) row.append(document.createTextNode(text.slice(last)));
-    if (/登录过期|重新登录/.test(raw)) {
+    if (/登录过期|重新登录|还没登录/.test(raw)) {
       const ag = /claude/i.test(raw) ? 'claude' : /codex/i.test(raw) ? 'codex' : (tune?.agent || '');
-      if ((ag === 'claude' || ag === 'codex') && authNeededBy[ag] !== false) row.append(loginBtn(ag, '重新登录'));
+      if ((ag === 'claude' || ag === 'codex') && authNeededBy[ag] !== false) row.append(loginBtn(ag, /还没登录/.test(raw) ? '去登录' : '重新登录'));
     }
   }
   else if (it.k === 'tools') {
@@ -434,16 +477,17 @@ const askPicked = new Map();
 function askView(it, row) {
   if (it.done || !it.id) {
     row.classList.add('closed');
-    if (it.kind === 'permission') {
+    const how = it.skipped ? '没回答' : it.verdict === 'allowed' ? '已允许' : it.verdict === 'denied' ? '已拒绝' : '已回答';
+    if (it.kind === 'permission' || it.kind === 'other') {
       if (it.title) stepLabel(row, it.title);
       else row.append(el('span', '', '要权限'));
-      row.append(' · ', el('span', '', '已回答'));
+      row.append(' · ', el('span', '', how));
     } else if (it.kind === 'plan') {
-      row.textContent = '批计划 · 已回答';
+      row.textContent = `批计划 · ${it.verdict === 'allowed' ? '已批准' : it.verdict === 'denied' ? '没批准' : how}`;
     } else {
       const qt = el('span', '', (it.questions || []).map(x => x.q).join(' / '));
       qt.translate = false;
-      row.append(qt, ' · ', el('span', '', '已回答'));
+      row.append(qt, ' · ', el('span', '', how));
     }
     return;
   }
@@ -508,7 +552,11 @@ function askView(it, row) {
   if (it.title) stepLabel(h, it.title);
   else h.textContent = '要权限';
   row.append(h);
-  if (it.text) {
+  // 计划是 Markdown：照回复那样排版；权限卡片里是命令原文，照字面
+  if (it.text && it.kind === 'plan') {
+    const body = el('div', 'ai asktext'); body.innerHTML = md(it.text); body.translate = false;
+    row.append(body);
+  } else if (it.text) {
     const pre = el('pre', '', it.text);
     pre.translate = false;
     row.append(pre);
@@ -537,6 +585,8 @@ async function answer(it, reply, hit) {
   const r = await post('api/agent/answer', { ask: it.id, reply }).catch(() => null);
   if (r?.ok) { mine.ok = true; askPicked.delete(it.id); return; }
   answering.delete(it.id);
+  // 别的设备抢先答了：卡片已经是「已回答」，不说没发出去
+  if (r?.status === 409 && items.some(x => x?.k === 'ask' && x.id === it.id && x.done && !x.skipped)) return;
   const node = card();
   if (node) {
     for (const b of askCtrls(node)) { b.disabled = false; b.classList.remove('answering'); }
@@ -634,6 +684,11 @@ function altsOf(s) {
     for (let i = 0; i <= fm.length; i++) if (i === fm.length || fm[i] === '、') { pieces.push([f.slice(a, i), fm.slice(a, i)]); a = i + 1; }
     if (pieces.every(([x]) => x.trim() && x.trim().length <= 20)) { parts = [...pieces, parts[1]]; dun = true; }
   }
+  // 「想用「甲」还是「乙」」：问用哪个词、两边都紧挨着引号，选项就是这两个词，引号前的半句话不带
+  if (zh && !dun && parts.length === 2) {
+    const x = /(?:用|叫|选|是|写成|改成)\s*[「“"]([^「」“”"]+)[」”"]\s*$/.exec(ask.slice(0, cuts[0][0])), y = /^\s*[「“"]([^「」“”"]+)[」”"]\s*([吗呢]?)\s*$/.exec(ask.slice(cuts[0][1]));
+    if (x && y) parts = [[x[1], x[1]], [y[1], y[1]]];
+  }
   let alts = parts.map(([x]) => asUser(x.replace(/[`「」“”"]/g, '').replace(EN_LEAD, '').replace(LEAD, '').replace(/[\s，,。；;]+$/, '').replace(/[吗呢]$/, '').trim())).filter(Boolean);
   if (alts.length < 2 || alts.length > (dun ? 5 : 4)) return null;
   // 切出来的仍是「哪个 / 哪些 / 哪里 / 什么 / 怎么」这类问句（如「你现在用哪个 App 或者手表？」），是在问开放题，不是给选项
@@ -684,7 +739,8 @@ function nestedAsks(rows0) {
   };
   const rows = rows0.map((r, i) => ({ ind: r.ind, t: normLine(r.t, () => letteredList(rows0, i)) }));
   const Q = /^(?:#{1,4}\s+)?(\d{1,2})[.、)）]\s+(.+)$/;
-  const O = new RegExp(`^(?:[-*]\\s*)?((?:\\d+)?[A-Ea-e])\\s*(${REC_OPT})?\\s*[：:.、)）]\\s*(.+)$`, 'i');
+  // 半角句点后面紧跟字母数字的是文件名（单字母加扩展名），不是选项编号
+  const O = new RegExp(`^(?:[-*]\\s*)?((?:\\d+)?[A-Ea-e])\\s*(${REC_OPT})?\\s*(?:[：:、)）]|\\.(?![A-Za-z0-9]))\\s*(.+)$`, 'i');
   // 找最后一段题：从一道编号题起，往下是题、选项或比题号缩进深的说明行
   let block = null;
   for (let i = 0; i < rows.length;) {
@@ -763,7 +819,7 @@ function dropRefs(lines) {
   let end = lines.length;
   while (end > 0 && linkOnly(lines[end - 1])) end--;
   if (end > 0 && end < lines.length && REF_HEAD.test(lines[end - 1])) end--;
-  return lines.slice(0, end).map(l => l.replace(/\[([^\]]+)\]\((?:https?:|file:|\/|#)[^)]*\)/g, '$1'));
+  return lines.slice(0, end).map(l => l.replace(/\[([^\]]+)\]\((?:https?:|file:|tel:|mailto:|sms:|geo:|\/|#)[^)]*\)/g, '$1'));
 }
 // 「- **A（推荐）**：说明」「**A.** 说明」「- A. 说明」「A：说明」「- [1] 说明」「- A（推荐）说明」也算编号项，统一写成「A. 说明（推荐）」
 function optLine(l, lettered) {
@@ -778,6 +834,38 @@ function optLine(l, lettered) {
 const ENTRY = /^(?:([1-9])[.、)）]|([A-E])[.、)）])\s+(.+)$/;
 // 列表前一行说的是「有几件事要你定」：下面各是一件事，不是让人挑一个
 const TASKS = /几件事|几个问题|[两三四五六七八九十\d]\s*(?:件事|个问题)|要你定|要你拍板|得你来定/;
+// 明说只定一件事、或几件里挑一件：下面的列表是这件事的备选
+const ONE_OF = /(?:要|需要)你(?:定|拍板)的?[一1]件事|[两二三四几]件事(?:当?中|里)的?(?:任?选|挑)?一件/g;
+// 「要我现在做吗：先甲，再乙？」冒号后面是说明要做什么，问的还是行不行
+const ASK_COLON = /(?:^|[。！？!?]\s*)(?:那|现在)?(?:要不要|要|需要)我[^：:。？?]{0,30}吗[：:][^？?]*[？?。]?$/;
+// 问完紧跟着一张「打算怎么做」的清单收尾（「要我…吗？思路是：」「要不要我把这几件一起…：」）：问的还是行不行。
+// 清单里自己带问号、推荐、字母编号或「还是」的是在让人挑，不归这里
+function askBeforePlan(rows) {
+  let i = rows.length - 1, items = 0;
+  for (; i >= 0; i--) {
+    const { ind, t } = rows[i], item = /^(?:[-*•]|\d{1,2}[.、)）])\s+(.+)$/.exec(t);
+    if (!item && !ind) break;
+    if (/[？?]/.test(masked(t)) || REC_MARK.test(t) || /^(?:\*\*)?(?:(?:选项|方案)\s*)?[A-E][.、：:（(]|^(?:\*\*)?(?:还是|或者)/.test(item?.[1] || '')) return false;
+    if (item && !ind) items++;
+  }
+  const head = masked((rows[i]?.t || '').replace(/\*\*/g, ''));
+  if (items < 2 || !/[：:]$/.test(head)) return false;
+  const q = /^(.*[？?])\s*(?:(?:我的)?(?:思路|做法|改法|步骤|打算|计划)(?:是|如下|是这样)?)[：:]$/.exec(head);
+  if (q) { const asks = asksOf(q[1]); return /要我|要不要我|需要我/.test(q[1]) && asks.length > 0 && asks.every(isYesNo); }
+  return /^(?:那|现在)?(?:要不要|需要)我[^？?。]*(?:一起|依次)[^？?。]*[：:]$/.test(head) && !/哪|什么|怎么|还是|或者|其中|任选|挑|选|[一1]\s*[件个项条步]/.test(head);
+}
+// 没别的可点时认明说的回话口令：「回「发」我就发」
+const WORD = /(?:回复?|回我|告诉我|说一声)(?:一句|一声)?\s*(?:「([^「」]{1,6})」|“([^“”]{1,6})”|"([^"\n]{1,6})")\s*[，,]?\s*我(?:就|再|马上|立刻)/;
+function replyWord(said) {
+  for (const l of said.split('\n').filter(x => x.trim()).slice(-2).reverse()) {
+    const m = !/^\s*>/.test(l) && WORD.exec(l);
+    // 等别人回的话不是给用户点的
+    if (!m || /(?:对方|他|她|客户|群里)[^。，,]{0,8}$/.test(l.slice(0, m.index))) continue;
+    const w = m[1] || m[2] || m[3];
+    return [{ title: '', key: '', options: [{ label: w, send: w }, { label: '先等等', send: '先等等' }] }];
+  }
+  return [];
+}
 const BOLD_ITEM = /^(?:[-*•]\s+)?\*\*([^*]{1,30})\*\*(?:\s*[（(][^）)\n]{1,40}[)）])?\s*[：:]/;
 // 按钮上不露 Markdown 记号；发出去的话也不带加粗的星号（反引号留着，对话里会排成代码）。「（**推荐**）」跟「（推荐）」一样认
 function quickRepliesFor(raw) {
@@ -786,7 +874,8 @@ function quickRepliesFor(raw) {
   // 「选项 A（推荐）：…」「1. **方案 A（推荐）｜名称**」写成「A（推荐）：…」：字母才是编号，外层序号和加粗去掉
   const OPT = /^(\s*)(?:[-*•]\s+|\d{1,2}[.、)）]\s+)?(?:\*\*)?\s*(?:选项|方案|option)\s*([A-E])\s*([（(][^）)]*[)）])?\s*(?:\*\*)?\s*[：:.、|｜—-]+\s*(.*)$/i;
   const rows = said.split('\n').map(l => { const m = OPT.exec(l); return m ? `${m[1]}- ${m[2]}${m[3] || ''}：${m[4].replace(/\*\*/g, '')}` : l; });
-  return findReplies(rows.join('\n')).map(g => ({ ...g, title: bare(g.title), options: g.options.map(o => ({ ...o, label: /[*`]/.test(o.label) ? cutLabel(bare(o.send).replace(/^选 (\w)：/, '$1. '), 30) : o.label, send: plain(o.send) })) }));
+  const found = findReplies(rows.join('\n'));
+  return (found.length ? found : replyWord(said)).map(g => ({ ...g, title: bare(g.title), options: g.options.map(o => ({ ...o, label: /[*`]/.test(o.label) ? cutLabel(bare(o.send).replace(/^选 (\w)：/, '$1. '), 30) : o.label, send: plain(o.send) })) }));
 }
 function findReplies(raw) {
   const txt = String(raw || '').trim();
@@ -798,6 +887,7 @@ function findReplies(raw) {
   if (SELF_TALK.test(rows.at(-1).t)) return [];
   const nested = nestedAsks(rows);
   if (nested) return nested;
+  if (askBeforePlan(rows)) return [{ title: '', key: '', options: [{ label: '可以，继续', send: '可以，继续' }, { label: '先等等', send: '先等等' }] }];
   const lines = rows.map((r, i) => ({ ind: r.ind, t: optLine(r.t, () => letteredList(rows, i)) }));
   const ASK = /[？?]|选哪|要哪一?[个种条套版]|哪一个|哪个好|哪一?种|哪一步|哪个编号|挑一版|回个?(?:数字|编号|序号)|选一个编号|选一项|需要你选|你选|二选一|三选一|选一下|挑一个|确认一下|(?:你|请你)?定一下|choose|which option|prefer/i;
   // 明说「要你定的问题 / 几件事要你定」、紧跟着编号列表的：这个列表就是要问的，后面再跟附注也认（取最后这样一段）
@@ -878,8 +968,10 @@ function findReplies(raw) {
       const letterOpts = entries.every(e => /^[A-E]$/.test(e.key)) && /[？?]/.test(before) && !batchConfirm;
       // 前一行在问、列表里标了一个推荐的，就是让人挑
       const recOne = /[？?]\s*$/.test(before) && entries.filter(e => REC_MARK.test(e.body)).length === 1;
-      const picked = recOne || (pa && !/[。！!]/.test(after.slice(0, pa.index))) || PICK.test(before) || letterOpts;
-      if (entries.length >= 2 && entries.length <= 6 && picked && !/哪几|哪些/.test(`${after}\n${before}`) && !TASKS.test(before)) {
+      // 前一行说只定一件事、列表里标了推荐的，同样是让人挑
+      const oneOf = before.search(ONE_OF) >= 0 && entries.filter(e => REC_MARK.test(e.body)).length === 1;
+      const picked = recOne || oneOf || (pa && !/[。！!]/.test(after.slice(0, pa.index))) || PICK.test(before) || letterOpts;
+      if (entries.length >= 2 && entries.length <= 6 && picked && !/哪几|哪些/.test(`${after}\n${before}`) && !TASKS.test(before.replace(ONE_OF, ''))) {
         const options = entries.map(e => {
           const lbl = titleOf(e.body.replace(REC_MARK, '')).trim();
           return lbl && { label: `${e.key}. ${lbl}`, send: `选 ${e.key}：${lbl}`, rec: REC_MARK.test(e.body) };
@@ -918,7 +1010,7 @@ function findReplies(raw) {
   const plainAsk = askLine.replace(/\*\*/g, '');
   const asks = asksOf(plainAsk);
   const finalConfirm = /^(?:(?:最后)?确认|final confirmation)\s*[：:]/i.test(plainAsk) && /[？?]\s*$/.test(masked(plainAsk)) && !OPEN.test(masked(plainAsk));
-  if ((asks.length && asks.every(isYesNo)) || finalConfirm) {
+  if ((asks.length && asks.every(isYesNo)) || finalConfirm || ASK_COLON.test(masked(plainAsk))) {
     if (asks.length && asks.every(q => RIGHT.test(q.m))) return [{ title: '', key: '', options: ynOptions(asks.at(-1).m) }];
     return [{ title: '', key: '', options: [
       { label: '可以，继续', send: '可以，继续' },
@@ -936,7 +1028,7 @@ function syncQuickReplies() {
   if (phase === 'run' || phase === 'ask' || pends.length) return;   // 刚答过、还没推回来的不再摆出来
   const last = items.at(-1);
   if (!last || last.k !== 'ai') return;
-  const groups = quickRepliesFor(last.text);
+  const groups = quickRepliesFor(dropIssue(last.text));
   if (!groups.length) return;
   if (qPicked.text !== last.text) qPicked = { text: last.text, picks: {}, own: {} };
   const sendText = async text => {
@@ -1050,9 +1142,13 @@ function addPending(text, at) {
 // 发一句：没回音不等于没送到，同一句再发时带原来的编号，电脑收过就不说第二遍；屏上已经出现了的，再发就是真要再说一遍
 let unsure = null;
 async function sendSaid(text) {
+  // Agent 没在运行：先重开，真起来了再发；还是起不来的话留在框里
+  if (down) { const up = new Promise(r => downWaits.push(r)); if (!stream && !joining) void join({ retry: true }); if (!(await up)) return new Response('{}', { status: 409 }); }
   const mid = unsure?.text === text && !items.some(x => x?.mid === unsure.mid) ? unsure.mid : `say-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
   const r = await post('api/agent/send', { text, mid }).catch(() => null);
   unsure = !r || r.status >= 500 ? { text, mid } : null;
+  // 回音丢了，但推送已经把这句带回来了：就是送到了，别把字放回框里让人再发一遍
+  if (unsure && items.some(x => x?.mid === mid)) { unsure = null; return new Response('{}'); }
   return r;
 }
 // 电脑收下了：去掉转圈，等推回来那条换掉
@@ -1500,6 +1596,39 @@ function clearVeil() { clearTimeout(veilTimer); veilTimer = 0; }
 // 等着的时候（打开、恢复、加载记录、重连）只转圈不写字：veil(WAIT)；出了事要用户点的才写字带按钮
 const WAIT = Symbol('wait');
 function veil(t, button, act) { clearVeil(); loadingVeil = false; const wait = t === WAIT; if (!wait) clearDisconnect(); coverText.textContent = wait ? '' : t; cover.hidden = false; cover.classList.toggle('wait', wait); coverBtn.hidden = !button; coverBtn.textContent = button || ''; coverBtn.onclick = act || null; }
+// —— Agent 起不来、自己退出了：不盖住整页，顶上一条写明原因、给「重新打开」；记录看得到，字照打，底下换一家也能点。
+// down：null 没事；{ why } 停在这儿等用户。点了、发了话、换了一家都会重开，起好了才收起来 ——
+const downBar = $('downbar');
+let down = null, downSwitch = false, downWaits = [];   // downWaits：等它起来再发的话
+const downEnd = up => { for (const f of downWaits.splice(0)) f(up); };
+function setDown(why) {
+  down = { why: String(why || '') };
+  clearDisconnect(); clearVeil(); loadingVeil = false; cover.hidden = true; syncing(false);
+  drawDown(); downEnd(false);
+  void fillFromArchive();
+}
+function clearDown(up = false) { down = null; downBar.hidden = true; downEnd(up); }
+function drawDown(opening = false) {
+  const why = down.why, [title, say, acts] = [downBar.querySelector('b'), downBar.querySelector('.downwhy'), downBar.querySelector('.downacts')];
+  title.textContent = why ? 'Agent 没在运行' : 'Agent 退出了';
+  say.textContent = why;
+  downBar.querySelector('.ring').hidden = !opening;
+  const again = el('button', '', opening ? '正在打开' : '重新打开');
+  again.type = 'button'; again.disabled = opening;
+  again.onclick = () => void join({ retry: true });
+  const ag = /claude/i.test(why) ? 'claude' : /codex/i.test(why) ? 'codex' : (tune?.agent || '');
+  const login = !opening && /登录过期|重新登录|还没登录/.test(why) && (ag === 'claude' || ag === 'codex');
+  acts.replaceChildren(...(login ? [loginBtn(ag, /还没登录/.test(why) ? '去登录' : '重新登录')] : []), again);
+  downBar.hidden = false;
+}
+// 起不来时那一头给不出记录、这台设备上也没存过：从平台档案取最近一段画上
+async function fillFromArchive() {
+  if (talked() || !TALK) return;
+  const j = await fetch(`/api/chat/older?id=${encodeURIComponent(TALK)}&before=${Date.now() + 1}&limit=50`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (!down || talked() || !Array.isArray(j?.items) || !j.items.length) return;
+  items = [...j.items, ...items]; itemsFrom = 0;
+  drawAll();
+}
 function veilSoon(ms = 300, { keepDraft = false } = {}) { clearVeil(); veilTimer = setTimeout(() => { veilTimer = 0; if (keepDraft && hasDraft()) return; veil(WAIT); }, ms); }
 let stream = null, joined = 0, retryTimer = 0, joinSeq = 0, joining = false;
 function disconnect() {
@@ -1515,18 +1644,22 @@ async function join(extra = {}) {
   disconnect();
   if (hidden()) return;
   if (/^local-/.test(params.get('id') || '')) { clearDisconnect(); clearVeil(); cover.hidden = true; return; }   // 电脑上还没有这一段
+  // 起不来时换了一家，外壳叫接上：算用户点的重开，不受上一家连着失败的限制
+  if (downSwitch) { downSwitch = false; extra = { ...extra, retry: true }; }
   const seq = joinSeq;
   joining = true;
   // 延迟 300ms 再盖遮罩：命中内存或本地缓存时秒开不闪烁
   // 已经画着存在这台设备上的记录，或输入框已有未发草稿/附件/待发项：不盖遮罩，连上了原地换成最新的
-  if (!extra.quiet && !items.length && !hasDraft()) veilSoon(300, { keepDraft: true });
+  if (down) drawDown(true);
+  else if (!extra.quiet && !items.length && !hasDraft()) veilSoon(300, { keepDraft: true });
   syncing(true);
   // 以前接上过的多半还开着：不等「打开」回来就先接，慢网上省一个来回
-  if (joined > 0 && !extra.take && !extra.retry) connect(seq, extra);
+  if (joined > 0 && !down && !extra.take && !extra.retry) connect(seq, extra);
   let r;
-  try { r = await post('api/open', { page: 'chat', bg: true, ...extra }); } catch { if (seq === joinSeq) { joining = false; if (!hidden()) { markDisconnect(); scheduleJoin(2000, extra); } } return; }
+  try { r = await post('api/open', { page: 'chat', bg: true, ...extra }); } catch { if (seq === joinSeq) { joining = false; clearDown(); if (!hidden()) { markDisconnect(); scheduleJoin(2000, extra); } } return; }
   if (seq !== joinSeq || hidden()) { if (seq === joinSeq) joining = false; return; }
   if (!r.ok && stream) { stream.close(); stream = null; }
+  if (!r.ok) clearDown();   // 还是起不来的下面再写上；别的情形各有各的提示
   if (r.status === 409) {
     const j = await r.json().catch(() => ({}));
     if (seq !== joinSeq || hidden()) { if (seq === joinSeq) joining = false; return; }
@@ -1537,7 +1670,7 @@ async function join(extra = {}) {
   }
   // 清单里没有这段（别处归档了、旧书签）：说一声，不每两秒重开一次、一直显示「正在打开」
   if (r.status === 404 || r.status === 400) { joining = false; clearDisconnect(); return veil('这段对话已经不在了', '再试一次', () => join()); }
-  // 起不来：区分对话服务重启导致的瞬时 502/503（自动重连）与 Agent 真实启动失败（停下等用户点重试）；
+  // 起不来：区分对话服务重启导致的瞬时 502/503（自动重连）与 Agent 真实启动失败（停下，顶上一条写明原因、等用户点重新打开或换一家）；
   // 已经展示着本地缓存的聊天记录，或输入框里有未发草稿/附件/待发项时，不盖整屏遮罩；持续断连超 3 秒显示顶部温和提示
   if (r.status === 502) {
     const j = await r.json().catch(() => ({}));
@@ -1550,14 +1683,13 @@ async function join(extra = {}) {
       scheduleJoin(1500, extra);
       return;
     }
-    clearDisconnect();
-    return veil(j.error, '重新打开', () => join());
+    return setDown(j.why || j.error);
   }
   if (r.status === 503) {
     const j = await r.json().catch(() => ({}));
     if (seq !== joinSeq || hidden()) { if (seq === joinSeq) joining = false; return; }
     joining = false;
-    if (j.stuck) return veil('没能打开', '再试一次', () => join({ retry: true }));
+    if (j.stuck) return setDown(j.why || '连着几次没能打开');
     markDisconnect();
     if (!items.length && !hasDraft()) veil(WAIT);
     else if (hasDraft()) { clearVeil(); cover.hidden = true; }
@@ -1579,6 +1711,20 @@ function mergeTail(tail, from = 0) {
   for (let i = items.length - 1; i >= 0; i--) if (items[i]?.at === tail[0]?.at && JSON.stringify(items[i]) === key) return { next: items.slice(0, i).concat(tail), at: from - i };
   return { next: tail, at: from };
 }
+// 记录太长，电脑裁掉最早几条后整份重发：裁掉的挪进「更早的」、屏上一条不动，翻在上面看历史的人不被带走
+function keepPlace(next) {
+  const head = next[0], k = head ? items.findIndex(x => x && x.at === head.at && x.k === head.k && x.text === head.text) : -1;
+  if (k <= 0) return false;
+  if (shown >= k) shown -= k;
+  else {
+    const gone = items.slice(shown, k).filter(Boolean);
+    olderItems.push(...gone);
+    for (const it of gone) olderBox.append(view(it));
+    shown = 0;
+  }
+  olderAnchor = shownFirst = Number(next.find(x => Number(x?.at))?.at) || 0;
+  return true;
+}
 // 屏上还是旧的、正在取新的：顶上一条细进度条，取到就收。没连上时外壳另有离线提示
 let syncTimer = 0;
 function syncing(on) {
@@ -1596,28 +1742,33 @@ function connect(seq, extra) {
     if (m.op === 'reset') {
       clearDisconnect();
       clearVeil();
+      // 接上的是已经退出的那一段：还在开的等「打开」回来接新的，不然照退出了说
+      if (m.phase === 'gone') { es.close(); if (stream === es) stream = null; if (!joining) setDown(m.error); return; }
+      if (down && !m.warming) clearDown(true);
       // 收下了、重连后却还在问（服务重启过）：放开让人再答
       let stale = false;
       for (const [k, v] of answering) if (v.ok) { answering.delete(k); stale ||= m.items.some(x => x?.id === k && x.k === 'ask' && !x.done); }
       const { next, at } = mergeTail(m.items, m.from);
       const same = !stale && (extra.quiet || joined > 0) && JSON.stringify(next) === JSON.stringify(items);
+      const top = log.scrollTop, stay = !nearBottom() && keepPlace(next);
       items = next; itemsFrom = at; gotReset = true; syncing(false);
       // 重连拿到整份：服务器确认过的都在里面了；没确认的，最近几条里有同样的话也算到了
       for (const p of [...pends]) if (p.ok || items.slice(-20).some(x => x?.k === 'me' && sameSend(x.text, p.text))) dropPending(p);
       if (!same) drawAll();
+      if (stay) log.scrollTop = top;
       keepItems();
       takeRun(m); setPhase(m.phase, { checkWaiting: true }); showStuck(!!m.stuck);
       serverSwitching = m.switching || null;
       if (serverSwitching) localSwitching = null;
       showSwitching();
       // 首次加载旧会话且尚无本地缓存时，才提示「正在加载记录」；有缓存或新对话立刻展示
-      if (m.warming && !m.items.length && m.hasResume) { veil(WAIT); loadingVeil = true; }
+      if (m.warming && !m.items.length && m.hasResume && !down) { veil(WAIT); loadingVeil = true; }
       else cover.hidden = true;
       joined++;
       if (welcomeFailed) void loadWelcome();
       syncWelcome();
     }
-    else if (m.op === 'warm') { if (!m.warming) { clearVeil(); cover.hidden = true; } }
+    else if (m.op === 'warm') { if (!m.warming) { clearVeil(); cover.hidden = true; clearDown(true); } }
     else if (m.op === 'stuck') showStuck(m.stuck);
     else if (m.op === 'stopping') { stopping = !!m.stopping; setPhase(phase); }
     else if (m.op === 'switching') { serverSwitching = m.switching || null; localSwitching = null; showSwitching(); }
@@ -1634,7 +1785,7 @@ function connect(seq, extra) {
       if (fresh && m.item?.k === 'note' && /^换成 /.test(m.item.text || '')) window.parent.postMessage({ catbox: 'want-tune' }, '*');
     }
     // 没了：我们关的（换 Agent、换模型强度）立刻静默重连不弹遮罩；Agent 自己退出的停下来，点了再开（不然一直重开）
-    else if (m.op === 'phase') { takeRun(m); setPhase(m.phase); if (m.phase === 'gone') { showStuck(false); es.close(); if (stream === es) stream = null; if (m.closed) scheduleJoin(120, { quiet: true }); else { clearDisconnect(); veil(m.error || 'Agent 退出了', '重新打开', () => join()); } } }
+    else if (m.op === 'phase') { takeRun(m); setPhase(m.phase); if (m.phase === 'gone') { showStuck(false); es.close(); if (stream === es) stream = null; if (m.closed) scheduleJoin(120, { quiet: true }); else setDown(m.error); } }
   };
   es.onerror = () => {
     if (seq !== joinSeq) return;
@@ -1775,6 +1926,11 @@ function syncToBottom() {
   toBottom.hidden = !far;
 }
 log.addEventListener('scroll', syncToBottom, { passive: true });
+// 手机上弹出键盘、输入框变高，记录区变矮：原来停在最底下的还停在最底下，最后一句不被盖住
+let atEnd = true;
+log.addEventListener('scroll', () => { atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40; }, { passive: true });
+// 欢迎区是从头读的，不往底下带
+new ResizeObserver(() => { if (atEnd && !log.querySelector(':scope > .welcome')) log.scrollTop = log.scrollHeight; }).observe(log);
 toBottom.onclick = () => { log.scrollTop = log.scrollHeight; syncToBottom(); };
 new MutationObserver(() => requestAnimationFrame(syncToBottom)).observe(log, { childList: true, subtree: true });
 let sayH = 0;
@@ -2002,6 +2158,7 @@ window.addEventListener('online', () => {
   if (!offline) void retryBad();
   if (!offline && !hidden() && joined > 0 && !joining) void join({ quiet: true });
 });
+let lastSent = 0;   // 发送钮发出去马上就变成停止钮：连点两下的第二下不能把刚发的这句打断
 async function submit({ allowStop = false } = {}) {
   if (offline || LOCAL) { await laterSay(); return; }
   // 还在录音或在转文字：先停下、等字出来，再连同输入框里的一起发出去
@@ -2013,14 +2170,14 @@ async function submit({ allowStop = false } = {}) {
   if (attached.some(a => !a.file && !a.bad)) { sendAfterUp = true; setPhase(phase); return; }
   if (attached.some(a => a.bad && !a.src)) { alert('有附件没传上去，先把它拿掉再发'); return; }
   if (attached.some(a => a.bad)) { void retryBad(); return; }
-  if (!said && !held.length && !skill) { if (allowStop && (phase === 'run' || phase === 'ask')) void askStop(); return; }
+  if (!said && !held.length && !skill) { if (allowStop && Date.now() - lastSent > 800 && (phase === 'run' || phase === 'ask')) void askStop(); return; }
   // 选了技能：/名字（Codex 是 $名字）排在话前面
   const lead = [skill ? `${skillLead()}${skill}` : '', said].filter(Boolean).join(' ');
   // 贴的图、PDF、文件跟在话后面写路径：哪家 Agent 都能自己去读（命令行本身收不了图的也一样）
   const full = [lead, ...held.map(a => `（贴了${a.kind === 'image' ? '一张图' : a.kind === 'pdf' ? '一个 PDF' : '一个文件'}：${a.file}）`)].filter(Boolean).join('\n');
   const kept = attached;
   const sentFiles = held.map(a => ({ file: a.file, kind: a.kind, name: a.name }));
-  const sent = Date.now();
+  const sent = lastSent = Date.now();
   keepSaid(lead); ring = null;
   flying.push(...kept);   // 没发成要放回来，预览图先留着
   text.value = ''; attached = []; drawPics(); skillPick = ''; drawChip(); hideSlash();
@@ -2042,10 +2199,15 @@ async function submit({ allowStop = false } = {}) {
     saveDraft(text.value.trim() ? { text: text.value, at: Date.now(), sent } : null);
     // 电脑回了话说不行的，说出原因；没连上的（没回应）照旧只把话放回来
     if (r) { const j = await r.json().catch(() => null); alert(j?.error || '没能发出去，请再试一次'); }
-    else setTimeout(() => { if (!leaving) alert('没发出去，字放回输入框了'); }, 300);   // 刷新、关页把请求打断的不算：弹框会卡住离开
+    else setTimeout(() => { if (!leaving && (!said || text.value.includes(said))) alert('没发出去，字放回输入框了'); }, 300);   // 刷新、关页把请求打断的不算：弹框会卡住离开
   }   // 没回音不等于没送到：留着记号，对话里真出现了这句再清
 }
-form.onsubmit = e => { e.preventDefault(); submit({ allowStop: true }); };
+form.onsubmit = e => {
+  e.preventDefault();
+  // 手机上弹层的「确认」正压在发送钮上：连点两下，第二下落到发送钮，不能把框里的话发出去或打断
+  if (phone && e.submitter === go && Date.now() - popShut < 400) return;
+  submit({ allowStop: true });
+};
 // 手机上点发送：按下那一刻别让输入框失焦。失焦会先收键盘、整页跟着跳，手指抬起时已经不在按钮上，这一下就落空了，得点好几次
 go.addEventListener('pointerdown', e => { if (document.activeElement === text) e.preventDefault(); });
 // 回车送出，Shift+回车换行。输入法拼字时的回车是选字：以 compositionstart/end 为准（Mac 应用里有的输入法不拼字时回车也报 229）
@@ -2078,7 +2240,7 @@ const keepSaid = s => {
   while (list.length > 1 && list.reduce((n, x) => n + x.text.length, 0) > SAID_ALL) list.shift();
   try { localStorage.setItem(saidKey, JSON.stringify(list)); } catch { /* 存不了就算了 */ }
 };
-const BY_PLATFORM = /^(?:【(?:执行待办|待议讨论|跨对话消息|推送远端|平台)|⚠️|（「[^」]+」那段对话打不开|对话服务已经按你刚才的命令重启好了|CatBox 刚才重启了|额度应该恢复了，接着|试一下额度恢复了没有|已换成 .+接着刚才没做完的事|.+额度用完了，换成 .+接着做|接着做。$|这是从上一个 Agent 交接过来的对话|这段对话中间交给别的 Agent 做了一段)/;
+const BY_PLATFORM = /^(?:【(?:定时任务「|执行待办|待议讨论|跨对话消息|跨对话回复|推送远端|平台)|⚠️|（「[^」]+」那段对话打不开|对话服务已经按你刚才的命令重启好了|CatBox 刚才重启了|额度应该恢复了，接着|试一下额度恢复了没有|已换成 .+接着刚才没做完的事|.+额度用完了，换成 .+接着做|接着做。$|这是从上一个 Agent 交接过来的对话|这段对话中间交给别的 Agent 做了一段)/;
 // 每个 { text, skill }：带技能的拆成标签和正文，发的时候按现在的 Agent 重新拼
 const saidOf = s => { const head = skillHead(s); return head ? { text: head.rest, skill: head.name } : { text: s, skill: '' }; };
 const same = (a, b) => a.text === b.text && a.skill === b.skill;
@@ -2196,6 +2358,7 @@ function choose(want) {
     const wins = cached.byModel?.[want.model]?.length ? cached.byModel[want.model] : (cached.windows || []);
     drawUsage(wins, !!cached.authNeeded, want.agent);
   } else waitUsage();
+  downSwitch = !!down;
   window.parent.postMessage({ catbox: 'pick', ...want }, '*');
 }
 // 换厂商：用最近在任意对话确认的模型和强度，没选过用第一个模型
@@ -2337,9 +2500,10 @@ document.addEventListener('pointerout', e => { const r = e.target.closest?.('[da
 // 厂商、模型用自己画的菜单：<select> 留着存选项和选中的（藏起来），上面盖一个按钮，点开往上弹一列，高度用满输入框上面的空间
 const pop = el('div', 'menu'); pop.setAttribute('role', 'listbox'); pop.hidden = true; document.body.append(pop);
 const popback = $('popback');
-let popFor = null;
+let popFor = null, popShut = 0;
 function closePop(back) {
   if (pop.hidden) return;
+  popShut = Date.now();
   pop.hidden = true;
   pop.classList.remove('mpicker');
   pop.style.minWidth = '';
@@ -2489,12 +2653,8 @@ function openModelDialog(anchorBtn) {
   dialogTouched = false;
   dialogDraft = freshDraft();
 
-  if (!allUsageLoaded) {
-    window.parent?.postMessage({ catbox: 'want-all-usage' }, '*');
-  } else {
-    // 后台刷新多厂商余额缓存（不阻塞弹窗打开）
-    window.parent?.postMessage({ catbox: 'want-all-usage' }, '*');
-  }
+  // 要各家的余额；读过的在后台刷新，不挡弹窗打开
+  window.parent?.postMessage({ catbox: 'want-all-usage' }, '*');
 
   const agents = [...new Map(tune.models.map(x => [x.agent, x.group])).entries()];
   // 按当前已启用选项里三栏的最大行数锁定列表高度：既不留多余空白，切厂商也不跳动
@@ -2635,13 +2795,14 @@ window.addEventListener('message', e => {
   if (d?.catbox === 'ahead') { takeAhead(d); return; }
   if (d?.catbox === 'outbox') { drawHeld(); return; }
   if (d?.catbox === 'active') { if (d.on) { syncActive(); void loadWaiting(); } else disconnect(); return; }
-  if (d?.catbox === 'speech' && d.text) { insertAtCursor(String(d.text)); return; }
   if (d?.catbox === 'draft' && d.text) { fillDraft(String(d.text)); return; }
   if (d?.catbox === 'incoming-share' && d.payload) { acceptIncomingShare(d.payload); return; }
   if (d?.catbox === 'slash' && Array.isArray(d.skills)) { slashSkills = d.skills.filter(x => x && typeof x.name === 'string').map(x => ({ name: x.name, description: String(x.description || ''), own: !!x.own })); if (slashEditing && document.activeElement === text) drawSlash(); const names = JSON.stringify(slashSkills.map(x => x.name)); if (names !== slashNames) { slashNames = names; if (items.some(x => x?.k === 'me')) drawKeep(); } return; }
   if (d?.catbox === 'all-usage' && d.byAgent && typeof d.byAgent === 'object') { allUsageByAgent = freshBook(d.byAgent); allUsageLoaded = true; dialogRender?.(); return; }
   if (d?.catbox === 'usage' && tune && d.agent === tune.agent && d.model === tune.model && Array.isArray(d.windows)) { usageBy = d.byModel && typeof d.byModel === 'object' ? freshBook({ x: { byModel: d.byModel } }).x.byModel : {}; imageBy = d.imageBy && typeof d.imageBy === 'object' ? freshImgBook(d.imageBy) : {}; allUsageByAgent[d.agent] = { windows: freshWins(d.windows), byModel: usageBy, authNeeded: !!d.authNeeded }; drawUsage(d.windows, !!d.authNeeded); dialogRender?.(); return; }
   // 外壳换完了、现在的配置却没读到：放开按钮，留着手上的
+  // 起不来时换了一家：换好了外壳会叫这一页接上，没换成就退回原来那家再开一次
+  if (downSwitch && (d?.catbox === 'pick-over' || d?.catbox === 'tune')) { downSwitch = false; if (down && !stream && !joining && !hidden()) void join({ quiet: true, retry: true }); }
   if (d?.catbox === 'pick-over') { localSwitching = null; showSwitching(); for (const b of [vendorBox, modelBox]) b.disabled = false; if (tune) drawPick(); return; }
   if (d?.catbox !== 'tune' || !Array.isArray(d.models)) return;
   applyTune(d);
@@ -3001,6 +3162,13 @@ for (const area of [log, pics]) {
   area?.addEventListener('click', e => {
     const img = e.target.closest?.('img.pic, .thumb img, .pic img');
     if (img?.src) { e.preventDefault(); openViewer(img.src); return; }
+    // 指着这台电脑上网页文件的网址（/raw/…）：交给外壳在系统浏览器里打开，手机 App 里直接点会把整个外壳换走
+    const raw = e.target.closest?.('a[href*="/raw/"]');
+    if (raw && window.parent && window.parent !== window && (raw.origin === location.origin || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(raw.origin)) && /^\/raw\/[^/]+\/.+\.html?$/i.test(raw.pathname)) {
+      e.preventDefault();
+      window.parent.postMessage({ catbox: 'popup', out: true, title: raw.textContent.trim(), url: raw.pathname + raw.search }, '*');
+      return;
+    }
     const fl = e.target.closest?.('a.filelink, .thumb.doc[data-file]');
     if (fl?.dataset.file) {
       e.preventDefault();

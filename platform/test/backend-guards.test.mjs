@@ -128,7 +128,7 @@ function relayRig(home, state, opts = {}) {
     ensure: async id => (id === 'a' && state.down ? { ok: false, status: 503 } : { ok: true, kind: 'chat' }),
     term: async (api, o = {}) => {
       if (api === 'sessions') return js({ sessions: [{ id: 'b', phase: state.done ? 'done' : 'run' }] });
-      if (api === 'agent/snapshot') return js({ items: state[o.id] });
+      if (api === 'agent/snapshot') return o.id === 'b' && state.shut ? { ok: false, status: 404 } : js({ items: state[o.id] });
       if (api === 'agent/send') { state[o.id].push({ k: 'me', text: o.body.text, at: Date.now() }); if (o.id === 'a' && state.lost) { state.lost = false; return null; } return js({}); }
       return null;
     },
@@ -177,6 +177,17 @@ test('跨对话结果送进去了但没得到回话：不再送第二遍；一�
     await until(() => !openBook(home2).length, '作罢后划掉');
     assert.equal(s2.a.length, 0);
   } finally { r2.stopAll(); }
+});
+
+test('跨对话派的活做到一半对方被归档：回话照实说没做完，不说对方已完成', async t => {
+  const home = temp(t), state = relayState(), relay = relayRig(home, state);
+  try {
+    await relay.send({ from: 'a', to: 'b', text: '干活', force: true });
+    state.nodes = state.nodes.slice(0, 1); state.shut = true;
+    await until(() => state.a.length, '回一句');
+    assert.match(state.a[0].text, /归档或删掉了，这件事可能没做完/);
+    assert.doesNotMatch(state.a[0].text, /对方已完成/);
+  } finally { relay.stopAll(); }
 });
 
 test('跨对话任务等太久：回一句还没做完；停着的时候做完的不当成超时，对方没了的照实说', async t => {
@@ -363,4 +374,58 @@ test('待办配图：.local 里的拷进来；不给看的、没有的、不是�
   rmSync(path.join(dir, 'in.png'));
   const [edited] = await dev.mutateTodo({ id: 'demo', action: 'edit', itemId: it.id, text: '改了', images: it.images });
   assert.equal(edited.images.length, 2);
+});
+
+test('跨对话转发跳数由平台接着数：转到第 4 手拒掉，回话回来不清零，用户自己开口从头数', async t => {
+  const home = temp(t), state = { a: [], b: [], c: [], d: [], e: [], done: [] };
+  const chat = {
+    ensure: async () => ({ ok: true, kind: 'chat' }),
+    term: async (api, o = {}) => {
+      if (api === 'sessions') return js({ sessions: ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, phase: state.done.includes(id) ? 'done' : 'run' })) });
+      if (api === 'agent/snapshot') return o.id === 'b' && state.shut ? { ok: false, status: 404 } : js({ items: state[o.id] });
+      if (api === 'agent/send') { state[o.id].push({ k: 'me', text: o.body.text, at: Date.now() }); return js({}); }
+      return null;
+    },
+  };
+  const nodes = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, name: `对话${id}`, dir: `/${id}` }));
+  const relay = createRelay({ home, tree: { nodes: async () => nodes }, talks: { all: async () => ({}) }, chat, pollMs: 5, retryMs: 10, notify: () => {} });
+  const pass = (from, to, extra = {}) => relay.send({ from, to, text: '接着办', force: true, callback: false, ...extra });
+  try {
+    await pass('a', 'b');
+    await pass('b', 'c');
+    await pass('c', 'd');
+    await assert.rejects(() => pass('d', 'e'), /超过最大跳数/);
+    assert.equal(state.e.length, 0);
+    // c 派给 e 一件要回话的：回话回到 c，c 还在第 2 跳上，再转两手就到头
+    await pass('c', 'e', { callback: true });
+    state.e.push({ k: 'ai', text: '办好了' });
+    state.done.push('e', 'c');
+    await until(() => state.c.some(x => x.text.startsWith('【跨对话回复')), '回话送到');
+    state.done.length = 0;
+    await pass('c', 'd');
+    await assert.rejects(() => pass('d', 'e'), /超过最大跳数/);
+    // 用户自己开口、或没在干活时（定时任务、脚本代发）从头数
+    state.d.push({ k: 'me', text: '帮我转一下' });
+    await pass('d', 'a');
+    state.done.push('a');
+    state.a.push({ k: 'me', text: state.d.find(x => x.text.startsWith('【跨对话消息')).text });
+    await pass('a', 'b');
+    assert.match(state.b.at(-1).text, /】（第 1 跳）\n/);
+  } finally { relay.stopAll(); }
+});
+
+test('待办、定时文件坏了：接口报出是哪段对话，不当成空的', async t => {
+  const top = temp(t), dir = path.join(top, 'demo');
+  put(path.join(dir, '.catbox', 'todos.json'), '{"items":[');
+  put(path.join(dir, '.catbox', 'schedules.json'), '[{');
+  const node = { id: 'demo', name: '示例', dir }, tree = { nodes: async () => [node], find: async id => (id === 'demo' ? node : null) };
+  const get = async (handler, url) => { let got; await handler.handle({ req: { method: 'GET' }, url: new URL(url, 'http://x'), send: (_s, v) => { got = v; } }); return got; };
+  const dev = createDev({ home: path.join(top, 'runtime'), selfDir: top, tree, chat: null, todoFile: path.join(top, 'self.json') });
+  for (const q of ['id=demo', 'id=demo&scope=1']) {
+    const got = await get(dev, `/api/dev/todos?${q}`);
+    assert.deepEqual([[...got.todos], got.todosBroken], [[], [{ id: 'demo', name: '示例' }]], q);
+  }
+  const s = createSchedules({ home: top, tree, chat: null, notify: () => {}, alerts: { report: async () => {} } });
+  const got = await get(s, '/api/schedules?id=demo');
+  assert.deepEqual([got.tasks, got.broken], [[], [{ id: 'demo', name: '示例' }]]);
 });

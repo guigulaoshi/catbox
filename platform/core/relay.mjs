@@ -3,6 +3,7 @@
 //   GET  /api/talk/list                        列出全部项目对话（id、名字、父级、Agent、当前状态）
 //   GET  /api/talk/read?id=<编号或名字>&limit=8 只读查看目标最近记录（在线读实时快照，休眠读本地缓存，不叫醒目标）
 //   POST /api/talk/send                        { from, to, text, wait?, callback?, timeoutSec?, force?, hops? }
+// 转发跳数由平台自己算：发起方正在处理一条别的对话发来的消息（消息头上写着第几跳），它再发就接着数，超过 MAX_HOPS 拒掉。
 //   GET  /api/talk/relays                      查看最近跨对话派发记录与状态
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -19,6 +20,8 @@ const RETRY_MAX = 30 * 60e3, GIVE_UP_MS = 24 * 3600e3;
 const safeId = id => String(id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_');
 const firstLine = s => String(s || '').replace(/\r/g, '').split('\n').map(l => l.trim()).find(Boolean)?.slice(0, 160) || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const HOP_HEAD = /^【跨对话(?:消息|回复) #\w+ 来自[^\n]*】（第 (\d+) 跳）(?:\n|$)/;
+const hopNote = n => (n > 0 ? `（第 ${n} 跳）` : '');
 
 const macNotify = (title, text) => {
   if (process.env.CATBOX_STAGING || process.env.CATBOX_TEST === '1') return;
@@ -69,15 +72,12 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
   async function list() {
     const [nodes, live, book] = await Promise.all([tree.nodes(), liveSessions(), talks.all()]);
     // 无痕对话不列：别的对话的 Agent 不该顺手看到它；知道准确编号的照样能读、能发
-    return nodes.filter(n => !n.missing && !n.hidden).map(n => ({
-      id: n.id,
-      name: n.name,
-      parent: n.parent,
-      dir: n.dir,
-      agent: live.get(n.id)?.agent || book[n.id]?.agent || '',
-      phase: live.get(n.id)?.phase || '',
-      ...(n.welcome ? { welcome: n.welcome } : {}),
-    }));
+    return nodes.filter(n => !n.missing && !n.hidden).map(n => {
+      const agent = live.get(n.id)?.agent || book[n.id]?.agent || '';
+      // model、effort：这段给这个 Agent 选的模型和强度（没选是空的）；模板服务替这段对话叫 Agent 时照它
+      const { model = '', effort = '' } = book[n.id]?.tunes?.[agent] || {};
+      return { id: n.id, name: n.name, parent: n.parent, dir: n.dir, agent, model, effort, phase: live.get(n.id)?.phase || '', ...(n.welcome ? { welcome: n.welcome } : {}) };
+    });
   }
 
   async function snapshotOf(id) {
@@ -97,6 +97,16 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
       }
     }
     return { live: false, agent: '', items: [] };
+  }
+
+  // 这段对话手头这一轮是第几跳：正在干活时看它最后收到的那条消息；用户自己发的、没在干活的（定时任务、脚本代发）从头数。
+  // 只看在线记录：缓存和档案里的旧消息说明不了现在这次发送。
+  async function depthOf(id) {
+    if ((await liveSessions()).get(id)?.phase !== 'run') return 0;
+    const snap = await snapshotOf(id);
+    if (!snap.live) return 0;
+    const last = snap.items.filter(x => x?.k === 'me').pop();
+    return Number(HOP_HEAD.exec(String(last?.text || ''))?.[1]) || 0;
   }
 
   async function read(want, limit = 8) {
@@ -135,12 +145,18 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
       const [live, r] = await Promise.all([liveSessions(), chat.term('agent/snapshot', { id: targetId }).catch(() => null)]);
       const phase = live.get(targetId)?.phase || '';
       if (phase) lastPhase = phase;
-      if (r?.status === 404) return { done: true, ok: true, phase: 'gone', reply: lastReply, note: '目标对话已关闭，结果在对话记录里' };
+      // 对方的会话收掉了：对话本身被归档、删掉的照实说没做完；对话还在的从记录里取最后那句
+      if (r?.status === 404 || phase === 'gone') {
+        const nodes = await tree.nodes().catch(() => null);
+        if (nodes && !nodes.some(n => n.id === targetId && !n.missing)) return { done: true, ok: false, phase: 'gone', reply: '', error: `对方对话已经归档或删掉了，这件事可能没做完${lastReply ? `；对方最后说到：${lastReply}` : ''}` };
+        const kept = extractReply((await snapshotOf(targetId)).items, mark).reply || lastReply;
+        return { done: true, ok: !!kept, phase: 'gone', reply: kept, error: kept ? '' : '目标对话已关闭，结果在对话记录里' };
+      }
       const j = r?.ok ? await r.json().catch(() => null) : null;
       const got = j && Array.isArray(j.items) ? extractReply(j.items, mark) : { found: false, reply: '', lastNote: '' };
       if (got.reply) lastReply = got.reply;
       if (phase === 'ask') return { done: true, ok: false, phase: 'ask', reply: lastReply, error: '目标对话正在等待用户确认' };
-      if (phase === 'error' || phase === 'gone') return { done: true, ok: !!lastReply, phase, reply: lastReply, error: lastReply ? '' : (got.lastNote || '目标对话异常结束') };
+      if (phase === 'error') return { done: true, ok: !!lastReply, phase, reply: lastReply, error: lastReply ? '' : (got.lastNote || '目标对话异常结束') };
       if ((phase === 'done' || phase === 'idle') && (lastReply || now() - startedAt >= graceMs)) return { done: true, ok: true, phase, reply: lastReply };
       if (now() - startedAt >= maxMs) break;
       await sleep(pollMs);
@@ -149,11 +165,12 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
   }
 
   // 把结果送回发起方；送到了回 true
-  async function deliverReply({ tag, from, to, toName, startedAt, result }) {
+  async function deliverReply({ tag, from, to, toName, startedAt, result, hops = 1 }) {
     const head = `【跨对话回复 #${tag} 来自「${toName}」（id: ${to}）】`;
     const body = result.reply || (result.error ? `（未能顺利完成：${result.error}）` : '（对方已完成，详细内容可在对方对话中查看）');
     const msg = [
-      head,
+      // 回话回到发起方：它还在派这件事时的那一层，不因为收了回话就从头数
+      `${head}${hopNote(hops - 1)}`,
       '（这是此前跨对话派发任务的回传结果；除非用户另行要求，无需再反向回复对方）',
       '',
       result.timeout ? ['（还没做完，不再等了，结果看对方对话）', ...(result.reply ? ['对方目前说到：', result.reply] : [])].join('\n') : body,
@@ -257,9 +274,6 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
   async function send({ from = '', to = '', text = '', wait = false, callback, timeoutSec = 180, force = false, hops = 0 } = {}) {
     const clean = String(text || '').trim().slice(0, MAX_TEXT);
     if (!clean) throw Object.assign(new Error('消息内容不能为空'), { status: 400 });
-    const hopCount = Math.max(0, Number(hops) || 0);
-    if (hopCount >= MAX_HOPS) throw Object.assign(new Error(`跨对话转发超过最大跳数（${MAX_HOPS}）`), { status: 400 });
-
     const target = await resolveNode(to);
     if (target.missing) throw Object.assign(new Error(`「${target.name}」目录不存在`), { status: 400 });
     const fromStr = String(from || '').trim();
@@ -267,6 +281,9 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     if (fromNode && fromNode.id === target.id) throw Object.assign(new Error('不能给自己发跨对话消息'), { status: 400 });
     // 发起方写错了编号还要回话：回话没处送，对方干完了这边一直等；不要回话的（callback: false）from 可以只是个落款
     if (fromStr && !fromNode && callback !== false && !wait) throw Object.assign(new Error(`没有找到发消息的对话「${fromStr}」：from 写这段对话自己的编号；不用回话就传 callback: false`), { status: 400 });
+
+    const hopCount = Math.max(Number(hops) || 0, fromNode ? await depthOf(fromNode.id) : 0);
+    if (hopCount >= MAX_HOPS) throw Object.assign(new Error(`跨对话转发超过最大跳数（${MAX_HOPS}）`), { status: 400 });
 
     // 先检查目标是否正停在等用户确认或正在忙
     const liveBefore = await liveSessions();
@@ -282,7 +299,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const fromTag = fromNode ? `（id: ${fromNode.id}）` : '';
     const mark = `【跨对话消息 #${tag} 来自「${fromLabel}」`;
     const prompt = [
-      `${mark}${fromTag}】`,
+      `${mark}${fromTag}】${hopNote(hopCount + 1)}`,
       '对方通过 CatBox 跨对话接口发来协作请求：请直接按要求处理并给出清晰答复，不要反复追问确认；完成后第一行写一句话结论。',
       '',
       clean,

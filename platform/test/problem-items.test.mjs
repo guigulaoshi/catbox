@@ -73,3 +73,17 @@ test('报崩溃的话跟界面语言走', async () => {
   assert.doesNotMatch(got[0].text + got[0].title + got[0].ask, /[\u4e00-\u9fff]/);
   assert.match(got[0].text, /Log: main\.log/);
 });
+
+test('Agent 自己开工的待办标成进行中：记下谁在做，再点执行不会重复发', async t => {
+  const { dev, sent, list } = await desk(t);
+  const [it] = await dev.mutateTodo({ id: 'demo', action: 'add', text: '整理目录' });
+  await dev.mutateTodo({ id: 'demo', from: 'demo', action: 'status', itemId: it.id, status: 'doing' });
+  assert.deepEqual([(await list())[0].status, (await list())[0].runBy], ['doing', 'demo']);
+  const again = await dev.runTodos({ id: 'demo', itemIds: [it.id] });
+  assert.deepEqual([again.status, again.error], [400, '选的待办已经在做了']);
+  assert.deepEqual(sent, []);
+  await dev.mutateTodo({ id: 'demo', action: 'status', itemId: it.id, status: 'todo' });
+  assert.equal((await list())[0].runBy, undefined);
+  assert.equal((await dev.runTodos({ id: 'demo', itemIds: [it.id] })).status, 200);
+  assert.equal(sent.length, 1);
+});

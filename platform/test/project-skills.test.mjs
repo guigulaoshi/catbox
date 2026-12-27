@@ -1,7 +1,7 @@
 // 「系统 › 技能」：一个项目用到的技能沿继承链收集（应用本身、应用私有、依赖的共享技能、项目自己的），文件只许读技能目录里的 .md。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createSkills } from '../core/skills.mjs';
@@ -54,4 +54,35 @@ test('对话框打「/」：列项目（含上级）.claude/skills 与用户级�
     assert.deepEqual(got.map(x => [x.name, x.own]), [['video-cut', true], ['publish', true], ['check-inbox', false]]);
     assert.equal(got[1].description, '发布到 各平台');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('对话挂的模板技能跟着模板变：新加的私有技能挂上，撤掉模板后收掉', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-chatskills-'));
+  const templatesDir = path.join(top, 'templates'), chat = path.join(top, 'chat');
+  const put = async (f, s) => { await mkdir(path.dirname(f), { recursive: true }); await writeFile(f, s); };
+  try {
+    await put(path.join(templatesDir, 'demo', 'template.json'), '{"name":"demo"}');
+    await put(path.join(templatesDir, 'demo', 'skills', 'one', 'SKILL.md'), '---\nname: one\n---\n');
+    await mkdir(chat, { recursive: true });
+    const s = createSkills({ skillsDir: path.join(top, 'skills'), templatesDir, tree: { nodes: async () => [] }, home: top });
+    const has = id => lstat(path.join(chat, '.claude', 'skills', id)).then(() => true, () => false);
+    await s.syncChatSkills(chat, 'demo');
+    assert.equal(await has('one'), true);
+    await put(path.join(templatesDir, 'demo', 'skills', 'two', 'SKILL.md'), '---\nname: two\n---\n');
+    await s.syncChatSkills(chat, 'demo');
+    assert.equal(await has('two'), true, '新加的私有技能挂上');
+    await s.syncChatSkills(chat, '');
+    assert.deepEqual([await has('one'), await has('two')], [false, false], '撤了模板就收掉');
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('两次共享技能同步撞在一起：都做完，不因为链接已经建好而中断', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-skillsync-'));
+  try {
+    for (const n of ['a', 'b', 'c']) { await mkdir(path.join(top, 'skills', n), { recursive: true }); await writeFile(path.join(top, 'skills', n, 'SKILL.md'), `---\nname: ${n}\n---\n`); }
+    const s = createSkills({ skillsDir: path.join(top, 'skills'), tree: { nodes: async () => [] }, home: path.join(top, 'home') });
+    const got = await Promise.all([s.sync(), s.sync()]);
+    assert.equal(got[0].synced, got[1].synced);
+    for (const n of ['a', 'b', 'c']) assert.ok(await lstat(path.join(top, 'home', '.claude', 'skills', n)));
+  } finally { await rm(top, { recursive: true, force: true }); }
 });

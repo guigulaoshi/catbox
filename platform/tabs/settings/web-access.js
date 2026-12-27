@@ -1,4 +1,5 @@
 // 设置 › 连接 › 网页版：在本机壳 App 里开启后提供固定连接地址与访问密码，支持一键复制、重置密码与关闭。
+import { queued } from '../../web/queued.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const T = s => (window.catboxT ? window.catboxT(s) : s);
@@ -23,7 +24,8 @@ async function copyText(btn, text) {
 }
 
 let busy = false;
-export async function drawWebAccess() {
+export const drawWebAccess = queued(drawWebAccessOnce);
+async function drawWebAccessOnce() {
   const box = $('web-access'), acts = $('web-acts');
   if (!box || !acts) return;
   const info = await fetch('/api/devices/web').then(r => (r.ok ? r.json() : null)).catch(() => null);
@@ -31,9 +33,10 @@ export async function drawWebAccess() {
   const urls = Array.isArray(info.urls) ? info.urls : [];
   const enabled = !!info.enabled;
 
-  const update = async patch => {
+  const update = async (btn, patch) => {
     if (busy) return;
     busy = true;
+    btn.setAttribute('aria-busy', 'true');
     try {
       await post('/api/devices/web', patch);
     } catch (e) {
@@ -41,12 +44,13 @@ export async function drawWebAccess() {
     } finally {
       busy = false;
       await drawWebAccess();
+      btn.removeAttribute('aria-busy');
     }
   };
 
   if (!enabled) {
     const on = el('button', 'int-btn main', '开启'); on.type = 'button';
-    on.onclick = () => update({ enabled: true });
+    on.onclick = () => update(on, { enabled: true });
     acts.replaceChildren(on);
     const row = el('div', 'int-row dim');
     const infoCol = el('div', 'int-info');
@@ -62,7 +66,7 @@ export async function drawWebAccess() {
   copyAll.disabled = !urls.length || !info.password;
   copyAll.onclick = () => copyText(copyAll, `${urls[0]}\n${info.password}`);
   const off = el('button', 'int-btn', '停用'); off.type = 'button';
-  off.onclick = () => update({ enabled: false });
+  off.onclick = () => update(off, { enabled: false });
   acts.replaceChildren(copyAll, off);
 
   const rows = [];
@@ -108,7 +112,7 @@ export async function drawWebAccess() {
   const cpPw = el('button', 'int-btn', '复制'); cpPw.type = 'button';
   cpPw.onclick = () => copyText(cpPw, info.password);
   const reset = el('button', 'int-btn', '重置密码'); reset.type = 'button';
-  reset.onclick = () => update({ reset: true });
+  reset.onclick = () => update(reset, { reset: true });
   pwActs.append(cpPw, reset);
   pwRow.append(pwCol, pwActs);
   rows.push(pwRow);

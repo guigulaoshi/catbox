@@ -1,10 +1,10 @@
 // 无痕对话隐私增强回归：不撞名的 Claude memory 排除快照（撞名照旧备），彻底删除连同 Agent 附属记录一并清理
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { claudeProjectSlug, NO_BACKUP_MARK, snapshotPaths } from '../core/snapshot-plan.mjs';
+import { claudeProjectSlug, excludeArgs, NO_BACKUP_MARK, resticLiteral, snapshotPaths } from '../core/snapshot-plan.mjs';
 import { dropAgentFiles } from '../core/agent-files.mjs';
 import { createChats } from '../core/chats.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
@@ -71,7 +71,7 @@ test('无痕对话起 Claude 时关掉自动记忆（自己的、上级是无痕
     const nodes = [node('plain'), node('hidden', { hidden: true }), node('mark'), node('mark.kid')];
     for (const n of nodes) mkdirSync(n.dir, { recursive: true });
     writeFileSync(path.join(top, 'mark', NO_BACKUP_MARK), '');
-    const chats = createChats({ file: path.join(top, 'chats.json'), home: top, agents: { shell: async () => ({ id: 'claude', start: 'claude' }) },
+    const chats = createChats({ file: path.join(top, 'chats.json'), home: top, agents: { first: async () => ({ id: 'claude', sure: true }), shell: async () => ({ id: 'claude', start: 'claude' }) },
       tree: { find: async id => nodes.find(n => n.id === id), trail: async id => nodes.filter(n => n.id === id || id.startsWith(`${n.id}.`)) } });
     for (const n of nodes) await host.open(n.id, await chats.resolve(n.id));
     assert.deepEqual(envs, { plain: undefined, hidden: '1', mark: '1', 'mark.kid': '1' });
@@ -111,4 +111,21 @@ test('彻底删除无痕对话：Claude 与 Antigravity 同一会话编号的附
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('无痕对话漏网的两种：对话总目录是软链（Claude 按真实路径起记忆名）、目录名叫 tools / runtime 的只靠 hidden 标记', () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'catbox-incog-link-'));
+  try {
+    const root = path.join(top, 'CatBox'), home = path.join(top, 'home'), realChats = path.join(top, 'elsewhere'), chats = path.join(root, 'chats');
+    const put = (f, text = '') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); };
+    put(path.join(realChats, 'x', '.catbox', 'chat.json'), '{"id":"x"}');
+    for (const n of ['tools', 'runtime']) put(path.join(realChats, 'x', n, '.catbox', 'chat.json'), '{"id":"y","hidden":true}');
+    mkdirSync(root, { recursive: true });
+    symlinkSync(realChats, chats, process.platform === 'win32' ? 'junction' : 'dir');
+    const mem = path.join(home, '.claude', 'projects', claudeProjectSlug(realpathSync.native(path.join(realChats, 'x', 'tools'))), 'memory');
+    put(path.join(mem, 'MEMORY.md'), 'secret');
+    assert.ok(!snapshotPaths({ root, home }).includes(mem), '按真实路径起名的记忆也排除');
+    const excluded = excludeArgs(root, [realChats]);
+    for (const n of ['tools', 'runtime']) assert.ok(excluded.includes(resticLiteral(path.join(realChats, 'x', n))), n);
+  } finally { rmSync(top, { recursive: true, force: true }); }
 });

@@ -27,7 +27,7 @@ test('档案往前取：before 之前的最近几条，跨月份接得上', asyn
     assert.deepEqual([page2[0].text, page2.at(-1).text], ['第 20 句', '第 69 句'], '11 月和 12 月的接起来');
     const page3 = await a.recent('x', { before: page2[0].at, limit: 50 });
     assert.equal(page3.length, 20);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('/api/chat/older：从对话目录的档案取 before 之前的一页，说还有没有更早的；清空之前的不给', async () => {
@@ -53,7 +53,7 @@ test('/api/chat/older：从对话目录的档案取 before 之前的一页，说
       assert.deepEqual([j.items.length, j.more], [19, false], '清空之前的不给');
       assert.deepEqual(await get('id=nope&before=1'), { items: [], more: false });
     } finally { box.server.closeAllConnections?.(); box.server.close(); }
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('对话页只画最近一段：一打开只画最后 20 条，滑到顶先补手上的、画完了再取更早的，停在原来那条，取完不再取；条目整个换了就扔掉', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {

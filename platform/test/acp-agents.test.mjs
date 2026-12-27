@@ -38,14 +38,22 @@ test('没装的内置 Agent 不显示，自己加的照显示', async () => {
   assert.deepEqual((await agents.names()).map(a => a.id), ['claude', 'codebuddy', 'mine']);
 });
 
-test('只装 Codex 时：生图列表不泄露未装的 antigravity，默认 current 落到 codex', async () => {
+test('只装 Codex 时：生图列表不泄露未装的 antigravity，不报全局默认 Agent', async () => {
   let cfg = {}, r = null;
   const store = { read: async () => cfg, write: async v => { cfg = v; } };
   const agents = createAgents({ store, has: a => a.bin === 'codex', models: async () => ({}) });
   await agents.handle({ req: { method: 'GET' }, url: new URL('http://127.0.0.1/api/agents'), send: (_, v) => { r = v; } });
-  assert.equal(r.current, 'codex');
+  assert.equal(r.current, undefined);
+  assert.equal((await agents.first()).id, 'codex');
   assert.ok(!r.imageAgents.includes('antigravity'), '未装 antigravity 不出现在生图列表');
   assert.ok(r.imageAgents.includes('codex') && r.imageAgents.includes('local'));
+});
+
+test('云端 Agent 还没登录时，默认不落到装着的本地 Agent 上', async () => {
+  const agents = createAgents({ store: { read: async () => ({}), write: async () => {} }, has: a => ['claude', 'goose', 'codebuddy'].includes(a.bin), models: async () => ({}) });
+  assert.deepEqual(await agents.first(async id => id !== 'claude'), { id: 'claude', sure: false });
+  const both = createAgents({ store: { read: async () => ({}), write: async () => {} }, has: a => ['claude', 'agy'].includes(a.bin), models: async () => ({}) });
+  assert.deepEqual(await both.first(async () => false), { id: 'claude', sure: false }, '都没登录时给有登录钮的');
 });
 
 test('只装 Claude 和 Antigravity（未装 Codex）时：Claude 对话默认生图落到顺位第一的 antigravity 而不崩溃', async () => {
@@ -88,13 +96,13 @@ test('装了但还拿不到模型清单的 Agent（新装还没跑过的 Codex�
 const FAKE = [{ id: 'a1', bin: 'fake-a1', acp: ['acp'] }, { id: 'a2', bin: 'fake-a2', acp: ['acp'] }];
 test('查不到 Antigravity 模型时，选单保留上次用的模型和强度', async () => {
   const { createSwitch } = await import('../lib/agent/switch.mjs');
-  const store = { read: async () => ({ current: 'claude', tune: { antigravity: { model: 'gemini-x-medium' } } }) };
+  const store = { read: async () => ({}) }, tunes = { antigravity: { model: 'gemini-x', effort: 'medium' } };
   const agents = createAgents({ store, has: a => ['agy', 'claude'].includes(a.bin), models: async () => ({}) });
   const sw = createSwitch({ agents, chat: {} });
-  assert.deepEqual((await sw.catalog()).filter(m => m.agent === 'antigravity'), [
+  assert.deepEqual((await sw.catalog({ tunes })).filter(m => m.agent === 'antigravity'), [
     { agent: 'antigravity', group: 'Antigravity', model: 'gemini-x', name: 'gemini-x', efforts: ['medium'] },
   ]);
-  const forChat = async model => (await sw.catalog({ keep: { agent: 'antigravity', model, effort: 'high' } }))
+  const forChat = async model => (await sw.catalog({ tunes, keep: { agent: 'antigravity', model, effort: 'high' } }))
     .filter(m => m.agent === 'antigravity').map(m => [m.model, m.efforts]);
   assert.deepEqual(await forChat('gemini-y'), [['gemini-y', ['high']], ['gemini-x', ['medium']]]);
   assert.deepEqual(await forChat('gemini-x'), [['gemini-x', ['high', 'medium']]]);

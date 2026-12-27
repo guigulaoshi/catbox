@@ -42,7 +42,7 @@ for (const dir of pkgs) {
     continue;
   }
   const names = Object.keys(pkg.scripts || {}).filter(k => k === 'test' || (k.startsWith('test:') && !['test:all', 'test:push', 'test:release'].includes(k)));
-  if (!names.length) { testedBy.delete(dir); continue; }
+  if (!names.length) { testedBy.delete(dir); if (!hasTests(dir)) continue; }
   const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length;
   if (deps && !existsSync(path.join(dir, 'node_modules'))) {
     const lock = existsSync(path.join(dir, 'package-lock.json'));
@@ -69,7 +69,7 @@ for (const s of suites) {
     // Node 22 往管道里打的是 TAP（「# pass N」「ok 1 - 名字 # SKIP 原因」「not ok 1 - 名字」），新版是 spec，两种都认；Windows 的行尾带 \r
     const num = k => Number([...out.matchAll(new RegExp(`^(?:ℹ|#) ${k} (\\d+)\r?$`, 'gm'))].at(-1)?.[1] || 0);
     Object.assign(s, { pass: num('pass'), fail: num('fail') || (r.status === 0 ? 0 : 1), out,
-      skips: [...new Set([...out.matchAll(/^\s*﹣ (.*?) \([\d.]+m?s\) # (.*?)\r?$/gm), ...out.matchAll(/^\s*ok \d+ - (.*?) # SKIP (.*?)\r?$/gm)].map(m => `${m[1]}（${m[2]}）`))] });
+      skips: [...new Set([...out.matchAll(/^\s*﹣ (.*?) \([\d.]+m?s\) # (.*?)\r?$/gm), ...out.matchAll(/^\s*ok \d+ - (.*?) # SKIP(?: (.*?))?\r?$/gm)].map(m => `${m[1]}（${m[2] || '没写原因'}）`))] });
   }
   failed += s.fail;
   console.log(`${s.fail ? '✖' : '✔'} ${s.name}：过 ${s.pass}，挂 ${s.fail}，跳过 ${s.skips.length}`);
@@ -85,6 +85,11 @@ for (const s of suites) {
       if (at < 0) continue;
       console.log(`    ── ${m}`);
       for (const l of lines.slice(at + 1, at + 26)) if (l.trim()) console.log(`      ${l.slice(0, 300)}`);
+    }
+    // 测试完了才冒出来的报错：哪条都没挂、整个文件算挂，原因只在这几行里
+    for (const i of lines.flatMap((l, n) => l.includes('asynchronous activity after the test ended') ? [n] : []).slice(0, 3)) {
+      console.log('    ── 测试完了才冒出来的报错');
+      for (const l of lines.slice(i, i + 15)) if (l.trim()) console.log(`      ${l.slice(0, 300)}`);
     }
   }
 }

@@ -11,18 +11,21 @@
 // 界面地址里的 {dir}、{name} 换成这个对话的目录和名字（网址编码），{up} 换成上级目录地址（/raw/<上级编号>），
 // {template} 换成模板目录，{data} 换成 <对话目录>/.catbox/tabs/<页编号>。
 // 直接子目录和 childrenIn 那个子目录里带 .catbox/chat.json的自动挂为下级，层数不限（树最多展开 8 层）。
-// 最上面一层记在数据目录的 roots.json：[{ id, dir }]；平台自己（猫窝）永远排第一：目录是 chats/猫窝（个人数据），清单在平台代码的 catbox.json（self.manifest）。
+// 最上面一层记在个人数据目录的 roots.json：[{ id, dir }]，无痕的另记在运行目录的 hidden-roots.json，下级里无痕的（catbox.json 的 children、chat.json 的 order 里那几条）另记在 hidden-children.json（都不进快照，见 core/private-list.mjs）；平台自己（猫窝）永远排第一：目录是 chats/猫窝（个人数据），清单在平台代码的 catbox.json（self.manifest）。
 // 编号是一路的 id 用点连起来（life.reading），对话、文件、服务都按它认。
+import { shiftTemplate } from './svc-ports.mjs';
 import { statSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
-import { NO_BACKUP_MARK } from './snapshot-plan.mjs';
-import { execShell } from '../lib/os.mjs';
-import { backupSkipsName } from './snapshot-plan.mjs';
+import { backupSkipsName, isHiddenDir, NO_BACKUP_MARK } from './snapshot-plan.mjs';
+import { execShell, fillCommand, osKey, strayNetPath } from '../lib/os.mjs';
+import { insideReal as within, real as realDir } from '../lib/isolate.mjs';
+import { HIDDEN_KIDS, HIDDEN_ROOTS, mergeList, saveList, unclash } from './private-list.mjs';
 import { ensureChatAgents } from './chat-agents.mjs';
+import { moveToTrash, trashDir } from '../lib/trash.mjs';
 import { requiresOf } from './skills.mjs';
 
 const PART = /^[\p{L}\p{N}_-]{1,60}$/u;
@@ -66,10 +69,14 @@ const DIR_BYTES = 120;
 const dirStem = name => {
   let s = String(name || '').replace(/[<>:"\/\\|?*\u0000-\u001f]/g, '-').replace(/^[.\s-]+/, '').replace(/[.\s]+$/, '');
   if (Buffer.byteLength(s) > DIR_BYTES) { let cut = [...s]; while (Buffer.byteLength(cut.join('')) > DIR_BYTES) cut.pop(); s = cut.join('').replace(/[.\s]+$/, ''); }
-  return /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(s) || backupSkipsName(s) ? `${s}-` : s;
+  // 保留名带后缀的（nul.txt）也是设备名，「-」要加在点前面，加在末尾还是保留名
+  const safe = s.replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, '$1-');
+  return backupSkipsName(safe) ? `${safe}-` : safe;
 };
 
-export function createTree({ home, rootsFile = path.join(home, 'roots.json'), self, rootDir = '', chatsDir = '', skills = null, trash = path.join(homedir(), '.Trash'), listMs = 30000, onBroken = null, onNoTemplate = null, deny = null }) {
+export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hiddenRootsFile = path.join(home || path.dirname(rootsFile), HIDDEN_ROOTS), hiddenKidsFile = path.join(path.dirname(hiddenRootsFile), HIDDEN_KIDS), self, rootDir = '', chatsDir = '', skills = null, trash = trashDir(), listMs = 30000, onBroken = null, onNoTemplate = null, deny = null, os = osKey() }) {
+  // 模板在 template.json 的 os 里写了只支持哪些系统（mac / win / linux）：别的系统上建不了，已有的页面换成说明页、不起服务
+  const unsupported = cfg => (Array.isArray(cfg?.os) && cfg.os.length && !cfg.os.includes(os) ? cfg.os.map(k => ({ mac: 'macOS', win: 'Windows', linux: 'Linux' }[k] || k)).join('、') : '');
   const baseRoot = rootDir ? path.resolve(untilde(rootDir)) : '';
   const resolvedChatsDir = chatsDir ? path.resolve(untilde(chatsDir)) : '';
   const resolveRoot = d => { const u = untilde(String(d || '')); return path.isAbsolute(u) || !baseRoot ? path.resolve(u) : path.resolve(baseRoot, u); };
@@ -161,7 +168,90 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
   };
   let rootsQueue = Promise.resolve();
   const withRoots = fn => (rootsQueue = rootsQueue.catch(() => {}).then(fn));
-  const roots = async () => { const list = await fixedOf(rootsFile, [], { check: Array.isArray }).catch(() => []); return [{ id: self.id, dir: self.dir }, ...list.filter(r => r && PART.test(r.id || '') && r.id !== self.id && typeof r.dir === 'string')]; };
+  const rootsPart = file => fixedOf(file, [], { check: Array.isArray });
+  const readRoots = async () => mergeList(await rootsPart(rootsFile), await rootsPart(hiddenRootsFile));
+  // 无痕的写进运行目录那份。目录这会儿不在（外置盘没插）或 chat.json 坏了看不出来的，原来在哪份就还在哪份
+  async function writeRoots(list) {
+    const secretWas = await rootsPart(hiddenRootsFile), was = new Set(secretWas.map(r => r?.id)), secret = new Set();
+    for (const r of list) {
+      if (typeof r?.dir !== 'string') continue;
+      const dir = resolveRoot(r.dir), meta = was.has(r.id) && !isHiddenDir(dir) ? await chatOf(dir) : null;
+      if (isHiddenDir(dir) || (was.has(r.id) && (!meta || meta.broken))) secret.add(r);
+    }
+    await saveList({ list, isSecret: r => secret.has(r), secretWas, writeOpen: l => writeJson(rootsFile, l), writeSecret: l => writeJson(hiddenRootsFile, l) });
+  }
+  // 老数据：无痕的还记在 roots.json 里，搬过去。没有要搬的不写
+  const settleRoots = () => withRoots(async () => {
+    const open = await rootsPart(rootsFile), own = await rootsPart(hiddenRootsFile), secret = new Set(own.map(r => r?.id));
+    if (unclash(open, own, (r, x) => typeof r.dir !== 'string' || resolveRoot(x.dir) === resolveRoot(r.dir))) await writeJson(rootsFile, open);
+    if (open.some(r => typeof r?.dir === 'string' && (secret.has(r.id) || isHiddenDir(resolveRoot(r.dir))))) await writeRoots(await readRoots());
+  });
+  // —— 下级里的无痕对话 ——
+  // 上级的 catbox.json、chat.json 会进快照：里面属于无痕下级的那几条（清单条目、排序里的编号）另记在运行目录，读出来还是一份。
+  // 按上级的 uid 记，上级改名、移动都跟着；整个拷出来的目录带着同一个 uid，记的那个目录还在就不认拷贝
+  const goodBook = v => v && typeof v === 'object' && !Array.isArray(v);
+  const kidsOf = () => fixedOf(hiddenKidsFile, {}, { check: goodBook });
+  async function recOf(dir, book, meta) {
+    const uid = meta?.uid, rec = typeof uid === 'string' && Object.hasOwn(book, uid) ? book[uid] : null;
+    if (!goodBook(rec)) return null;
+    const was = typeof rec.dir === 'string' ? resolveRoot(rec.dir) : dir;
+    if (was !== path.resolve(dir) && realDir(was) !== realDir(dir) && (await chatOf(was))?.uid === uid) return null;
+    return { children: Array.isArray(rec.children) ? rec.children : [], order: Array.isArray(rec.order) ? rec.order : [] };
+  }
+  const recNow = async dir => recOf(dir, await kidsOf(), await chatOf(dir));
+  async function putRec(dir, patch) {
+    const book = await kidsOf(), meta = await chatOf(dir), had = await recOf(dir, book, meta);
+    const next = { children: [], order: [], ...had, ...patch };
+    if (!next.children.length && !next.order.length) { if (had) { delete book[meta.uid]; await writeJson(hiddenKidsFile, book); } return; }
+    let uid = meta?.uid;
+    if (!uid || (!had && Object.hasOwn(book, uid))) { uid = randomUUID(); await writeChat(dir, { uid }); }
+    book[uid] = { dir: storeRoot(path.resolve(dir)), ...next };
+    await writeJson(hiddenKidsFile, book);
+  }
+  const kidDir = (dir, c) => { const given = c.dir ? path.resolve(dir, untilde(String(c.dir))) : ''; return given && given !== dir ? given : path.join(dir, String(c.id)); };
+  const withKids = (m, rec) => (rec?.children.length ? { ...m, children: mergeList(Array.isArray(m.children) ? m.children : [], rec.children) } : m);
+  // 要写回的下级清单：读出来带着无痕的，写的时候再分开
+  const openManifest = async (file, fallback = {}) => { const m = await fixedOf(file, fallback, { check: goodBook }); return m && withKids(m, await recNow(path.dirname(file))); };
+  async function saveManifest(file, m) {
+    const dir = path.dirname(file), list = Array.isArray(m.children) ? m.children : [], secretWas = (await recNow(dir))?.children || [], was = new Set(secretWas.map(c => c?.id)), secret = new Set();
+    for (const c of list) {
+      if (!c?.id) continue;
+      const d = kidDir(dir, c), meta = was.has(c.id) && !isHiddenDir(d) ? await chatOf(d) : null;
+      if (isHiddenDir(d) || (was.has(c.id) && (!meta || meta.broken))) secret.add(c);
+    }
+    if (!secret.size && !secretWas.length) return save(file, m);
+    const { children, ...rest } = m;
+    // 清单里只剩无痕的、本来也没有这个文件：不在用户的目录里建一个空的
+    const writeOpen = async l => { if (l.length || Object.keys(rest).length || await stat(file).catch(() => null)) await save(file, l.length ? { ...rest, children: l } : rest); };
+    await saveList({ list, isSecret: c => secret.has(c), secretWas, writeOpen, writeSecret: l => putRec(dir, { children: l }) });
+  }
+  // 排序：parts 是这一层各段的编号，secret(编号) 是不是无痕的
+  async function saveOrder(dir, parts, secret) {
+    const secretWas = (await recNow(dir))?.order || [];
+    await saveList({ list: parts.map(id => ({ id })), isSecret: x => secret(x.id), secretWas, writeOpen: l => writeChat(dir, { order: l.map(x => x.id) }), writeSecret: l => putRec(dir, { order: l }) });
+  }
+  // 这一段不在这个上级下面了：排序里去掉它
+  async function dropOrder(up, part, all) {
+    const order = orderOf(await chatOf(up.dir), await recNow(up.dir));
+    if (order.includes(part)) await saveOrder(up.dir, order.filter(x => x !== part), x => { const s = all.find(n => n.id === `${up.id}.${x}`); return !s || !!s.hidden; });
+  }
+  const orderOf = (meta, rec) => mergeList((Array.isArray(meta?.order) ? meta.order : []).map(x => ({ id: String(x) })), rec?.order || []).map(x => x.id);
+  // 老数据：无痕下级还记在上级的清单和排序里，搬过去；排序里早就没了的编号（可能是删掉的无痕对话）也搬。没有要搬的不写
+  const settleKids = async () => {
+    const all = await nodes();
+    for (const n of all) {
+      if (n.hidden || n.missing || !n.own) continue;
+      try {
+        const file = manifestOf(n.dir), raw = await readOwn(n.dir), rec = await recNow(n.dir), open = Array.isArray(raw.children) ? raw.children : [];
+        if (rec && unclash(open, rec.children, (x, y) => kidDir(n.dir, x) === kidDir(n.dir, y))) await save(file, raw);
+        if (open.some(c => c?.id && (isHiddenDir(kidDir(n.dir, c)) || rec?.children.some(x => x.id === c.id)))) await saveManifest(file, withKids(raw, rec));
+        const meta = await chatOf(n.dir), order = Array.isArray(meta?.order) ? meta.order.map(String) : [];
+        const shown = new Set(all.filter(x => x.parent === n.id && !x.hidden).map(x => x.id.slice(n.id.length + 1)));
+        if (order.some(x => !shown.has(x))) await saveOrder(n.dir, orderOf(meta, rec), x => !shown.has(x));
+      } catch (e) { console.error(`「${n.name}」下面无痕对话的条目没搬成：${e.message}`); }
+    }
+  };
+  const roots = async () => { const list = mergeList(...await Promise.all([rootsFile, hiddenRootsFile].map(f => rootsPart(f).catch(() => [])))); return [{ id: self.id, dir: self.dir }, ...list.filter(r => r && PART.test(r.id || '') && r.id !== self.id && typeof r.dir === 'string')]; };
 
   // 单模板加载：每个对话只来自一个模板（templates/<id>/template.json），不再把多个应用拼在一起
   function pickTemplateId(chatMeta, rawM) {
@@ -181,8 +271,12 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       templateDir = info.dir;
       if (info.skillMd) skillFiles.push(info.skillMd);
       if (info.config) {
-        const { name: _sn, description: _sd, icon: _si, iconMotion: _sm, requiresSkills: _rs, ...rest } = info.config;
+        const { name: _sn, description: _sd, icon: _si, iconMotion: _sm, requiresSkills: _rs, ...written } = info.config;
+        // 这一套换了端口（另装的第二套）：模板写的默认端口整体平移（core/svc-ports.mjs）
+        const { config: rest, bad } = shiftTemplate(written);
+        for (const b of bad) { const key = `port\n${templateId}\n${b.port}`; if (!reported.has(key)) { reported.add(key); console.error(`模板「${templateId}」的服务端口用不了（${b.why}，${b.port}）：设环境变量 CATBOX_SVC_OFFSET 换一个偏移`); } }
         const expandStr = v => (typeof v === 'string' ? v.replace(/\{template\}/g, info.dir) : v);
+        const expandCmd = v => (typeof v === 'string' ? fillCommand(v, info.dir) : v);
         const expandUrl = v => String(v).replace(/\{template\}/g, encodeURIComponent(info.dir));
         const merged = { ...rest };
         const rawTabs = Array.isArray(rest.tabs) ? rest.tabs : null;
@@ -192,13 +286,14 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
             : u));
         }
         if (Array.isArray(rest.services)) {
-          merged.services = rest.services.map(s => (s && typeof s === 'object' ? { ...s, command: expandStr(s.command || ''), cwd: expandStr(s.cwd || '.') } : s));
+          merged.services = rest.services.map(s => (s && typeof s === 'object' ? { ...s, command: expandCmd(s.command || ''), cwd: expandStr(s.cwd || '.') } : s));
         }
-        for (const k of ['app', 'list', 'inventory', 'busy']) if (typeof rest[k] === 'string') merged[k] = expandStr(rest[k]);
-        if (rest.backup && typeof rest.backup === 'object') merged.backup = { ...rest.backup, ...(typeof rest.backup.command === 'string' ? { command: expandStr(rest.backup.command) } : {}) };
-        else if (typeof rest.backup === 'string') merged.backup = expandStr(rest.backup);
-        if (rest.test && typeof rest.test === 'object') merged.test = { ...rest.test, command: expandStr(rest.test.command || ''), cwd: expandStr(rest.test.cwd || info.dir) };
-        else if (typeof rest.test === 'string') merged.test = { command: expandStr(rest.test), cwd: info.dir };
+        for (const k of ['app', 'busy']) if (typeof rest[k] === 'string') merged[k] = expandStr(rest[k]);
+        for (const k of ['list', 'inventory']) if (typeof rest[k] === 'string') merged[k] = expandCmd(rest[k]);
+        if (rest.backup && typeof rest.backup === 'object') merged.backup = { ...rest.backup, ...(typeof rest.backup.command === 'string' ? { command: expandCmd(rest.backup.command) } : {}) };
+        else if (typeof rest.backup === 'string') merged.backup = expandCmd(rest.backup);
+        if (rest.test && typeof rest.test === 'object') merged.test = { ...rest.test, command: expandCmd(rest.test.command || ''), cwd: expandStr(rest.test.cwd || info.dir) };
+        else if (typeof rest.test === 'string') merged.test = { command: expandCmd(rest.test), cwd: info.dir };
         if (info.icon) { merged.icon = info.icon; if (info.config.iconMotion !== undefined) merged.iconMotion = layerUrls(info.config.iconMotion, info.icon.replace(/\?.*$/, ''), info.dir); }
         // 对话列表接口的欢迎说明：模板的 welcome（几行「在这里能做什么」），没写就用模板的一句话说明；英文在 en 里
         const en = info.config.en && typeof info.config.en === 'object' ? info.config.en : {};
@@ -221,6 +316,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     if (selfManifest && self.ports && Array.isArray(own.services)) own.services = own.services.map(s => ({ ...s, port: self.ports[s.port] || s.port }));
     const missing = !base.auto && !(await isDir(dir));
     const chatMeta = missing ? null : await chatOf(dir);
+    const secretRec = sameDir || !chatMeta ? null : await recOf(dir, kidBook, chatMeta);
     const rawM = { ...base, ...own };
     const templateId = pickTemplateId(chatMeta, rawM);
     const { tplBase, templateDir, skillFiles } = await loadTemplate(templateId);
@@ -270,7 +366,12 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
           ...(u.file && typeof u.empty === 'string' && u.empty ? { emptyFile: path.resolve(dir, u.empty) } : {}),
         };
       });
-    const services = (Array.isArray(m.services) ? m.services : []).filter(s => s && s.name).map(s => ({
+    const only = unsupported(tplBase);
+    if (only) for (const t of tabs) {
+      t.url = `/unsupported.html?name=${encodeURIComponent(String(tplBase.name || templateId))}&en=${encodeURIComponent(String(tplBase.en?.name || tplBase.name || templateId))}&only=${encodeURIComponent(only)}`;
+      delete t.emptyFile;
+    }
+    const services = (Array.isArray(m.services) && !only ? m.services : []).filter(s => s && s.name).map(s => ({
       name: String(s.name),
       command: String(s.command || ''),
       cwd: path.resolve(dir, untilde(String(s.cwd || '.'))),
@@ -284,7 +385,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       : (m.test && typeof m.test === 'object' && m.test.command ? { command: String(m.test.command).trim(), cwd: path.resolve(dir, untilde(String(m.test.cwd || '.'))) } : null);
     const childrenIn = String(m.childrenIn || '');
     const suggests = normList(m.suggests);
-    if (!missing && templateId) void skills?.syncChatSkills?.(dir, templateId);
+    if (!missing) void skills?.syncChatSkills?.(dir, templateId);
     const isHidden = !!(chatMeta?.hidden || parentHidden);
     const tplRequires = requiresOf(tplBase);
     const tplLimit = Number(tplBase.limit) > 0 ? Number(tplBase.limit) : 0;
@@ -301,12 +402,12 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       services, template: templateId, templateDir, skillFiles,
       missing, src, own: !sameDir,
       childrenIn, suggests,
-      auto: !!base.auto, chat: !!chatMeta, ...(typeof chatMeta?.uid === 'string' && chatMeta.uid ? { uid: chatMeta.uid } : {}),
+      auto: !!base.auto, ...(base.made === true ? { made: true } : {}), chat: !!chatMeta, ...(typeof chatMeta?.uid === 'string' && chatMeta.uid ? { uid: chatMeta.uid } : {}),
       inventory: typeof m.inventory === 'string' ? m.inventory : '',
       backup, test, app: typeof m.app === 'string' && m.app ? path.resolve(dir, m.app) : '',
       busy: typeof m.busy === 'string' ? m.busy : '',
     });
-    const kids = [...(src && Array.isArray(base.children) ? base.children.map(c => ({ c, src: { file: src.file, trail: [...src.trail, c?.id] } })) : []), ...[[own, file], ...(selfManifest && path.resolve(self.manifest) !== manifestOf(dir) ? [[await read(dir), manifestOf(dir)]] : [])].flatMap(([o, f]) => (Array.isArray(o.children) ? o.children.map(c => ({ c, src: { file: f, trail: [c?.id] } })) : []))]
+    const kids = [...(src && Array.isArray(base.children) ? base.children.map(c => ({ c, src: { file: src.file, trail: [...src.trail, c?.id] } })) : []), ...[...(selfManifest && path.resolve(self.manifest) !== manifestOf(dir) ? [[own, file], [withKids(await read(dir), secretRec), manifestOf(dir)]] : [[withKids(own, secretRec), file]])].flatMap(([o, f]) => (Array.isArray(o.children) ? o.children.map(c => ({ c, src: { file: f, trail: [c?.id] } })) : []))]
       .filter(({ c }) => c && PART.test(c.id || ''))
       .map(k => { const given = k.c.dir ? path.resolve(dir, untilde(String(k.c.dir))) : ''; return { ...k, dir: given && given !== dir ? given : path.join(dir, k.c.id) }; });
     // 列表命令也能给目录里的下级带分组。目录和编号仍以 chat.json 为准。
@@ -314,7 +415,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       for (const c of listedChildren) {
         if (!c || typeof c.dir !== 'string' || path.basename(c.dir) !== c.dir || c.dir.startsWith('.')) continue;
         const cdir = path.join(dir, c.dir), meta = await chatOf(cdir);
-        if (!meta) continue;
+        if (!meta || meta.unlisted) continue;
         const part = PART.test(meta.id || '') ? meta.id : slug(c.dir);
         if (!part) continue;
         const existing = kids.find(k => k.dir === cdir);
@@ -348,7 +449,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
         const cdir = path.join(under, e.name);
         if (kids.some(k => k.dir === cdir) || claimed.has(cdir)) continue;
         const t = await chatOf(cdir);
-        if (!t) continue;
+        if (!t || t.unlisted) continue;
         let part = PART.test(t.id || '') ? t.id : slug(e.name);
         if (!part) continue;
         const clash = kids.find(k => k.c.id === part);
@@ -371,7 +472,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     kids.splice(fromAuto, Infinity, ...kids.slice(fromAuto).sort((a, b) => a.c.name.localeCompare(b.c.name, 'zh', { numeric: true })));
     const order = Array.isArray(m.groups) ? m.groups.map(String) : [];
     if (order.length) { const rank = k => { const i = order.indexOf(String(k.c.group || '')); return i < 0 ? order.length : i; }; kids.sort((a, b) => rank(a) - rank(b)); }
-    const customOrder = Array.isArray(chatMeta?.order) ? chatMeta.order.map(String) : [];
+    const customOrder = orderOf(chatMeta, secretRec);
     if (customOrder.length) { const rank = k => { const i = customOrder.indexOf(k.c.id); return i < 0 ? customOrder.length : i; }; kids.sort((a, b) => rank(a) - rank(b)); }
     for (const { c, src: s, dir: cdir, listedChildren } of kids) await expand(out, { id: `${id}.${c.id}`, dir: cdir, base: c, parent: id, depth: depth + 1, src: s, sameDir: false, listedChildren, parentHidden: isHidden });
   }
@@ -379,10 +480,12 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
   let claimed = new Set();
   // 上回列出来的各段在哪个目录（编号撞了时认哪段是原来的）
   let known = new Map();
+  let kidBook = {};
   async function nodes() {
     const out = [], rs = await roots();
+    kidBook = await kidsOf().catch(() => ({}));
     claimed = new Set(rs.map(r => (r.id === self.id ? path.resolve(untilde(r.dir)) : resolveRoot(r.dir))));
-    for (const r of rs) await expand(out, { id: r.id, dir: r.id === self.id ? path.resolve(untilde(r.dir)) : resolveRoot(r.dir), base: {}, parent: '', depth: 0, src: { file: rootsFile, trail: [r.id] }, sameDir: false, fallbackName: typeof r.name === 'string' ? r.name.trim() : '' });
+    for (const r of rs) await expand(out, { id: r.id, dir: r.id === self.id ? path.resolve(untilde(r.dir)) : resolveRoot(r.dir), base: r.made === true ? { made: true } : {}, parent: '', depth: 0, src: { file: rootsFile, trail: [r.id] }, sameDir: false, fallbackName: typeof r.name === 'string' ? r.name.trim() : '' });
     known = new Map(out.map(n => [n.id, n.dir]));
     return out;
   }
@@ -393,6 +496,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
 
   // fresh(id)：目录是这次新建的（以前没有）时调，调用方据此记下「不接目录里以前的会话」——同一路径上归档掉的旧对话不能被新对话接回来
   async function add({ parent = '', name, dir = '', group = '', id: want = '', template = '', plain = false, hidden = false, uid = '', fresh = null }) {
+    uid ||= randomUUID();   // 建的时候就带上：归档恢复后靠它把这台设备上没发出的草稿认回来
     name = cleanName(name);
     if (!name) throw new Error('名字不能空');
     const tplId = String(template || '').trim();
@@ -400,6 +504,8 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     const all = await nodes();
     const p = parent ? all.find(n => n.id === parent) : null;
     if (parent && !p) throw new Error('没有这个上级对话');
+    // 网络路径连 stat 都不做
+    if (strayNetPath(dir, [chatsDir, ...all.map(n => n.dir)])) throw new Error('这个目录不能用');
     if (p && p.depth >= 8) throw new Error('层数太深了，不能再往下加');
     const isHidden = !!(hidden || p?.hidden);
     let tplCfg = null;
@@ -408,6 +514,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       tplCfg = info?.config || null;
       // 没有这个模板（拼错、删了）：不悄悄建成空对话
       if (!info && skills.templateManifest) throw new Error('没有这个模板');
+      if (unsupported(tplCfg)) throw new Error(`模板「${tplCfg.name || tplId}」只支持 ${unsupported(tplCfg)}`);
       const reqs = requiresOf(tplCfg);
       if (reqs.length && (!p || !reqs.includes(p.template))) {
         const names = [];
@@ -431,13 +538,14 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       // 没给目录时，那里已经有目录（别的对话、或删掉的对话没收走的残留）就往后编号，新对话不接上别人的记录
       if (!dir) for (let i = 2; all.some(n => n.dir && path.resolve(n.dir) === real) || await stat(real).then(() => true, () => false); i++) real = path.join(chatsDir, `${dirStem(name) || part} ${i}`);
       allowed(real);
-      await fixedOf(rootsFile, [], { check: Array.isArray });
+      await readRoots();
       const rs = await roots();
       if (all.some(n => n.dir && path.resolve(n.dir) === real)) throw new Error('这个目录已经是一段对话了，换个名字或目录');
       let id = part; for (let i = 2; rs.some(r => r.id === id); i++) id = `${part}-${i}`;
       await mkdir(real, { recursive: true });
       await mkdir(path.join(real, '.catbox'), { recursive: true });
       await ensureChatAgents(real, chatsDir, name, { skipRoot: baseRoot });
+      await relisted(real);
       await writeChat(real, { uid, id, ...(name !== path.basename(real) ? { name } : {}), ...(tplId ? { template: tplId } : {}), ...(isHidden ? { hidden: true } : {}) });
       if (isHidden) await writeFile(path.join(real, NO_BACKUP_MARK), '');
       if (Array.isArray(tplCfg?.dirs)) {
@@ -448,8 +556,8 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       }
       if (tplId) await skills?.syncChatSkills?.(real, tplId);
       await withRoots(async () => {
-        const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
-        await writeJson(rootsFile, [...cur, { id, dir: storeRoot(real), name }]);
+        const cur = await readRoots();
+        await writeRoots([...cur, { id, dir: storeRoot(real), name }]);
       });
       return id;
     }
@@ -463,6 +571,8 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       for (let i = 2; await chatOf(real); i++) real = path.join(under, `${stem} ${i}`);
     } else if (real !== p.dir && all.some(n => n.dir && path.resolve(n.dir) === real)) throw new Error('这个目录已经是一段对话了');
     const isNew = !(await stat(real).catch(() => null));
+    // 名字正好对上一个已经有东西的目录：那是用户的，接着用，但不算 CatBox 建的（彻底删除时留着）
+    const adopted = !dir && !isNew && (await readdir(real).catch(() => [''])).length > 0;
     allowed(real);
     await readOwn(p.dir);   // 上级的清单读不了就停在这，还没建目录
     await mkdir(real, { recursive: true });
@@ -470,6 +580,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     const rel = real.startsWith(p.dir + path.sep) ? path.relative(p.dir, real) : real;
     await mkdir(path.join(real, '.catbox'), { recursive: true });
     await ensureChatAgents(real, chatsDir, name, { skipRoot: baseRoot });
+    await relisted(real);
     if (!dir || isHidden) await writeChat(real, { uid, id, ...(name !== path.basename(real) ? { name } : {}), ...(tplId ? { template: tplId } : {}), ...(isHidden ? { hidden: true } : {}) });
     else if (tplId) await writeChat(real, { id, ...(name !== path.basename(real) ? { name } : {}), template: tplId });
     if (isHidden) await writeFile(path.join(real, NO_BACKUP_MARK), '');
@@ -480,17 +591,79 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       }
     }
     if (tplId) await skills?.syncChatSkills?.(real, tplId);
-    const found = !dir && [p.dir, ...(p.childrenIn ? [path.resolve(p.dir, untilde(p.childrenIn))] : [])].includes(path.dirname(real));
+    const found = !dir && !adopted && [p.dir, ...(p.childrenIn ? [path.resolve(p.dir, untilde(p.childrenIn))] : [])].includes(path.dirname(real));
     await mkdir(p.dir, { recursive: true });
-    const own = await readOwn(p.dir);
+    const own = await openManifest(manifestOf(p.dir));
     if (!found || group) {
-      (own.children ||= []).push({ id, name, dir: rel, ...(group ? { group } : {}) });
-      await save(manifestOf(p.dir), own);
+      (own.children ||= []).push({ id, name, dir: rel, ...(group ? { group } : {}), ...(dir || adopted ? {} : { made: true }) });   // made：目录是 CatBox 建的，不是用户指定的
+      await saveManifest(manifestOf(p.dir), own);
     }
     dropList(p.dir);
     if (isNew) await fresh?.(`${parent}.${id}`);
     return `${parent}.${id}`;
   }
+
+  // 归档、彻底删除时目录动不动：对话总目录里的、CatBox 自己建的（清单里记着 made，或上级目录里自动认出来的）跟着走；用户自己指定的外部目录只从列表摘出。
+  // 彻底删除找不回来，列表命令列出来、自己不是对话的外部目录也不动；别的对话还在用的不动
+  const isUnder = (dir, up) => path.resolve(dir).startsWith(path.resolve(up) + path.sep);
+  // 目录在盘上真正的位置（上级里的软链解开，大小写不同算同一个；自己是软链的停在链接这一层，删它只删链接）
+  const spots = new WeakMap();
+  function spotOf(x, all) {
+    if (!spots.has(all)) spots.set(all, new Map());
+    const seen = spots.get(all);
+    if (!seen.has(x.dir)) { const dir = path.resolve(x.dir); seen.set(x.dir, { at: path.join(realDir(path.dirname(dir)), path.basename(dir)), real: realDir(dir) }); }
+    return seen.get(x.dir);
+  }
+  // 删掉 n 的目录会不会带走 x 的：照写法、照链接的位置、照真正的位置，有一样在里面就算
+  const covers = (n, x, all) => {
+    if (x.dir === n.dir || isUnder(x.dir, n.dir)) return true;
+    const top = spotOf(n, all).at, it = spotOf(x, all);
+    return within(it.at, top) || within(it.real, top);
+  };
+  const isShared = (n, all, ids) => all.some(x => !ids.has(x.id) && covers(n, x, all));
+  function takesDir(n, all, { purge = !!n.hidden } = {}) {
+    if (chatsDir && isUnder(n.dir, chatsDir) && within(spotOf(n, all).at, realDir(chatsDir))) return true;
+    if (n.made) return !purge || n.chat;
+    if (!n.parent) return false;
+    const up = all.find(x => x.id === n.parent), inUp = !!up && isUnder(n.dir, up.dir);
+    if (n.auto) return !purge || (n.chat && inUp);
+    return !chatsDir && inUp;
+  }
+  // 彻底删掉这一段时真会从磁盘上删掉的目录（连同下级的；套在里面的不重复列）：[{ dir, keep }]，keep 是套在它里面、用户自己指定的目录，绕开不删
+  function purgeDirs(n, all) {
+    const under = all.filter(x => x.id === n.id || x.id.startsWith(`${n.id}.`)), ids = new Set(under.map(x => x.id)), out = [];
+    for (const x of under) if (takesDir(x, all, { purge: true }) && !isShared(x, all, ids) && !out.some(d => x.dir === d || isUnder(x.dir, d))) out.push(x.dir);
+    const mine = under.filter(x => !takesDir(x, all, { purge: true }));
+    return out.filter(d => !out.some(o => o !== d && isUnder(d, o))).map(dir => ({ dir, keep: mine.filter(x => covers({ dir }, x, all)).flatMap(x => Object.values(spotOf(x, all))) }));
+  }
+  // 列表要标出来的：删这一段时目录留着（outside），留着的目录里 CatBox 建的下级会删（inner）
+  function dirFate(n, all) {
+    if (!n.hidden) return takesDir(n, all) ? {} : { outside: true };
+    const dirs = purgeDirs(n, all);
+    return dirs.some(d => d.dir === n.dir && !d.keep.length) ? {} : { outside: true, ...(dirs.length ? { inner: true } : {}) };
+  }
+  async function purgeDir(dir, keep = []) {
+    if (!(await isDir(dir))) return;
+    const top = path.join(realDir(path.dirname(dir)), path.basename(dir));
+    if (keep.some(k => within(top, k))) return;
+    // 对话目录本身是软链：只删这个链接，它指着的东西不是这段对话的
+    if ((await lstat(dir).catch(() => null))?.isSymbolicLink()) { await unlink(dir); return; }
+    // .catbox 最后删：半路停下时，这一段还认得自己是无痕的
+    try {
+      if (keep.some(k => within(k, top))) {
+        for (const x of (await readdir(dir)).sort((a, b) => (a === '.catbox') - (b === '.catbox'))) {
+          const f = path.join(dir, x);
+          if (keep.some(k => within(k, path.join(top, x)))) { if (!(await lstat(f)).isSymbolicLink()) await purgeDir(f, keep); }
+          else await rm(f, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+        }
+        return;
+      }
+      for (const x of await readdir(dir).catch(() => [])) if (x !== '.catbox') await rm(path.join(dir, x), { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+      await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    } catch (e) { if (!['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(e.code)) throw e; throw new Error('有文件正被别的程序打开着，没删完。关掉那个程序，再点一次彻底删除'); }
+  }
+  // 从列表摘出、目录留着的：正好在上级自动认下级的位置时记一笔，不然马上又挂回来；再加回来、恢复时去掉
+  const relisted = async dir => { if ((await chatOf(dir))?.unlisted) await writeChat(dir, { unlisted: false }); };
 
   async function remove(id, { into = trash, purge = false } = {}) {
     const all = await nodes(), n = all.find(x => x.id === id);
@@ -498,42 +671,41 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     if (id === self.id) throw new Error('平台自己删不掉');
     const ids = all.filter(x => x.id === id || x.id.startsWith(`${id}.`)).map(x => x.id);
     // 先想好清单怎么改（读不懂就停在这），目录挪走以后再写；写不上就把目录挪回来
-    let undo = { kind: 'auto' }, unlist = async () => {}, moves = true, kept = false;
+    let undo = { kind: 'auto' }, unlist = async () => {};
+    // 目录留着的（自己指定的）记一笔：不然它正好在哪个上级下面时会自己挂回来、变成「自动认出来的」，再删就真删了。别的对话也在用这个目录的不记
+    const markUnlisted = async () => {
+      if (!(await isDir(n.dir)) || all.some(x => !ids.includes(x.id) && spotOf(x, all).real === spotOf(n, all).real)) return;
+      const c = await chatOf(n.dir);
+      if (c && !c.broken) await writeChat(n.dir, { unlisted: true });
+    };
     if (!n.parent) {
-      const list = await fixedOf(rootsFile, [], { check: Array.isArray }), item = list.find(r => r?.id === id);
+      const list = await readRoots(), item = list.find(r => r?.id === id);
       undo = { kind: 'root', item: item || null, index: list.indexOf(item) };
       unlist = () => withRoots(async () => {
-        const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
-        await writeJson(rootsFile, cur.filter(r => r?.id !== id));
+        const cur = await readRoots();
+        await markUnlisted();
+        await writeRoots(cur.filter(r => r?.id !== id));
       });
-      // 对话总目录外面的（用户自己的仓库、别处的目录）只摘出清单、目录不动；总目录里的跟下级对话一样连目录一起归档，不然再建同名对话会接上旧记录
-      moves = !!chatsDir && path.resolve(n.dir).startsWith(path.resolve(chatsDir) + path.sep);
     } else if (!n.auto) {
-      const m = await fixedOf(n.src.file, {}), at = walk(m, n.src.trail);
+      const m = await openManifest(n.src.file), at = walk(m, n.src.trail);
       if (!at?.hit) throw new Error('清单里找不到这一条');
       undo = { kind: 'child', file: n.src.file, trail: n.src.trail, index: at.list.indexOf(at.hit), item: at.hit };
       at.list.splice(at.list.indexOf(at.hit), 1);
-      unlist = () => save(n.src.file, m);
-      const pNode = all.find(x => x.id === n.parent);
-      moves = chatsDir
-        ? path.resolve(n.dir).startsWith(path.resolve(chatsDir) + path.sep)
-        : !!(pNode && path.resolve(n.dir).startsWith(path.resolve(pNode.dir) + path.sep));
+      unlist = async () => { await markUnlisted(); await saveManifest(n.src.file, m); };
     }
-    const parentNode = all.find(x => x.id === n.parent), done = trashed => { if (parentNode) dropList(parentNode.dir); return { ids, trashed, from: n.dir, undo, ...(purge && kept ? { kept: true } : {}) }; };
-    const shared = all.some(x => !ids.includes(x.id) && (x.dir === n.dir || x.dir.startsWith(n.dir + path.sep)));
-    if (!moves || shared || !(await isDir(n.dir))) { kept = await isDir(n.dir); await unlist(); return done(''); }
+    const parentNode = all.find(x => x.id === n.parent), done = async trashed => { if (parentNode) dropList(parentNode.dir); return { ids, trashed, from: n.dir, undo, ...(purge && await isDir(n.dir) ? { kept: true } : {}) }; };
     if (purge) {
       // 真删干净了才从清单拿掉：半路被别的程序占着就留着这一条，不留下看不见的残余
-      // .catbox 最后删：半路停下时，这一段还认得自己是无痕的
-      try { for (const x of await readdir(n.dir).catch(() => [])) if (x !== '.catbox') await rm(path.join(n.dir, x), { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); await rm(n.dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); }
-      catch (e) { if (!['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(e.code)) throw e; throw new Error('有文件正被别的程序打开着，没删完。关掉那个程序，再点一次彻底删除'); }
+      for (const d of purgeDirs(n, all)) await purgeDir(d.dir, d.keep);
       await unlist();
+      // 痕迹一起清：上级排序里的编号、它自己下面那几条
+      if (parentNode) await dropOrder(parentNode, id.slice(parentNode.id.length + 1), all);
+      const gone = all.filter(x => ids.includes(x.id) && x.uid).map(x => x.uid), book = await kidsOf();
+      if (gone.some(u => Object.hasOwn(book, u))) { for (const u of gone) delete book[u]; await writeJson(hiddenKidsFile, book); }
       return done('');
     }
-    await mkdir(into, { recursive: true });
-    let to = path.join(into, path.basename(n.dir));
-    if (await stat(to).then(() => true, () => false)) to = path.join(into, `${path.basename(n.dir)} ${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}`);
-    await renameRetry(n.dir, to);
+    if (!takesDir(n, all, { purge: false }) || isShared(n, all, new Set(ids)) || !(await isDir(n.dir))) { await unlist(); return done(''); }
+    const to = await moveToTrash(n.dir, into);
     try { await unlist(); } catch (e) { await renameRetry(to, n.dir); throw e; }
     return done(to);
   }
@@ -553,17 +725,17 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     // 清单先读懂、改好，目录放回去以后再写；写不上就把目录挪回归档，能再试
     let relist = async () => {};
     if (undo?.kind === 'root' && undo.item) {
-      const list = await fixedOf(rootsFile, []);
-      if (!list.some(r => r?.id === undo.item.id)) { list.splice(Math.max(0, Math.min(undo.index ?? list.length, list.length)), 0, undo.item); relist = () => writeJson(rootsFile, list); }
+      const list = await readRoots();
+      if (!list.some(r => r?.id === undo.item.id)) { list.splice(Math.max(0, Math.min(undo.index ?? list.length, list.length)), 0, undo.item); relist = () => writeRoots(list); }
     } else if (undo?.kind === 'child' && undo.item) {
-      const m = await fixedOf(undo.file, null);
+      const m = await openManifest(undo.file, null);
       if (!m) throw new Error('上级对话的清单已经不在了');
       const up = undo.trail.slice(0, -1);
       const parent = up.length ? walk(m, up)?.hit : m;
       if (!parent) throw new Error('上级对话已经不在了');
       const list = parent.children ||= [];
       if (!list.some(c => c?.id === undo.item.id)) list.splice(Math.max(0, Math.min(undo.index ?? list.length, list.length)), 0, undo.item);
-      relist = async () => { await save(undo.file, m); dropList(path.dirname(undo.file)); };
+      relist = async () => { await saveManifest(undo.file, m); dropList(path.dirname(undo.file)); };
     }
     if (trashed) {
       if (await stat(from).then(() => true, () => false)) throw new Error('原来的位置已经有同名的目录了');
@@ -571,7 +743,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       await mkdir(path.dirname(from), { recursive: true });
       await renameRetry(trashed, from);
     }
-    try { await relist(); } catch (e) { if (trashed) await renameRetry(from, trashed); throw e; }
+    try { if (from) await relisted(from); await relist(); } catch (e) { if (trashed) await renameRetry(from, trashed); throw e; }
     if (from) dropList(path.dirname(from));
   }
 
@@ -588,16 +760,16 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       if (own.name || !(await chatOf(n.dir))) await save(manifestOf(n.dir), { ...own, name: next });
       if (!n.parent) {
         await withRoots(async () => {
-          const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
+          const cur = await readRoots();
           const hit = cur.find(r => r?.id === id);
-          if (hit) { hit.name = next; await writeJson(rootsFile, cur); }
+          if (hit) { hit.name = next; await writeRoots(cur); }
         });
       }
     } else {
-      const m = await fixedOf(n.src.file, {}), at = walk(m, n.src.trail);
+      const m = await openManifest(n.src.file), at = walk(m, n.src.trail);
       if (!at?.hit) throw new Error('清单里找不到这一条');
       at.hit.name = next;
-      await save(n.src.file, m);
+      await saveManifest(n.src.file, m);
       if (await chatOf(n.dir)) await writeChat(n.dir, { name: next });
       const own = await readOwn(n.dir);
       if (own.name) await save(manifestOf(n.dir), { ...own, name: next });
@@ -652,14 +824,14 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
       const sibs = all.filter(x => x.parent === targetParent && x.id !== self.id);
       if (!targetParent) {
         await withRoots(async () => {
-          const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
+          const cur = await readRoots();
           const item = cur.find(r => r?.id === id);
           if (!item) return;
           const rest = cur.filter(r => r?.id !== id);
           const idx = beforeId ? rest.findIndex(r => r?.id === beforeId) : -1;
           if (idx >= 0) rest.splice(idx, 0, item);
           else rest.push(item);
-          await writeJson(rootsFile, rest);
+          await writeRoots(rest);
         });
       } else {
         const parts = sibs.map(x => x.id.slice(targetParent.length + 1));
@@ -667,7 +839,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
         const beforePart = beforeId && beforeId.startsWith(`${targetParent}.`) ? beforeId.slice(targetParent.length + 1) : '';
         const rest = parts.filter(x => x !== myPart);
         insertAt(rest, myPart, beforePart);
-        await writeChat(p.dir, { order: rest });
+        await saveOrder(p.dir, rest, x => !!sibs.find(s => s.id === `${targetParent}.${x}`)?.hidden);
         dropList(p.dir);
       }
       return { id, oldId: id, moved: false, reordered: true, idMap: {} };
@@ -693,7 +865,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     // 要改的清单先都读一遍：读不懂就停在这，什么都还没动
     const oldFile = !n.auto && n.src?.file ? n.src.file : '';
     for (const x of [n, p, oldParentNode]) if (x && (await chatOf(x.dir))?.broken) throw new Error(`「${x.name}」的 .catbox/chat.json 坏了，先修好再移动`);
-    await fixedOf(rootsFile, [], { check: Array.isArray });
+    await readRoots();
     if (oldFile) await fixedOf(oldFile, {});
     if (p) await readOwn(p.dir);
     // 无痕对话（含继承来的）挪到哪都还是无痕；移进无痕对话的，连下级一起变无痕：每一段自己都写上，以后单独挪出去也不丢
@@ -703,7 +875,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     await beforeMove?.();
 
     // 中途哪一步写不上就全部放回原样：目录挪回去，动过的文件还原
-    const touched = [...new Set([rootsFile, oldFile, oldParentNode && chatFile(oldParentNode.dir), p && chatFile(p.dir), p && manifestOf(p.dir), chatFile(n.dir),
+    const touched = [...new Set([rootsFile, hiddenRootsFile, hiddenKidsFile, oldFile, oldParentNode && chatFile(oldParentNode.dir), p && chatFile(p.dir), p && manifestOf(p.dir), chatFile(n.dir),
       ...hide.flatMap(x => [chatFile(x.dir), path.join(x.dir, NO_BACKUP_MARK)])].filter(Boolean))];
     const before = new Map();
     for (const f of touched) before.set(f, await readFile(f).catch(e => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }));
@@ -741,49 +913,45 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
     // 1. 从旧父级清单摘除
     if (!n.parent) {
       await withRoots(async () => {
-        const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
-        await writeJson(rootsFile, cur.filter(r => r?.id !== id));
+        const cur = await readRoots();
+        await writeRoots(cur.filter(r => r?.id !== id));
       });
     } else if (!n.auto && n.src?.file) {
-      const m = await fixedOf(n.src.file, {});
+      const m = await openManifest(n.src.file);
       const at = walk(m, n.src.trail);
       if (at?.hit) {
         at.list.splice(at.list.indexOf(at.hit), 1);
-        await save(n.src.file, m);
+        await saveManifest(n.src.file, m);
       }
     }
     if (oldParentNode) {
-      const oldChat = await chatOf(oldParentNode.dir);
-      if (Array.isArray(oldChat?.order)) {
-        const oldPart = id.slice(oldParentNode.id.length + 1);
-        await writeChat(oldParentNode.dir, { order: oldChat.order.filter(x => x !== oldPart) }).catch(() => {});
-      }
+      await dropOrder(oldParentNode, id.slice(oldParentNode.id.length + 1), all).catch(() => {});
       dropList(oldParentNode.dir);
     }
 
     // 2. 挂入新父级并写入目标顺序
     if (!targetParent) {
       await withRoots(async () => {
-        const cur = await fixedOf(rootsFile, [], { check: Array.isArray });
+        const cur = await readRoots();
         const rest = cur.filter(r => r?.id !== part);
-        const entry = { id: part, dir: storeRoot(nextDir), ...(n.name ? { name: n.name } : {}) };
+        const entry = { id: part, dir: storeRoot(nextDir), ...(n.name ? { name: n.name } : {}), ...(n.made ? { made: true } : {}) };
         const idx = beforeId ? rest.findIndex(r => r?.id === beforeId) : -1;
         if (idx >= 0) rest.splice(idx, 0, entry);
         else rest.push(entry);
-        await writeJson(rootsFile, rest);
+        await writeRoots(rest);
       });
     } else {
       const autoFound = shouldMoveDir && [p.dir, ...(p.childrenIn ? [path.resolve(p.dir, untilde(p.childrenIn))] : [])].includes(path.dirname(nextDir));
       if (!autoFound) {
-        const own = await readOwn(p.dir);
+        const own = await openManifest(manifestOf(p.dir));
         const rel = nextDir.startsWith(p.dir + path.sep) ? path.relative(p.dir, nextDir) : nextDir;
-        (own.children ||= []).push({ id: part, name: n.name, dir: rel });
-        await save(manifestOf(p.dir), own);
+        (own.children ||= []).push({ id: part, name: n.name, dir: rel, ...(n.made ? { made: true } : {}) });
+        await saveManifest(manifestOf(p.dir), own);
       }
       const parts = targetSibs.map(x => x.id.slice(targetParent.length + 1));
       const beforePart = beforeId && beforeId.startsWith(`${targetParent}.`) ? beforeId.slice(targetParent.length + 1) : '';
       insertAt(parts, part, beforePart);
-      await writeChat(p.dir, { order: parts });
+      await saveOrder(p.dir, parts, x => (x === part ? !!hide.length : !!targetSibs.find(s => s.id === `${targetParent}.${x}`)?.hidden));
       dropList(p.dir);
     }
     return { id: newId, oldId: id, moved: true, reordered: true, idMap, dirs: { from: n.dir, to: nextDir } };
@@ -805,7 +973,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), se
   const inLine = fn => (...a) => { const run = line.catch(() => {}).then(() => fn(...a)); line = run; return run; };
   return {
     nodes, find, trail, add: inLine(add), remove: inLine(remove), restore: inLine(restore), rename: inLine(renameNode), move: inLine(moveNode), uidFor: inLine(uidFor),
-    writeChat, chatOf,
-    roots, rootsFile,
+    writeChat, chatOf, dirFate,
+    roots, rootsFile, settleRoots: inLine(async () => { await settleRoots(); await settleKids(); }),
   };
 }

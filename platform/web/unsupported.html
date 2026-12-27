@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CatBox</title>
+<!-- 模板不支持这台电脑的系统时，它的页面换成这页（core/tree.mjs） -->
+<style>
+:root { color-scheme: light dark; --paper: #fff; --ink: #14151a; --mute: #7b7f8c; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; } }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)) 24px 24px; box-sizing: border-box; background: var(--paper); color: var(--ink); font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; text-align: center; }
+h1 { margin: 0 0 8px; font-size: 18px; }
+p { margin: 0; color: var(--mute); }
+</style>
+<link rel="stylesheet" href="/theme.css" id="theme">
+</head>
+<body>
+<main>
+<h1 id="title"></h1>
+<p id="text"></p>
+</main>
+<script>
+const q = new URLSearchParams(location.search);
+const paint = lang => {
+  const zh = lang === 'zh', name = q.get(zh ? 'name' : 'en') || q.get('name') || '', only = q.get('only') || 'macOS';
+  document.documentElement.lang = zh ? 'zh-CN' : 'en';
+  document.getElementById('title').textContent = zh ? `「${name}」只支持 ${only}` : `${name} only runs on ${only}`;
+  document.getElementById('text').textContent = zh ? `这台电脑的系统用不了它的页面，请在 ${only} 上打开。` : `Its pages can't run on this computer's system. Open it on ${only}.`;
+};
+let saved = '';
+try { saved = localStorage.getItem('catbox.lang') || ''; } catch { /* 存不了 */ }
+paint(q.get('lang') || saved || (navigator.language.startsWith('zh') ? 'zh' : 'en'));
+addEventListener('message', e => {
+  if (e.data?.catbox === 'lang') paint(e.data.lang);
+  if (e.data?.catbox === 'safe') document.documentElement.style.setProperty('--safe-top', `${Number(e.data.top) || 0}px`);
+});
+</script>
+</body>
+</html>

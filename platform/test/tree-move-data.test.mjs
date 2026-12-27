@@ -151,7 +151,7 @@ test('彻底删除无痕对话：本机数据里搜不到它的编号和结论�
 
 test('正在变长的文件：发出去的字节数等于说好的长度', async t => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-grow-'));
-  t.after(() => rm(top, { recursive: true, force: true }));
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const file = path.join(top, 'a.txt');
   await writeFile(file, Buffer.alloc(300000, 97));
   const files = createFiles({ tree: { find: async id => ({ id, dir: top }), nodes: async () => [{ id: 'x', dir: top }] } });

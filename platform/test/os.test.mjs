@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, walkSize, pathKey, processRows, processTable, shellArgv, withNode, withPath } from '../lib/os.mjs';
+import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, walkSize, pathKey, processRows, processTable, shellArgv, withNode, withPath, fillCommand } from '../lib/os.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Mac 外壳（app/）、安卓、构建脚本本来就只在那个系统上跑
@@ -36,7 +36,11 @@ test('系统相关的调用只在 os.mjs 里', () => {
 
 // 模板和技能要在 Mac 和 Windows 上都能跑：系统差别只在同步进各自目录的 portable.mjs 里。只支持 Mac 的写在 MAC_ONLY，注明原因
 const MAC_ONLY = {
-  'templates/media': '自媒体模板只支持 Mac（OBS、系统字体、终端都是 Mac 的），media/package.json 的 os 只写 darwin',
+  'templates/media/media/live/': '直播只支持 Mac（OBS、抠像）',
+  'templates/media/media/platform/agent/': '自媒体里的对话只支持 Mac',
+  'templates/media/media/platform/term/': '自媒体里的终端只支持 Mac',
+  'templates/media/media/server.mjs': '重开 OBS，直播用的，只支持 Mac',
+  'templates/media/media/edit/edit-projects.mjs': '找 Claude 桌面应用的记录，Windows 上没有这个目录就当没有',
 };
 test('模板和技能不直接起只有 Unix 或 Mac 才有的命令；只支持 Mac 的写明豁免', () => {
   const root = path.join(plat, '..'), skip = new Set(['node_modules', 'test', 'tests', 'vendor', 'dist']);
@@ -51,13 +55,12 @@ test('模板和技能不直接起只有 Unix 或 Mac 才有的命令；只支持
   const bad = [];
   for (const f of ['templates', 'skills'].map(d => path.join(root, d)).filter(d => statSync(d, { throwIfNoEntry: false })).flatMap(d => walk(d))) {
     const rel = path.relative(root, f).replace(/\\/g, '/');
-    if (Object.keys(MAC_ONLY).some(d => rel.startsWith(`${d}/`))) continue;
+    if (Object.keys(MAC_ONLY).some(d => rel.startsWith(d))) continue;
     readFileSync(f, 'utf8').split('\n').forEach((line, i) => { for (const [re, what] of rules) if (re.test(line) && !/^\s*\/\//.test(line)) bad.push(`${rel}:${i + 1} ${what}`); });
   }
   assert.deepEqual(bad, [], `换成两边都能跑的写法（Node 自带的，或 portable.mjs）：\n${bad.join('\n')}`);
-  // 豁免的真的只支持 Mac：声明改了就要跟着改
-  const pkg = path.join(root, 'templates', 'media', 'media', 'package.json');
-  if (statSync(pkg, { throwIfNoEntry: false })) assert.deepEqual(JSON.parse(readFileSync(pkg, 'utf8')).os, ['darwin'], '自媒体模板不再只支持 Mac，去掉豁免');
+  // 豁免的那几处还在（搬走、删掉了就从名单里去掉）
+  if (statSync(path.join(root, 'templates', 'media'), { throwIfNoEntry: false })) for (const f of Object.keys(MAC_ONLY)) assert.ok(statSync(path.join(root, f), { throwIfNoEntry: false }), `${f} 没了，去掉豁免`);
 });
 
 // 测试里经平台起的 shell 进程要整棵收：Windows 上 Git Bash 外层只是启动器，只杀它（child.kill、process.kill、注入空进程表的 runs.stop）真跑命令的子进程会留下一直空转
@@ -278,4 +281,19 @@ test('挪旧日志：还被刚退的进程占着就等一下再挪；没有、�
     assert.equal(keepLast(log, { rename: (a, b) => { if (busy-- > 0) throw Object.assign(new Error('占着'), { code: 'EBUSY' }); renameSync(a, b); } }), true);
     assert.equal(readFileSync(path.join(dir, 'main.1.log'), 'utf8'), '旧的');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('命令里的 {template}：Windows 的反斜杠换成 /，目录带空格就套引号，经系统的 shell 真能跑起来', () => {
+  assert.equal(fillCommand('node {template}/a.mjs', 'C:\\Users\\me\\t', { win: true }), 'node C:/Users/me/t/a.mjs');
+  assert.equal(fillCommand('A=1 zsh {template}/s.sh server', '/x y/t', { win: false }), 'A=1 zsh "/x y/t/s.sh" server');
+  assert.equal(fillCommand('node "{template}/a.mjs" --root={template}', '/x y/t', { win: false }), 'node "/x y/t/a.mjs" --root="/x y/t"');
+  const top = mkdtempSync(path.join(tmpdir(), 'catbox-fill-'));
+  try {
+    const dir = path.join(top, 'my template');
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, 'a.mjs'), 'console.log("filled ok")');
+    const [sh, ...args] = shellArgv({ login: false });
+    const r = spawnSync(sh, [...args, fillCommand('node {template}/a.mjs', dir)], { encoding: 'utf8', env: withPath(process.env), windowsVerbatimArguments: /cmd(\.exe)?$/i.test(sh), windowsHide: true });
+    assert.equal(r.stdout.trim(), 'filled ok', r.stderr);
+  } finally { rmSync(top, { recursive: true, force: true }); }
 });

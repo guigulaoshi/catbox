@@ -20,15 +20,16 @@ const fill = (s, vars) => String(s || '').replace(/\{(\w+)\}/g, (m, k) => (k in 
 
 // 一个模板的兼容情况，按 HOSTS 的顺序补齐默认做法；没有 compat.json 的回 null
 export async function templateCompat(tplDir, id = path.basename(tplDir)) {
-  let j = null;
-  try { j = JSON.parse(await readFile(path.join(tplDir, 'compat', 'compat.json'), 'utf8').catch(() => 'null')); } catch { return null; }
+  let j = null, broken = false;
+  const text = await readFile(path.join(tplDir, 'compat', 'compat.json'), 'utf8').catch(e => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return 'null'; throw e; });
+  try { j = JSON.parse(text); } catch { j = {}; broken = true; }
   if (!j) return null;
   const vars = { id, page: j.page || '' };
   const hosts = HOSTS.map(h => {
     const x = j.hosts?.[h.id] || {};
     return { id: h.id, name: h.name, status: STATUS[x.status] ? x.status : 'untested', tested: x.tested || '', install: fill(x.install || h.install, vars), open: fill(x.open || h.open, vars), issues: x.issues || '' };
   });
-  return { page: j.page || '', needs: j.needs || '', hosts };
+  return { page: j.page || '', needs: j.needs || '', hosts: broken ? hosts.map(h => ({ ...h, issues: 'compat.json 写坏了，读不出来' })) : hosts, ...(broken ? { broken } : {}) };
 }
 
 const cell = s => String(s || '—').replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -77,8 +78,10 @@ export function createCompat({ templatesDir = '', agentsFile }) {
     return { status: STATUS, hosts: HOSTS.map(({ id, name }) => ({ id, name })), caps: a.caps || {}, agents: a.agents || [], templates: list };
   }
   async function syncReadmes({ write = true } = {}) {
-    const changed = [];
-    for (const tpl of await templates()) {
+    const changed = [], list = await templates();
+    const broken = list.filter(t => t.broken).map(t => t.id);
+    if (broken.length) throw new Error(`这些模板的 compat/compat.json 不是合法的 JSON：${broken.join('、')}`);
+    for (const tpl of list) {
       const file = path.join(rootDir, tpl.id, 'compat', 'README.md');
       const old = await readFile(file, 'utf8').catch(() => '');
       const next = renderReadme(old, tpl, compatTable(tpl));

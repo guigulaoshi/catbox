@@ -71,5 +71,5 @@ test('手机：点开干完没看的对话，「列表」页签的黄点跟着�
     await page.tap('#home');
     await page.waitForFunction(() => document.getElementById('home').getAttribute('aria-current') === 'true');
     assert.deepEqual([await page.$eval('.node[data-id="life"]', e => e.hasAttribute('data-under')), await page.isHidden('#navbadge')], [true, false]);
-  } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

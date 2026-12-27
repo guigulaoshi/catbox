@@ -40,7 +40,7 @@ test.after(async () => {
   if (!box) return;
   box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r));
   await box.close?.().catch?.(() => {});
-  await rm(top, { recursive: true, force: true });
+  await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 test('外壳：左栏等对话列表、新对话框等模板、对话框等对话页时都转圈，来了换掉', { skip }, async () => {

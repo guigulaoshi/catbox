@@ -1,4 +1,4 @@
-// 设置：整个平台浅色还是深色、界面中文还是英文。存在数据目录 theme.json（{ mode: 'light' | 'dark', lang: 'zh' | 'en' }，没存过皮肤就跟系统）。
+// 设置：整个平台浅色还是深色、界面中文还是英文。存在个人数据目录 theme.json（{ mode: 'light' | 'dark', lang: 'zh' | 'en' }，没存过皮肤就跟系统）。
 // 语言：装的时候 Agent 照用户说话的语言跑 setup.mjs --lang 写进来；没写过的全新安装，第一次有浏览器来取 /i18n.js 时按它的
 // Accept-Language 定（中文系用中文，其余用英文）并记下来，之后自媒体这类服务读 /api/theme 也一致；已有 theme.json 却没写语言的（老安装）照旧是中文。
 // GET /theme.css 按它出一份样式：外壳、对话页、平台自带的页面在自己的样式后面引。
@@ -7,6 +7,7 @@
 // GET /i18n.js：web/i18n.js 前面写上当前语言，平台的页面在 <head> 里第一个引它。
 import path from 'node:path';
 import { readdir, readFile } from 'node:fs/promises';
+import { THEME } from './personal.mjs';
 import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
 
 const SETS = {
@@ -18,24 +19,27 @@ const langOf = t => (t?.lang === 'en' ? 'en' : 'zh');
 // 浏览器想要的语言：排第一个的是中文系就中文，别的都英文；没带就不算
 export const browserLang = accept => { const first = String(accept || '').split(',')[0].trim().toLowerCase(); return first ? (first.startsWith('zh') ? 'zh' : 'en') : ''; };
 
+// 按下去当场看得出点上了：平台自带的页面都引这份样式
+const PRESSED = ':where(button, summary, [role="button"]):active:not(:disabled) { opacity: .55; }\n';
 export function themeCss(t) {
   const mode = modeOf(t);
-  if (!mode) return '';
+  if (!mode) return PRESSED;
   const vars = Object.entries(SETS[mode]).map(([k, v]) => `--${k}: ${v};`).join(' ');
   return [
     `:root, :root[data-mode=dark] { color-scheme: ${mode}; ${vars} }`,
     `@media (prefers-color-scheme: dark) { :root { ${vars} } }`,
     `@media (prefers-color-scheme: light) { :root { ${vars} } }`,
-  ].join('\n') + '\n';
+  ].join('\n') + '\n' + PRESSED;
 }
 
-// 模板（template.json）和猫窝（catbox.json）自带的英文：en.name / en.description / en.tabs.<页编号>.{name,description}，
+// 模板（template.json）和猫窝（catbox.json）自带的英文：en.name / en.description / en.tabs.<页编号>.{name,description} / en.words（中文 → 英文），
 // 跟着 /i18n.js 一起下发成 window.CATBOX_WORDS（中文 → 英文），界面上模板名、页面名和介绍跟着语言换
 export async function templateWords({ templatesDir = '', selfDir = '' } = {}) {
   const words = {};
   const add = (zh, en) => { if (typeof zh === 'string' && zh.trim() && typeof en === 'string' && en.trim()) words[zh.trim()] = en.trim(); };
   const take = j => {
     if (!j || typeof j !== 'object' || !j.en) return;
+    for (const [zh, en] of Object.entries(j.en.words || {})) add(zh, en);   // 模板自己别处露出的字（「存储」「工具」页里它报的条目）
     add(j.name, j.en.name); add(j.description, j.en.description);
     for (const t of Array.isArray(j.tabs) ? j.tabs : []) { const e = j.en.tabs?.[t?.id]; if (e) { add(t.name, e.name); add(t.description, e.description); } }
   };
@@ -45,8 +49,9 @@ export async function templateWords({ templatesDir = '', selfDir = '' } = {}) {
   }
   return words;
 }
-export function createTheme({ home, root, templatesDir = '', events = null }) {
-  const file = path.join(home, 'theme.json');
+// onLang(语言)：界面语言换了（开着的对话要跟着换回复语言）
+export function createTheme({ dataDir, root, templatesDir = '', events = null, onLang = () => {} }) {
+  const file = path.join(dataDir, THEME);
   let queue = Promise.resolve();
   const inLine = fn => {
     const next = queue.catch(() => {}).then(fn);
@@ -82,15 +87,16 @@ export function createTheme({ home, root, templatesDir = '', events = null }) {
     if (req.method === 'GET' && p === '/api/theme') { const t = await readJson(file, null); send(200, { mode: modeOf(t), lang: langOf(t) }); return true; }
     if (req.method === 'POST' && p === '/api/theme') {
       const got = (await body()) || {};
-      const { next, changed } = await inLine(async () => {
+      const { next, changed, relang } = await inLine(async () => {
         // 用户显式修改皮肤或语言时，若原 theme.json 已损坏则回退默认并允许自愈覆写
         const old = (await readJson(file, null)) || {};
         const n = { mode: 'mode' in got ? modeOf(got) : modeOf(old), lang: 'lang' in got ? langOf(got) : langOf(old) };
         await writeJson(file, { ...(n.mode ? { mode: n.mode } : {}), lang: n.lang });
-        return { next: n, changed: n.mode !== modeOf(old) || n.lang !== langOf(old) };
+        return { next: n, changed: n.mode !== modeOf(old) || n.lang !== langOf(old), relang: n.lang !== langOf(old) };
       });
       // 别的设备（手机、另一个窗口）上开着的外壳跟着换：真变了才发
       if (changed) events?.emit('theme', next);
+      if (relang) onLang(next.lang);
       send(200, next);
       return true;
     }

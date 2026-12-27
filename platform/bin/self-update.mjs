@@ -4,13 +4,15 @@
 //   node platform/bin/self-update.mjs finish   apply 之后做：等对话空下来重启服务、模板服务换新、外壳代码变了重新打包（由主服务脱开自己起，这时跑的已经是新代码）
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { contains, git, latestTag, OFFICIAL, officialRemote, runFile } from '../core/self-update.mjs';
+import { sameProc } from '../core/proc-id.mjs';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { homeDir } from '../lib/home.mjs';
-import { desktopAppDir, IS_WIN, processRows, spawnCommand } from '../lib/os.mjs';
+import { alive, desktopAppDir, IS_WIN, processRows, spawnCommand, startedAt } from '../lib/os.mjs';
 import { command } from '../lib/portable.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,24 +50,78 @@ export async function plan(root) {
     // 本机有自己的提交：先试合一遍（不动工作区），有冲突就不做
     const from = await git(r.dir, ['rev-parse', 'HEAD']);
     if (await git(r.dir, ['merge-base', '--is-ancestor', 'HEAD', found.sha]) == null && await git(r.dir, ['merge-tree', '--write-tree', 'HEAD', found.sha]) == null) { bad.push(`${r.slug}：本机的提交和新版有冲突（${r.dir}）`); continue; }
+    // 新版加的文件，本机有同名的没跟踪文件：合的时候才失败的话，前面的仓库已经换了
+    const lines = async args => String(await git(r.dir, ['-c', 'core.quotePath=false', ...args]) || '').split('\n').filter(Boolean);
+    const added = new Set(await lines(['diff', '--name-only', '--no-renames', '--diff-filter=A', 'HEAD', found.sha]));
+    const clash = (await lines(['ls-files', '--others', '--exclude-standard'])).find(f => added.has(f));
+    if (clash) { bad.push(`${r.slug}：本机有个同名文件会挡住新版（${path.join(r.dir, clash)}）`); continue; }
     todo.push({ dir: r.dir, slug: r.slug, from, sha: found.sha, tag: found.tag });
   }
   if (bad.length) throw new Error(bad.join('；'));
   return todo;
 }
 
+// 正在合哪个仓库：合到一半进程被杀、电脑断电，下次靠它收拾
+export const mergingFile = home => path.join(home, 'self-update-merging.json');
+const pending = async home => {
+  const last = await readJson(runFile(home), null);
+  return last?.phase && last.phase !== 'done' ? last.repos || [] : [];
+};
+
+// 上次合到一半被打断的：合完了的补记下来（好收尾）；没合完的退回原样。合之前没有本地改动，只退「等于新版」的文件；
+// 对不上任何一版的（写到一半，或打断之后有人改过）一个都不动，说清是哪些。打断之后用户自己合着别的东西的不碰。
+export async function recover(home) {
+  const m = await readJson(mergingFile(home), null);
+  if (!m?.r || (m.pid !== process.pid && sameProc(m, { alive, startedAt }))) return;
+  const { r } = m, run = (...a) => git(r.dir, ['-c', 'core.quotePath=false', ...a]);
+  if (existsSync(r.dir) && await run('rev-parse', 'HEAD') != null) {
+    if (await contains(r.dir, r.sha)) {
+      const repos = await pending(home);
+      if (!repos.some(o => o.dir === r.dir)) await writeJson(runFile(home), { phase: 'applied', at: Date.now(), repos: [...repos, r] });
+    } else {
+      const merging = await run('rev-parse', '-q', '--verify', 'MERGE_HEAD');
+      if (merging != null && merging.trim() !== r.sha) return;
+      await rm(path.resolve(r.dir, String(await run('rev-parse', '--git-path', 'index.lock'))), { force: true });
+      if (merging != null) await run('merge', '--abort');
+      const blob = (rev, f) => run('rev-parse', '-q', '--verify', `${rev}:${f}`);
+      const back = [], stuck = [];
+      const changed = String(await run('diff', '--name-only', '--no-renames', 'HEAD', r.sha) || '').split('\n').filter(Boolean);
+      for (const f of changed) {
+        const now = existsSync(path.join(r.dir, f)) ? await run('hash-object', '--', f) : null;
+        const old = await blob('HEAD', f);
+        if (now === old) continue;
+        // 没了的文件（git 先删再写，停在中间）补回来什么也不丢
+        if (now == null || now === await blob(r.sha, f)) back.push({ f, old }); else stuck.push(f);
+      }
+      if (stuck.length) throw new Error(`${r.slug}：上次更新到一半被打断，这些文件停在中间（${r.dir}）：${stuck.slice(0, 5).join('、')}`);
+      for (const { f, old } of back) {
+        if (old != null) { await run('checkout', '-q', 'HEAD', '--', f); continue; }
+        await run('rm', '-q', '--cached', '--ignore-unmatch', '--', f);
+        await rm(path.join(r.dir, f), { force: true });
+      }
+      // 只整理这次更新涉及的文件的暂存区：别的文件里用户 git add 过的照旧（分批，Windows 命令行有长度上限）
+      for (let i = 0; i < changed.length; i += 100) await run('reset', '-q', 'HEAD', '--', ...changed.slice(i, i + 100));
+    }
+  }
+  await rm(mergingFile(home), { force: true });
+}
+
 export async function apply({ root, home }) {
+  await recover(home);
   say('检查新版本');
   const todo = await plan(root);
   // 上次换了代码、收尾没做完的也留着，这次一起收尾；换好一个记一个，半路出错下次还知道从哪换过来的
-  const last = await readJson(runFile(home), null), repos = last?.phase && last.phase !== 'done' ? last.repos || [] : [];
+  const repos = await pending(home);
   for (const r of todo) {
+    await writeJson(mergingFile(home), { pid: process.pid, at: Date.now(), r });
     if (await git(r.dir, ['-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-edit', r.sha], { timeout: 5 * 60e3 }) == null) {
       await git(r.dir, ['merge', '--abort']);
+      await rm(mergingFile(home), { force: true });
       throw new Error(`${r.slug}：没合上（${r.dir}）`);
     }
     if (!repos.some(o => o.dir === r.dir)) repos.push(r);
     await writeJson(runFile(home), { phase: 'applied', at: Date.now(), repos });
+    await rm(mergingFile(home), { force: true });
     say(`${r.slug.split('/')[1]} 已换成 ${r.tag}`);
   }
   if (!todo.length) {

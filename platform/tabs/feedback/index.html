@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<script src="/i18n.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>反馈问题</title>
+<link rel="stylesheet" href="feedback.css">
+<link rel="stylesheet" href="/loading.css">
+<link rel="stylesheet" href="/theme.css" id="theme">
+</head>
+<body>
+<main>
+  <div id="wait" class="wait"><div class="cb-loading"></div></div>
+  <div id="failed" class="failed" hidden><span>没连上</span><button id="retry" type="button" class="btn">重试</button></div>
+  <form id="form" hidden autocomplete="off">
+    <p class="public">Issue 是公开的，谁都看得到</p>
+    <label><span>标题</span><input id="title" type="text" maxlength="120" translate="no"></label>
+    <label class="grow"><span>内容</span><textarea id="body" translate="no" spellcheck="false"></textarea></label>
+    <div class="foot">
+      <span id="cut" class="cut" hidden>太长，末尾会截掉</span>
+      <a id="go" class="btn primary" target="_blank" rel="noopener noreferrer">去 GitHub 提交</a>
+    </div>
+  </form>
+</main>
+<script type="module" src="feedback.js"></script>
+</body>
+</html>

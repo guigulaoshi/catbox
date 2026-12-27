@@ -407,7 +407,7 @@ test('运行概况：前台带上这一轮在做的那句话；测试带平时�
     assert.equal(brief.find(x => x.kind === 'job').logTail, undefined, 'brief 不带命令日志');
     const noExpect = await waitingDetail({ ...base, expect: async () => 0 });
     assert.equal('expectMs' in noExpect.find(x => x.kind === 'test'), false, '不知道平时要多久就不写');
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('foregroundOf 与 session：连续工具步骤维护独立时间戳，老记录缺少 ats 时仅末步带时间', async () => {

@@ -6,7 +6,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IS_WIN, killTree } from '../os.mjs';
+import { killTree, venvPython } from '../os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = path.join(here, 'qwen3-asr-worker.py');
@@ -38,7 +38,7 @@ export function findWhisperModel(dirs = toolDirs('whisper-ggml')) {
 
 export function findQwen3Asr(dirs = toolDirs('qwen3-asr')) {
   for (const d of dirs) {
-    const py = path.join(d, '.venv', IS_WIN ? 'Scripts/python.exe' : 'bin/python');
+    const py = venvPython(path.join(d, '.venv'));
     const model = path.join(d, 'model');
     if (existsSync(py) && existsSync(path.join(model, 'config.json'))) return { python: py, model };
   }

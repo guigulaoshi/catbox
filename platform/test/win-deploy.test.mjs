@@ -24,6 +24,8 @@ test('导出的四个仓库各装在那台的哪里', () => {
 test('换代码：没装的跳过，有本地改动先存补丁再换，外壳跟上次打包成功的比', () => {
   assert.match(UPDATE, /NOT INSTALLED/);
   assert.match(UPDATE, /status --porcelain --untracked-files=no[\s\S]*diff --binary HEAD --output=[\s\S]*reset -q --hard FETCH_HEAD/, '先存补丁再换');
+  assert.match(UPDATE, /diff --binary HEAD --output=\$f\s+if \(\$LASTEXITCODE -ne 0\) \{ Write-Output 'BACKUP FAILED'; exit 1 \}/, '补丁没存成就不换');
+  assert.match(UPDATE, /--diff-filter=A HEAD FETCH_HEAD[\s\S]*ls-files --others[\s\S]*Copy-Item[\s\S]*reset -q --hard FETCH_HEAD/, '会被新代码盖掉的未跟踪文件先留一份');
   assert.match(UPDATE, /app-built\.txt[\s\S]*APP CHANGED/);
   assert.match(UPDATE, /chat-agents-migrate\.mjs --write/, '照 INSTALL 的升级步骤迁移');
   assert.match(UPDATE, /install\.mjs/, 'CupCat 重跑安装');

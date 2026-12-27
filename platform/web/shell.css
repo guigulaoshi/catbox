@@ -347,8 +347,9 @@ body.full #talks iframe:not([data-working]) { content-visibility: hidden; }
 /* 离线时点了右上角：转着圈重新连接，连上前不再显示划掉的云 */
 .offline.retrying .officon { display: none; }
 .offline.retrying .reficon { display: block; animation: mspin .9s linear infinite; }
-/* 离线时一直在后台重连：云朵轻轻闪，连上了自己变回刷新钮 */
-.offline .officon { animation: offpulse 2.4s ease-in-out infinite; }
+/* 离线时一直在后台重连：云朵刚离线闪几下就停住，连上了自己变回刷新钮。
+   长时间挂着的状态提示一律只动几下：一直转的动画哪怕很小，手机也每帧重画整屏（发热、费电），只有「正在干活」的指示才能一直动 */
+.offline .officon { animation: offpulse 2.4s ease-in-out 3; }
 @keyframes offpulse { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .offline .officon { animation: none; } }
 .drefresh.offline { border-color: var(--honey); background: color-mix(in oklab, var(--honey) 16%, var(--paper)); color: var(--ink); }
@@ -435,13 +436,14 @@ body.full { background: #000; }
 .ask .opt[hidden] { display: none; }
 .ask .opt input { width: 15px; height: 15px; margin: 0; accent-color: var(--honey); cursor: pointer; flex: none; }
 .ask input:not([type="checkbox"]) { width: 100%; height: 40px; margin-bottom: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.ask textarea.quote { width: 100%; box-sizing: border-box; margin: -8px 0 16px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; resize: vertical; }
 .ask select { width: 100%; height: 40px; margin-bottom: 10px; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; }
 .ask .dirpick { display: block; width: 100%; height: 40px; margin-bottom: 14px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--wash); color: var(--mute); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask .dirpick { direction: rtl; }
 .ask .dirpick bdi { direction: ltr; unicode-bidi: isolate; }
 .ask .dirpick:hover { color: var(--ink); }
 .ask .acts { display: flex; justify-content: flex-end; gap: 8px; }
-.ask .acts button { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); white-space: nowrap; }
+.ask .acts button { min-height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); white-space: nowrap; }
 .ask .acts .main { border-color: var(--honey); background: var(--honey); color: var(--honey-ink); font-weight: 600; }
 .ask .acts button { transition: background-color .12s, border-color .12s, box-shadow .12s, transform .06s; }
 .ask .acts button:not(.main):hover:not(:disabled) { background: var(--wash); border-color: color-mix(in oklab, var(--mute) 45%, var(--line)); }
@@ -457,7 +459,7 @@ body.full { background: #000; }
     position: relative;
     flex: none;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(78px, 1fr);
+    grid-template-columns: minmax(24px, 1fr) auto minmax(78px, 1fr);
     align-items: center;
     padding: calc(4px + env(safe-area-inset-top)) 12px 0;
     min-height: calc(48px + env(safe-area-inset-top));
@@ -484,11 +486,11 @@ body.full { background: #000; }
     transition: background .12s, color .12s;
   }
   .mtop-refresh:hover, .mtop-refresh:active { background: var(--wash); color: var(--ink); }
-  /* 有新版本可刷新：整颗蜂蜜色实心，外面一圈光慢慢扩散，一眼看得出该点了 */
+  /* 有新版本可刷新：整颗蜂蜜色实心，外面一圈光扩散几下就停，一眼看得出该点了 */
   .mtop-refresh.dirty, .mtop-refresh.offline { background: var(--honey); color: #1b1404; }
   .mtop-refresh.offline.dirty::after { display: none; }
   .mtop-refresh.dirty svg { stroke-width: 2.4; }
-  .mtop-refresh.dirty::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--honey); animation: refreshping 1.6s ease-out infinite; pointer-events: none; }
+  .mtop-refresh.dirty::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--honey); animation: refreshping 1.6s ease-out 3 forwards; pointer-events: none; }
   @keyframes refreshping { from { transform: scale(1); opacity: .8; } to { transform: scale(1.7); opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .mtop-refresh.dirty::after { animation: none; opacity: 0; } }
   .drefresh, .dfull { display: none; }
@@ -497,9 +499,15 @@ body.full { background: #000; }
   body[data-pane="right"] .mtop-full { display: grid; }
   .tabs { padding: 0 10px; }
   .mtop-refresh svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .mtop-tabs { grid-column: 2; grid-row: 1; display: flex; align-items: center; justify-content: center; gap: clamp(12px, 8vw - 4px, 28px); height: 44px; }
+  .mtop-tabs { grid-column: 2; grid-row: 1; min-width: 0; display: flex; align-items: center; justify-content: center; height: 44px; }
+  /* 三个钮之间的空当是两块能缩的占位，不用 gap：系统字号调大时 em 和定高都不跟着变，挤了只能靠它收窄，才不压到两边的钮上 */
+  .mtop-tabs::before, .mtop-tabs::after { content: ''; flex: 0 1 auto; width: clamp(12px, 8vw - 4px, 28px); order: 1; }
+  .mtop-tabs::after { order: 3; }
+  .mtop-tabs button:nth-of-type(2) { order: 2; }
+  .mtop-tabs button:nth-of-type(3) { order: 4; }
   .mtop-tabs button {
     position: relative;
+    flex: none;
     height: 44px;
     padding: 0 6px;
     border: 0;
@@ -562,7 +570,8 @@ body.full { background: #000; }
   .right > #tabs button {
     flex: 1 0 58px;
     max-width: 120px;
-    height: 44px;
+    height: auto;
+    min-height: 44px;
     padding: 3px 4px;
     border-radius: 10px;
     background: none;
@@ -577,7 +586,7 @@ body.full { background: #000; }
   }
   .right > #tabs button .ticon { display: grid; place-items: center; width: 22px; height: 22px; }
   .right > #tabs button .ticon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .right > #tabs button .tlabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .right > #tabs button .tlabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; line-height: normal; }
   .right > #tabs button[aria-selected="true"] { background: none; color: var(--ink); font-weight: 650; }
   .right > #tabs button[aria-selected="true"] .ticon { color: var(--honey); }
 
@@ -689,3 +698,5 @@ body.full .wtop::after, body.full .wpaws { display: none; }
 .ask .tplicon.blank::before { content: ""; width: 16px; height: 16px; border: 1.6px dashed var(--mute); border-radius: 5px; }
 .ask .tplname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ask .tpltag { flex: none; margin-left: auto; padding: 1px 7px; border-radius: 999px; background: var(--wash); color: var(--mute); font-size: 12px; white-space: nowrap; }
+/* 正在把网页交给系统浏览器 */
+.opening-out, .opening-out * { cursor: progress; }

@@ -32,5 +32,6 @@ test('提问挂着时按停止：当场停下，不等 15 秒把进程收掉', a
     assert.ok(await until(() => s.phase === 'ask'), '先问了一个选择题');
     s.interrupt();
     assert.ok(await until(() => ['done', 'idle'].includes(s.phase), 3000), `当场停下（现在 ${s.phase}）`);
+    assert.equal(s.snapshot().items.find(x => x.k === 'ask').skipped, true, '没答就停下的提问不记成已回答');
   } finally { s.close?.(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 });

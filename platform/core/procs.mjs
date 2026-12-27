@@ -32,7 +32,7 @@ export async function busyAtUrl(url, get = fetch) {
 }
 
 export function createProcs({ home, tree, shell = shellArgv(), onChange = null, onCrash = null, now = Date.now, busy = async () => new Set(), fetchImpl = fetch,
-  listeners = listenersDefault, links = tcpLinks, rows = processRows, isUp = listening, born = startedAt, cwds = cwdMap, canStart = true }) {
+  listeners = listenersDefault, links = tcpLinks, rows = processRows, isUp = listening, born = startedAt, cwds = cwdMap, canStart = true, env = {}, foreign = async () => false }) {
   const book = path.join(home, 'procs.json'), logs = path.join(home, 'logs');
   const keyOf = (owner, name) => `${owner}/${name}`;
   const logOf = key => path.join(logs, `${key.replace(/[^\p{L}\p{N}_.-]+/gu, '_')}.log`);
@@ -83,8 +83,8 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
       seen.add(n.id);
       for (const s of n.services) {
         const key = keyOf(n.id, s.name), pid = Number(pids[key]?.pid) || 0, running = sameProc(pids[key]);
-        const up = s.port ? await listening(s.port) : running;
-        out.push({ owner: n.id, ownerName: n.name, name: s.name, port: s.port, url: s.port ? `http://127.0.0.1:${s.port}/` : '', managed: !!s.command, running, up, asleep: !up && auto(s) && !held.has(key), pid: running ? pid : 0, startedAt: running ? pids[key].at : 0 });
+        const heard = s.port ? await listening(s.port) : running, other = !!(s.port && heard && await foreign(s.port)), up = heard && !other;
+        out.push({ owner: n.id, ownerName: n.name, name: s.name, port: s.port, url: s.port ? `http://127.0.0.1:${s.port}/` : '', managed: !!s.command, running, up, ...(other ? { foreign: true } : {}), asleep: !heard && auto(s) && !held.has(key), pid: running ? pid : 0, startedAt: running ? pids[key].at : 0 });
       }
     }
     return out;
@@ -104,7 +104,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
       const fd = openLog(logOf(key));
       let child;
       try {
-        child = spawnCommand(shell[0], withExitCode(shell, s.command), { cwd: s.cwd, detached: true, stdio: ['ignore', fd, fd], env: { ...withPath(process.env), CATBOX_CODE: codeOf(key), ...(s.port ? { PORT: String(s.port) } : {}) } });
+        child = spawnCommand(shell[0], withExitCode(shell, s.command), { cwd: s.cwd, detached: true, stdio: ['ignore', fd, fd], env: { ...withPath(process.env), ...env, CATBOX_CODE: codeOf(key), ...(s.port ? { PORT: String(s.port) } : {}) } });
       } finally {
         try { closeSync(fd); } catch { /* ignore */ }
       }
@@ -154,7 +154,13 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
   async function wake({ port = 0, url = '', wait = 0, byHand = true } = {}) {
     port = Number(port) || portOf(url);
     const m = (await managed()).get(port);
-    if (!m) return { managed: false, up: port ? await isUp(port) : false };
+    // 端口上是别套猫窝的服务：不连
+    const other = async () => !!(port && await isUp(port) && await foreign(port));
+    if (!m) {
+      if (await other() && (await tree.nodes()).some(n => n.services.some(s => s.port === port))) return { managed: false, up: false, foreign: true };
+      return { managed: false, up: port ? await isUp(port) : false };
+    }
+    if (await other()) return { managed: true, up: false, foreign: true };
     touch(port);
     const woke = await wakeOne(m, { byHand });
     let up = await isUp(port);
@@ -167,6 +173,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
     }
     // 叫醒后真听上了再报一次（起的那一刻端口还没开，左栏的醒着 / 睡着靠这一下更新）
     if (woke && up) onChange?.({});
+    if (up && await foreign(port)) return { managed: true, up: false, foreign: true };
     return { managed: true, up, woke };
   }
   // 定时任务到点：这个项目和一路上级登记的、它界面里用到的服务都叫醒
@@ -188,7 +195,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
     const nodes = await tree.nodes(), busyTalks = await busy();
     const chats = nodes.filter(n => busyTalks.has(n.id)).map(n => ({ id: n.id, name: n.name }));
     const work = [];
-    for (const n of nodes) if (n.busy && await busyAt(n.busy)) work.push({ id: n.id, name: n.name });
+    for (const n of nodes) if (n.busy && !await foreign(portOf(n.busy)) && await busyAt(n.busy)) work.push({ id: n.id, name: n.name });
     return { chats, work };
   }
   // 上一个主服务起的、这会儿没了的：照退出码补报出错退出（自己起的当场就报过）
@@ -223,7 +230,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
     for (const m of ms.values()) {
       const talkBusy = [...m.users].some(id => busyTalks.has(id));
       if (!listen.has(m.s.port)) { lastUsed.delete(m.key); if (talkBusy && await wakeOne(m)) dirty = true; continue; }
-      if (!canStart) continue;
+      if (!canStart || await foreign(m.s.port)) continue;
       if (!lastUsed.has(m.key)) lastUsed.set(m.key, now());
       const idle = Number(m.s.idle ?? IDLE_MIN);
       if (!(idle > 0)) continue;
@@ -262,7 +269,10 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
         const entry = pids[key], pid = Number(entry?.pid) || 0;
         if (sameProc(entry)) await kill(pid);
         else {
-          const s = await spec(owner, name), on = s?.port ? await portPids(s.port) : [], ours = on.length ? await listenersOf(s, entry, on) : [];
+          const s = await spec(owner, name), on = s?.port ? await portPids(s.port) : [];
+          // 偏移撞了时，别套后起的服务也会「像是刚起的」：先认是不是别套的
+          if (on.length && await foreign(s.port)) throw new Error(`端口 ${s.port} 上是另一套猫窝的服务，没动它`);
+          const ours = on.length ? await listenersOf(s, entry, on) : [];
           if (on.length && !ours.length) throw new Error(`端口 ${s.port} 上是别的程序，不是这个服务，没动它`);
           for (const p of ours) await kill(p);
         }
@@ -290,7 +300,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
       if (target) break;
     }
     if (!target) throw new Error('找不到对应的平台托管服务');
-    if (!force && target.node.busy && await busyAtUrl(target.node.busy, fetchImpl)) {
+    if (!force && target.node.busy && !await foreign(portOf(target.node.busy)) && await busyAtUrl(target.node.busy, fetchImpl)) {
       throw new Error(`「${target.node.name}」正在忙（如直播或导出），已拒绝重启；确认要强行重启请加 force`);
     }
     const { node, s } = target;
@@ -313,6 +323,7 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
   }
   async function handle({ req, url, send, body, remote = false }) {
     if (url.pathname === '/api/procs' && req.method === 'GET') { send(200, { services: await list(url.searchParams.get('id') || '') }); return true; }
+    if (url.pathname === '/api/procs/owner' && req.method === 'GET') { const port = Number(url.searchParams.get('port')) || 0; send(200, { foreign: (await tree.nodes()).some(n => n.services.some(s => s.port === port)) && await foreign(port) }); return true; }
     if (url.pathname === '/api/procs/quit' && req.method === 'GET') { send(200, await quitCheck()); return true; }
     if (url.pathname === '/api/procs/log' && req.method === 'GET') { send(200, { text: await tail(url.searchParams.get('owner') || '', url.searchParams.get('name') || '') }); return true; }
     // 打开页时叫醒它要的服务（等它听上再回）；当前看着的页每分钟报一次端口，算在用

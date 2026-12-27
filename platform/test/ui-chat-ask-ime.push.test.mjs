@@ -1,4 +1,4 @@
-// 提问卡片与快捷回复的「其他」框：输入法组合态按回车不提交，平常回车才提交；批计划 <pre> 与 .ask.closed 题干标 translate="no"
+// 提问卡片与快捷回复的「其他」框：输入法组合态按回车不提交，平常回车才提交；批计划正文按 Markdown 排版，它与 .ask.closed 题干标 translate="no"
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chatPageServer, openBrowser } from './_browser.mjs';
@@ -72,7 +72,7 @@ test('快捷回复「其他」框：compositionstart 后回车不误提交，blu
   } finally { await page.close(); srv.close(); }
 });
 
-test('批计划 <pre> 与 .ask.closed 题干具备 translate="no"，英文下后半段翻为 answered', { skip: SKIP }, async () => {
+test('批计划正文按 Markdown 排版，它与 .ask.closed 题干具备 translate="no"，英文下后半段翻为 answered', { skip: SKIP }, async () => {
   const items = [
     { k: 'ask', kind: 'plan', id: 'p1', at: Date.now() - 2000, title: '批计划', text: '1. 重构核心模块\n2. 补测试', options: [{ id: 'ok', label: '批准' }] },
     { k: 'ask', kind: 'question', id: 'q2', done: true, at: Date.now() - 1000, questions: [{ q: '先修哪个页面？' }] },
@@ -86,11 +86,11 @@ test('批计划 <pre> 与 .ask.closed 题干具备 translate="no"，英文下后
   const page = await browser.newPage();
   try {
     await page.goto(`${srv.base}/term/chat?id=x&lang=en`);
-    await page.waitForSelector('.row.ask pre');
+    await page.waitForSelector('.row.ask .asktext ol li');
     await page.waitForSelector('.row.ask.closed');
     await page.waitForFunction(() => document.querySelector('.row.ask.closed')?.textContent?.includes('answered'));
     const info = await page.evaluate(() => {
-      const pre = document.querySelector('.row.ask pre');
+      const pre = document.querySelector('.row.ask .asktext');
       const closed = document.querySelector('.row.ask.closed');
       const spans = [...closed.querySelectorAll('span')];
       return {

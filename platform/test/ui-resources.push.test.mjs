@@ -49,5 +49,5 @@ test('资源页：谁在用、谁在等、强制放开，共用服务在这页�
     await page.click('#subtabs [data-tab="procs"]');
     await page.waitForFunction(() => !document.querySelector('#body .cb-loading') && !document.querySelector('#body .resshared'));
     assert.deepEqual(await page.locator('#body .svc .what b').allTextContents().then(t => t.filter(x => ['主服务', '对话服务'].includes(x))), [], '后台不再列服务');
-  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

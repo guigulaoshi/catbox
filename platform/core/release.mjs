@@ -1,7 +1,7 @@
 // 发布状态：要公开的各仓库在本机导出克隆（runtime/oss/<仓库>）和 GitHub 上各到哪一版，最近一次导出锁的是哪个提交、过没过、正在导出没有。
 // bin/release.mjs 的 status 和「发布」页（GET /api/dev/release）都用它；只读，不改任何东西。
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { readLive } from './test-plan.mjs';
 import { findManifests } from '../bin/export-oss.mjs';
@@ -254,4 +254,42 @@ export function verifyCloneFiles(localDir, remoteDir) {
   const extra = [...remote].filter(f => !local.has(f)).sort();
   const missingKey = ['README.md', 'LICENSE'].filter(f => !remote.has(f) || !existsSync(path.join(remoteDir, f)));
   return { ok: !missing.length && !extra.length && !missingKey.length, missing, extra, missingKey, count: remote.size };
+}
+
+// export / publish / abort 同时只跑一个：拿到返回放锁函数，别人占着返回 null；占锁的进程没了就接手
+export function releaseLock(file) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  for (let i = 0; i < 2; i++) {
+    try {
+      writeFileSync(file, String(process.pid), { flag: 'wx' });
+      return () => rmSync(file, { force: true });
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let pid = 0;
+      try { pid = Number(readFileSync(file, 'utf8')); } catch {}
+      if (!pid) return null;
+      try { process.kill(pid, 0); return null; } catch (k) { if (k.code !== 'ESRCH') return null; }
+      rmSync(file, { force: true });
+    }
+  }
+  return null;
+}
+
+// 放弃没发完的这一版，只改本机：清掉待发布记录、删掉没推上去的本机标签，之后要重新导出。线上已推的提交和标签不动。
+export function abortPending(state, clones) {
+  const releases = { ...(state.releases || {}) }, done = [], tags = [];
+  for (const [r, { version, head }] of Object.entries(state.pending || {})) {
+    const dir = path.join(clones, r);
+    const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const online = tagHeads(git('ls-remote', 'origin', 'refs/tags/v*')).has(version);
+    if (online) releases[r] = { version, commit: state.commit };
+    else {
+      let local = '';
+      try { local = git('rev-parse', '-q', '--verify', `refs/tags/${version}^{commit}`); } catch {}
+      if (local === head) tags.push(() => git('tag', '-d', version));
+    }
+    done.push({ name: r, version, online });
+  }
+  for (const drop of tags) drop();
+  return { state: { ...state, pending: {}, releases, ok: null }, done };
 }

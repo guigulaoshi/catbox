@@ -22,10 +22,11 @@ const r = await fetch(`${api}/api/procs/restart`, {
   headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' },
   body: JSON.stringify(payload),
   signal: AbortSignal.timeout(Math.max(wait + 15000, 30000)),
-});
+}).catch(() => { console.error('连不上 CatBox 主服务，没有重启'); process.exit(1); });
 const j = await r.json().catch(() => ({}));
 if (!r.ok) {
   console.error(j.error || `重启失败（HTTP ${r.status}）`);
   process.exit(1);
 }
 console.log(`已重启「${j.name}」（${j.owner}${j.port ? `，端口 ${j.port}` : ''}）${j.up ? '，已就绪' : '，尚未听上端口'}`);
+if (j.port && !j.up) process.exit(1);

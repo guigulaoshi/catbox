@@ -9,6 +9,9 @@
 //                                                        上次导出整轮全过才往下：先合线上改动；有改动的仓库提交、打附注标签
 //                                                        （每个有改动的仓库按自己的上一版加 0.0.1，没改动的不发）、推送、核对标签；带安卓 App 的打同一把钥匙签的
 //                                                        CatBox.apk 传到 Release；最后从 GitHub 全新克隆再扫一遍。中断后用同一版本继续。不带 --yes 只列要做什么
+//   node platform/bin/release.mjs abort                  放弃没发完的这一版（比如安卓包一直打不出来）：只改本机状态，
+//                                                        不推送、不删线上的东西；之后重新 export
+// export、publish、abort 同时只跑一个
 // 发版说明：export 整轮全过后，给每个有改动的仓库写 runtime/release/notes/<仓库>.src.md（上次发版到这次之间改到它的私有提交说明）；
 // Agent 照它写给用户看的 <仓库>.md（中英文：新功能、修好的问题、升级要注意的，不带内部细节），publish 时列出来给人确认、过私人词，发到 Release 上。没写的仓库不推
 // 导出克隆缺了就从 GitHub 克隆（origin 照别的克隆的 owner 推）；克隆里的提交身份用 GitHub noreply。
@@ -17,7 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { failedPart, githubSlug, nextVersion, noteSources, notesProblem, parseVersion, prepareClone, releaseStatus, tagHeads, untestedMerge, verifyCloneFiles } from '../core/release.mjs';
+import { abortPending, releaseLock, failedPart, githubSlug, nextVersion, noteSources, notesProblem, parseVersion, prepareClone, releaseStatus, tagHeads, untestedMerge, verifyCloneFiles } from '../core/release.mjs';
 import { winCheck } from './win-check.mjs';
 import { findManifests } from './export-oss.mjs';
 import { mainRoot, scripts, words, ignoreArgs, missing } from '../test/release/_export.mjs';
@@ -67,7 +70,7 @@ function openFreeze(commit) {
 }
 function closeFreeze() {
   if (existsSync(freeze)) tryGit(mainRoot, 'worktree', 'remove', '--force', freeze);
-  rmSync(freeze, { recursive: true, force: true });
+  rmSync(freeze, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   tryGit(mainRoot, 'worktree', 'prune');
 }
 
@@ -113,7 +116,7 @@ async function status() {
 }
 
 async function exportCmd() {
-  if (Object.keys(readState().pending || {}).length) die('上次发布还有未完成的仓库，请先继续发布');
+  if (Object.keys(readState().pending || {}).length) die('上次发布还有未完成的仓库：继续发布（publish --yes），或放弃这一版（abort）');
   const at = opt('--at') || 'main';
   const commit = tryGit(mainRoot, 'rev-parse', '--verify', `${at}^{commit}`) || die(`没有这个提交：${at}`);
   if (tryGit(mainRoot, 'status', '--porcelain', '--untracked-files=no')) console.log('提醒：总仓库有没提交的改动，这次不带（只发锁定的提交）');
@@ -314,9 +317,23 @@ async function verify(list = repos) {
   console.log('从 GitHub 全新克隆复查全过');
 }
 
-const cmds = { status, export: exportCmd, publish, verify: () => verify(argv.slice(1).filter(a => repos.includes(a)).length ? argv.slice(1).filter(a => repos.includes(a)) : repos) };
+async function abort() {
+  const st = readState();
+  if (!Object.keys(st.pending || {}).length) die('没有没发完的仓库，不用放弃');
+  const { state, done } = abortPending(st, clones);
+  writeState(state);
+  for (const x of done) console.log(`${x.name} ${x.version}：已放弃${x.online ? '（标签已经推上线，没有删；它的 Release 和附件可能不全，需要的话在 GitHub 上核对）' : ''}`);
+  console.log('要发的话重新跑 release.mjs export');
+}
+
+const locked = fn => async () => {
+  const unlock = releaseLock(path.join(home, 'release', 'lock'));
+  if (!unlock) die('另一个导出或发布正在跑，等它结束再来');
+  try { await fn(); } finally { unlock(); }
+};
+const cmds = { status, export: locked(exportCmd), publish: locked(publish), abort: locked(abort), verify: () => verify(argv.slice(1).filter(a => repos.includes(a)).length ? argv.slice(1).filter(a => repos.includes(a)) : repos) };
 try {
-  if (!Object.hasOwn(cmds, cmd)) die(`不认识的命令：${cmd}（status / export / publish / verify）`);
+  if (!Object.hasOwn(cmds, cmd)) die(`不认识的命令：${cmd}（status / export / publish / abort / verify）`);
   await cmds[cmd]();
 } catch (error) {
   console.error(error.message || String(error));

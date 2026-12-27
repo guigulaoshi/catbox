@@ -1,10 +1,10 @@
 // 数据分层：个人数据从 runtime/ 搬到对话目录的 .catbox/；快照不带 runtime/ 和 .local/，.local 里声明要留的拷进 .catbox/keep/ 一起备。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { movePersonal } from '../core/personal.mjs';
+import { BACKED_UP, MOVED, movePersonal, settingFile, SETTINGS } from '../core/personal.mjs';
 import { excludeArgs, externalRootDirs, keepCopies, resticLiteral, restoreKeeps, snapshotPaths } from '../core/snapshot-plan.mjs';
 
 const put = (f, text = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); };
@@ -40,6 +40,100 @@ test('试用版和测试（运行目录就是个人数据目录）也把老名�
     assert.ok(existsSync(path.join(top, 'archived', 'k1', 'a.md')) && existsSync(path.join(top, 'history', 'x')));
     assert.ok(!existsSync(path.join(top, 'trash')) && !existsSync(path.join(top, 'archive')));
   } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('用户选的设置（皮肤语言、Agent 设置、置顶）从 runtime 拷进个人数据目录再删旧的：可重复跑，两边都有时不覆盖，拷不成旧份还在；钥匙、登录态、会话编号、配对不跟着挪', async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-set-'));
+  try {
+    const home = path.join(top, 'runtime'), data = path.join(top, 'chats', '.catbox'), text = f => readFileSync(f, 'utf8');
+    const old = { 'theme.json': '{"mode":"dark","lang":"en"}', 'agents.json': '{"hiddenModels":["claude:haiku"]}', 'pins.json': '{"ids":["a"]}' };
+    assert.deepEqual(Object.keys(old).sort(), [...SETTINGS].sort());
+    for (const [n, v] of Object.entries(old)) put(path.join(home, n), v);
+    const stay = ['chats.json', 'devices.json', 'seen.json', 'browser-extension-token', 'connections/google/tokens.json', 'run/term.json', 'tls/key.pem'];
+    for (const n of stay) put(path.join(home, n), 'mine');
+    assert.equal(settingFile(home, data, 'theme.json'), path.join(home, 'theme.json'), '没搬之前还读得到');
+    assert.deepEqual((await movePersonal(home, data, () => {})).sort(), Object.keys(old).sort());
+    for (const [n, v] of Object.entries(old)) { assert.equal(text(path.join(data, n)), v); assert.ok(!existsSync(path.join(home, n))); }
+    for (const n of stay) assert.ok(existsSync(path.join(home, n)) && !existsSync(path.join(data, n)), `${n} 留在 runtime`);
+    assert.deepEqual(await movePersonal(home, data, () => {}), [], '再起一次什么都不搬');
+    // 新电脑装的时候写过一份、又从备份恢复了：用恢复回来的，旧份不删
+    rmSync(path.join(home, MOVED));   // 新电脑没搬过
+    put(path.join(home, 'theme.json'), '{"lang":"zh"}');
+    const said = [];
+    await movePersonal(home, data, l => said.push(l));
+    assert.equal(text(path.join(data, 'theme.json')), old['theme.json']);
+    assert.ok(existsSync(path.join(home, 'theme.json')) && said.length === 1);
+    assert.equal(settingFile(home, data, 'theme.json'), path.join(data, 'theme.json'));
+    // 拷不成（那个位置读不出内容）：旧份原样留着，别的照搬，不留半截
+    const bad = path.join(top, 'bad'), to = path.join(top, 'to');
+    mkdirSync(path.join(bad, 'theme.json'), { recursive: true }); put(path.join(bad, 'pins.json'), '{"ids":[]}');
+    assert.deepEqual(await movePersonal(bad, to, () => {}), ['pins.json']);
+    assert.ok(existsSync(path.join(bad, 'theme.json')));
+    assert.deepEqual(readdirSync(to), ['pins.json']);
+    for (const n of SETTINGS) assert.ok(BACKED_UP.includes(n), `${n} 进快照`);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('退回旧版用过一阵再升回来：旧版那阵子改的并进来，旧版没写的照原来；断在哪一步都不丢；两份一起起来也一样', async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-back-'));
+  try {
+    const home = path.join(top, 'runtime'), data = path.join(top, 'chats', '.catbox'), json = n => JSON.parse(readFileSync(path.join(data, n), 'utf8'));
+    put(path.join(home, 'theme.json'), '{"mode":"dark","lang":"en"}'); put(path.join(home, 'pins.json'), '{"ids":["a"]}');
+    put(path.join(home, 'agents.json'), '{"overrides":{"claude":"c1"},"custom":[{"id":"own","command":"x"}],"window":1,"autoCheck":true}');
+    const said = [], go = () => movePersonal(home, data, l => said.push(l));
+    await Promise.all([go(), go()]);
+    assert.equal(json('theme.json').mode, 'dark'); for (const n of SETTINGS) assert.ok(!existsSync(path.join(home, n)));
+    // 旧版第一次打开自己写的：不盖
+    put(path.join(home, 'theme.json'), '{"lang":"zh"}'); put(path.join(home, 'agents.json'), '{"overrides":{},"custom":[],"perChat":true}');
+    await go();
+    assert.deepEqual(json('theme.json'), { mode: 'dark', lang: 'en' });
+    assert.deepEqual(json('agents.json'), { overrides: { claude: 'c1' }, custom: [{ id: 'own', command: 'x' }], window: 1, autoCheck: true, perChat: true });
+    // 用户在旧版里改的：并进来
+    put(path.join(home, 'theme.json'), '{"mode":"light","lang":"zh"}'); put(path.join(home, 'pins.json'), '{"ids":["b"]}'); put(path.join(home, 'agents.json'), '{"overrides":{"codex":"c2"},"custom":[{"id":"new","command":"y"}],"window":0}');
+    await go();
+    assert.deepEqual(json('theme.json'), { mode: 'light', lang: 'zh' }); assert.deepEqual(json('pins.json').ids, ['a', 'b']);
+    assert.deepEqual([json('agents.json').overrides, json('agents.json').custom.map(a => a.id), json('agents.json').window], [{ claude: 'c1', codex: 'c2' }, ['own', 'new'], 0]);
+    // 记号写好、旧份还没删时断电
+    put(path.join(home, 'theme.json'), '{"mode":"light","lang":"zh"}'); await go(); assert.deepEqual(json('theme.json'), { mode: 'light', lang: 'zh' });
+    // 旧份坏了：不动原来的，旧份留着
+    put(path.join(home, 'theme.json'), '{"mode'); await go(); assert.equal(json('theme.json').mode, 'light'); assert.ok(existsSync(path.join(home, 'theme.json')));
+    assert.deepEqual(readdirSync(data).sort(), [...SETTINGS].sort(), '不留半截');
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('两份一起起来搬设置：反复跑，旧份都收掉、新份完整、记号齐、不留半截', async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-race-'));
+  try {
+    await Promise.all(Array.from({ length: 60 }, async (_, i) => {
+      const home = path.join(top, `${i}`, 'runtime'), data = path.join(top, `${i}`, 'data'), said = [];
+      put(path.join(home, 'theme.json'), '{"mode":"dark"}'); put(path.join(home, 'agents.json'), '{"window":1}'); put(path.join(home, 'pins.json'), '{"ids":["a"]}');
+      const go = () => movePersonal(home, data, l => said.push(l));
+      await Promise.all([go(), go(), go()]);
+      assert.deepEqual(readdirSync(home), ['settings-moved.json'], said.join('；'));
+      assert.deepEqual(readdirSync(data).sort(), [...SETTINGS].sort());
+      assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'theme.json'), 'utf8')), { mode: 'dark' });
+      assert.deepEqual(JSON.parse(readFileSync(path.join(data, 'pins.json'), 'utf8')), { ids: ['a'] });
+      assert.deepEqual(JSON.parse(readFileSync(path.join(home, 'settings-moved.json'), 'utf8')).names.sort(), [...SETTINGS].sort());
+    }));
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('设置写在个人数据目录、不写运行目录：换皮肤语言、改 Agent 设置、置顶', async () => {
+  const { createCatbox } = await import('../server.mjs');
+  const top = mkdtempSync(path.join(tmpdir(), 'tiers-api-')), home = path.join(top, 'runtime'), data = path.join(top, 'chats', '.catbox'), a = path.join(top, 'chats', 'a');
+  put(path.join(a, '.catbox', 'chat.json'), '{"id":"a"}'); put(path.join(data, 'roots.json'), JSON.stringify([{ id: 'a', dir: a }]));
+  const box = createCatbox({ home, dataDir: data, chatsDir: path.join(top, 'chats'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`, post = (u, b) => fetch(base + u, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  try {
+    for (const [u, b] of [['/api/theme', { mode: 'dark', lang: 'en' }], ['/api/agents', { autoCheck: true }], ['/api/tree/pin', { id: 'a', on: true }]]) { const r = await post(u, b); assert.equal(r.status, 200, `${u} ${await r.text()}`); }
+    const got = Object.fromEntries(SETTINGS.map(n => [n, JSON.parse(readFileSync(path.join(data, n), 'utf8'))]));
+    assert.deepEqual(got['theme.json'], { mode: 'dark', lang: 'en' });
+    assert.equal(got['agents.json'].autoCheck, true);
+    assert.deepEqual(got['pins.json'], { ids: ['a'] });
+    for (const n of SETTINGS) assert.ok(!existsSync(path.join(home, n)), `${n} 不写在运行目录`);
+    assert.match((await (await fetch(`${base}/api/chat/resolve?id=a`)).json()).spec?.notes || '', /Reply to the user in English/, '开场说明照个人数据目录里的语言');
+  } finally { box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test('快照不带 runtime/ 和各对话的 .local/', () => {

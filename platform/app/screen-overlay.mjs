@@ -2,6 +2,8 @@
 // 当任意对话或脚本持有独享资源锁 screen（GET /api/locks）时，在主屏右上角显示一个不抢焦点、鼠标穿透、始终置顶的提示胶囊：
 // 「请勿操作键鼠 · 猫窝正在操控 …」，提醒用户不要误碰鼠标键盘；锁释放后立刻自动收起。
 
+import { overlayOptions, raiseOverlay } from './os-shell.mjs';
+
 const OVERLAY_W = 344;
 const OVERLAY_H = 68;
 const MARGIN = 16;
@@ -92,7 +94,7 @@ export function overlayHtml(holder, { chatName = '', lang = 'zh' } = {}) {
 </html>`;
 }
 
-export function startScreenOverlay({ home, BrowserWindow, screen, headless = false, isRemote = () => false, isMac = process.platform === 'darwin', log = () => {} }) {
+export function startScreenOverlay({ home, BrowserWindow, screen, headless = false, isRemote = () => false, log = () => {} }) {
   let win = null;
   let stopped = false;
   let sseAbort = null;
@@ -124,7 +126,7 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
     const b = overlayBounds(screen.getPrimaryDisplay().workArea);
     win = new BrowserWindow({
       ...b,
-      ...(isMac ? { type: 'panel' } : {}),
+      ...overlayOptions(),
       frame: false,
       transparent: true,
       resizable: false,
@@ -140,12 +142,7 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     try { win.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
-    try { win.setAlwaysOnTop(true, isMac ? 'screen-saver' : 'floating'); } catch { /* ignore */ }
-    if (isMac) {
-      // 必须带 skipTransformProcessType: true，否则 Electron 会调用 TransformProcessType 把整个 CatBox.app 永久降级为 UIElementApplication（Accessory），
-      // 导致主窗口失去顶部菜单栏、Dock 浮在全屏上方退不回去且无法退出全屏
-      try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true }); } catch { /* ignore */ }
-    }
+    raiseOverlay(win);
     win.on('closed', () => { win = null; lastSig = ''; });
     return win;
   };
@@ -161,12 +158,20 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
     if (theme?.lang === 'en' || theme?.lang === 'zh') lang = theme.lang;
   }
 
-  async function sync() {
+  // 轮询和事件会挤在一起：排队跑，不然放锁后旧的那次回得晚又把浮窗亮出来
+  let syncing = null, syncAgain = false;
+  function sync() {
+    if (syncing) { syncAgain = true; return syncing; }
+    syncing = (async () => { try { do { syncAgain = false; await syncOnce(); } while (syncAgain); } finally { syncing = null; } })();
+    return syncing;
+  }
+  async function syncOnce() {
     if (stopped || headless || isRemote()) { hide(); return; }
     const data = await fetch(`${home}api/locks`, { signal: AbortSignal.timeout(2500) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
     const holder = pickScreenHolder(data);
     if (!holder) { hide(); return; }
     await refreshMeta(!!(holder.chat && !nameMap.has(holder.chat)));
+    if (stopped) return;   // 正在退出：别再新开一个关不掉的窗口
     const chatName = nameMap.get(holder.chat) || '';
     const sig = `${lang}|${holder.chat}|${chatName}|${holder.what}`;
     const w = ensureWin();

@@ -49,5 +49,5 @@ test('待议点选项：点完留在可执行，整页数据是旧的也不画�
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.equal(await page.$$eval('.triage-card', c => c.length), 0, '没被画回待议');
     assert.match(await page.$eval('.todo-row.selectable', r => r.textContent), /已定：A 暖色/);
-  } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

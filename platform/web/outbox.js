@@ -96,10 +96,10 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     await write(key, { uid: d.uid, id: d.id, path: d.path, name: d.name || '', chatName: d.chatName || '', ...(order !== undefined ? { order } : {}), base: { text, hash }, text, at: had?.at || 0 });
     return true;
   }
-  async function newChat({ name, parent = null, template = '', docs: list = [] }) {
+  async function newChat({ name, parent = null, from = null, template = '', docs: list = [] }) {
     await ready;
     const uid = uuid(), id = localId(uid), base = { text: '', hash: await hashOf('') };
-    await write(`chat:${uid}`, { uid, opId: uuid(), name, parent, template, at: now() });
+    await write(`chat:${uid}`, { uid, opId: uuid(), name, parent, from, template, at: now() });
     for (const [order, d] of list.entries()) await write(docKey(uid, d.path), { uid, id, path: d.path, name: d.name, chatName: name, order, base, text: '', at: now() });
     void flush();
     return { id, uid };

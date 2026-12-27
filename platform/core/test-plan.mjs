@@ -4,10 +4,11 @@
 //   推送档每个文件碰过哪些源文件记在 test-touch.json（推送档跑的时候记），提交时拿改动的文件去对，对上的推送档测试一起跑、不计时。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renameRetrySync } from '../lib/portable.mjs';
 
 // 提交档核心那批超过这么多就要优化，优化到 GOAL 以下为止
 export const COMMIT_LIMIT_MS = 130_000;
@@ -28,6 +29,18 @@ export const PLATFORM_COVER = ['platform', 'skills', 'AGENTS.md', 'DESIGN.md', '
 export const coverOf = (top, rel) => (rel === 'platform' ? PLATFORM_COVER.filter(p => existsSync(path.join(top, p))) : [rel || '.']);
 export const platformTouched = files => files.some(f => PLATFORM_COVER.some(p => f === p || f.startsWith(`${p}/`)));
 
+// 对话服务（chat-server.mjs）直接、间接引到的平台文件：改到任何一个，只重启主服务它还在跑旧代码
+export function chatServerFiles(platDir) {
+  const seen = new Set(), queue = [path.join(platDir, 'chat-server.mjs')];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file) || !existsSync(file)) continue;
+    seen.add(file);
+    for (const m of readFileSync(file, 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.\.?\/[^'"]+)['"]/g)) queue.push(path.resolve(path.dirname(file), m[1]));
+  }
+  return new Set([...seen].map(f => `platform/${path.relative(platDir, f).split(path.sep).join('/')}`));
+}
+
 // 一批步骤跑完：各多少、算不算过、退出码（跳过的不算没过）
 export function tally(results) {
   const bad = results.filter(r => !r.ok && !r.skipped);
@@ -40,7 +53,7 @@ export const redLine = results => results.some(r => ['files', 'content', 'words'
 
 export function patchStamp(dir) {
   const git = (...a) => {
-    try { return execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 }); }
+    try { return execFileSync('git', ['-C', dir, '-c', 'core.quotePath=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 }); }
     catch { return ''; }
   };
   const top = git('rev-parse', '--show-toplevel').trim();
@@ -94,7 +107,8 @@ export function consumePendingRun(home, file, stamp, patch = '') {
 const liveFile = home => path.join(home, 'tests-live.json');
 export function setLive(home, key, doing, { chat = process.env.CATBOX_EDIT_ID || '', steps } = {}) {
   const all = readJsonSync(liveFile(home), {});
-  if (doing == null) delete all[key];
+  // 只摘自己记的：别的工作树同时在跑同一档时，先跑完的不能把后跑的那条删掉
+  if (doing == null) { if (all[key]?.pid === process.pid) delete all[key]; }
   else {
     const prev = all[key]?.pid === process.pid ? all[key] : null;
     all[key] = {
@@ -105,7 +119,7 @@ export function setLive(home, key, doing, { chat = process.env.CATBOX_EDIT_ID ||
       ...(Array.isArray(steps) ? { steps } : prev?.steps ? { steps: prev.steps } : {}),
     };
   }
-  try { writeFileSync(liveFile(home), JSON.stringify(all)); } catch { /* 记不下只是测试页看不到正在测什么 */ }
+  try { writeWhole(liveFile(home), JSON.stringify(all)); } catch { /* 记不下只是测试页看不到正在测什么 */ }
 }
 export const readLive = (home, isAlive) => Object.fromEntries(Object.entries(readJsonSync(liveFile(home), {})).filter(([, v]) => v?.pid && isAlive(v.pid)));
 
@@ -132,6 +146,8 @@ export function listTests(plat) {
   return { commit: all.filter(f => !isPushTest(f)), push: all.filter(isPushTest) };
 }
 
+// 别的进程同时在读：整份换上，读不到半截（读到半截会当成空的，写回去就把别人记的全丢了）
+const writeWhole = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, text); try { renameRetrySync(tmp, file); } catch (e) { rmSync(tmp, { force: true }); throw e; } };
 const readJsonSync = (file, dflt) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return dflt; } };
 
 // 上次各文件的耗时（毫秒），没记过的排在最前（不知道多久，先开跑最稳）
@@ -146,13 +162,13 @@ export function saveDurations(home, add, keep = null) {
   const file = path.join(home, 'test-durations.json');
   const all = { ...readJsonSync(file, {}), ...add };
   if (keep) for (const k of Object.keys(all)) if (!keep.includes(k)) delete all[k];
-  writeFileSync(file, JSON.stringify(all, null, 1));
+  writeWhole(file, JSON.stringify(all, null, 1));
 }
 
 // 这次改了哪些文件哪几行（相对仓库根目录 → [[起, 止], …] 按改之前的行号，整个文件算的写 true）：
 // 分支相对 main 的改动加上还没提交的；在 main 上就只看没提交的。新文件、二进制、改名的整个算
 export function changedLines(dir) {
-  const git = (...a) => { try { return execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 }); } catch { return ''; } };
+  const git = (...a) => { try { return execFileSync('git', ['-C', dir, '-c', 'core.quotePath=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 }); } catch { return ''; } };
   if (!git('rev-parse', '--show-toplevel').trim()) return {};
   const branch = git('rev-parse', '--abbrev-ref', 'HEAD').trim();
   const base = (branch && branch !== 'main' ? git('merge-base', 'HEAD', 'main').trim() : '') || 'HEAD';
@@ -184,7 +200,7 @@ export function saveTouch(home, files) {
   mkdirSync(home, { recursive: true });
   const file = path.join(home, 'test-touch.json');
   const old = readJsonSync(file, {}).files || {};
-  writeFileSync(file, JSON.stringify({ at: Date.now(), files: { ...old, ...files } }));
+  writeWhole(file, JSON.stringify({ at: Date.now(), files: { ...old, ...files } }));
 }
 
 // 一个脚本的 V8 覆盖率（functions[].ranges，后面的、里层的盖过前面的）→ 真跑到的行 [[起, 止], …]

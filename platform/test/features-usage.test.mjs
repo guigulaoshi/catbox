@@ -207,6 +207,12 @@ test('额度到了重置时间：按已重置显示并马上重拉，不等缓�
   const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
   assert.match(shellJs, /usageOverdue\(\)/);
 });
+test('额度：Codex 从没登录过（查额度回 authentication required）算要登录，对话页才给「去登录」', async () => {
+  const { createUsage } = await import('../lib/agent/usage.mjs');
+  const usage = createUsage({ codex: async () => { throw new Error('codex account authentication required to read rate limits'); } });
+  assert.equal(await usage.authNeeded('codex'), true);
+});
+
 test('Antigravity 按本机帮助选择额度命令，切换 CLI 后重新识别', async () => {
   const { createUsage } = await import('../lib/agent/usage.mjs');
   const now = Date.parse('2026-12-16T00:00:00Z');
@@ -390,6 +396,7 @@ test('Agent 登录过期检测与一键登录入口（usage.mjs / switch.mjs / c
 
   const chatJs = await readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8');
   assert.match(chatJs, /未登录 · 去登录/, '底栏未登录时应显示登录入口按钮');
+  assert.match(await readFile(new URL('../lib/agent/chat.css', import.meta.url), 'utf8'), /\.loginbtn, \.loginslot \{ flex: none; white-space: nowrap; \}/, '窄屏上登录钮不折行');
   assert.match(chatJs, /重新登录/, '登录过期提示旁应附带重新登录按钮');
   assert.doesNotMatch(chatJs, /drawUsage\(\[\]\);/, '切换模型时不应清空已缓存的用量圆环');
 
@@ -505,4 +512,22 @@ test('Antigravity 登录过没有：看最近几次日志里有没有登录成�
     fs.writeFileSync(p.join(top, 'log', 'acp-server-20260102_000000-1.log'), 'You are not logged into Antigravity.\nOAuth: authenticated successfully as someone@example.com\n');
     assert.equal(agyLoggedIn(top), true, '登录成功过');
   } finally { fs.rmSync(top, { recursive: true, force: true }); }
+});
+
+test('会话先记进「其他」、后来认出是哪段对话的：改归属接着数，不数两遍', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-usage-move-'));
+  const home = path.join(top, 'home'), codexRoot = path.join(top, 'codex'), day = path.join(codexRoot, '2026', '12', '11');
+  await mkdir(day, { recursive: true }); await mkdir(home, { recursive: true });
+  const id = '11111111-2222-3333-4444-555555555555';
+  await writeFile(path.join(day, `rollout-x-${id}.jsonl`), `${JSON.stringify({ type: 'event_msg', timestamp: '2026-12-11T10:00:00Z', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 }, total_token_usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 } } } })}\n`);
+  let book = {};
+  const none = path.join(top, 'none');
+  const tokens = createTokens({ home, tree: { nodes: async () => [{ id: 'x', name: 'x', dir: path.join(top, 'x') }] }, talks: { all: async () => book }, claudeRoot: none, codexRoot, agyRoot: none, codebuddyRoot: none, gooseDb: none, refreshMs: 0 });
+  try {
+    assert.equal((await tokens.scan(true)).grandTotal.total, 150);
+    book = { x: { natives: { codex: id } } };
+    const after = await tokens.scan(true);
+    assert.equal(after.grandTotal.total, 150, '总数不翻倍');
+    assert.equal(after.byId.x.own.total, 150, '算到认出的那段名下');
+  } finally { tokens.close?.(); await rm(top, { recursive: true, force: true }); }
 });

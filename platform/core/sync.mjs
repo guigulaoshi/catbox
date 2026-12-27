@@ -160,7 +160,8 @@ export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, co
     const had = await nodeOf({ uid });
     if (had) return { status: 'done', id: had.id, name: had.name };
     const under = !!(op.parent?.id || op.parent?.uid), parent = under ? await nodeOf(op.parent) : null;   // 上级已经不在了：建到最上层，不让里面写的跟着没着落
-    const id = await create({ name: String(op.name), parent: parent?.id || '', template: String(op.template || ''), uid });
+    const from = op.from ? (await nodeOf(op.from))?.id || '' : '';
+    const id = await create({ name: String(op.name), parent: parent?.id || '', template: String(op.template || ''), uid, from });
     const node = await tree.find(id);
     return { status: 'done', id, name: node?.name || String(op.name), ...(under && !parent ? { orphan: true } : {}) };
   }

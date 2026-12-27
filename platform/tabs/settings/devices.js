@@ -1,19 +1,22 @@
 // 设置 › 连接 › 设备：配过对的手机、平板、别的电脑，和「连一台新的」配对面板。
+import { queued } from '../../web/queued.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
 const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => null); if (!r.ok) throw new Error(errOf(r, j, '没连上，稍后再试')); return j || {}; });
 
-let pairLinks = [], pairPin = '', pairDigits = '', pairAt = 0, pairTimer = 0, pairHelp = false;
-// 收起配对面板：点「收起」、配上了新设备或配对码 10 分钟过期
-const closePair = () => { pairLinks = []; pairPin = ''; pairDigits = ''; pairAt = 0; clearTimeout(pairTimer); };
+let pairLinks = [], pairPin = '', pairDigits = '', pairKnown = null, pairTimer = 0, pairHelp = false;
+// 收起配对面板：点「收起」、配上了新设备或配对码 10 分钟过期。新设备照清单认（点配对时清单里没有的），不比时间：刚配过一台马上配下一台不算，别的电脑看时钟不准也不影响
+const deviceKey = d => `${d.id}:${d.at}`;
+const closePair = () => { pairLinks = []; pairPin = ''; pairDigits = ''; pairKnown = null; clearTimeout(pairTimer); };
 
-export async function drawDevices() {
+export const drawDevices = queued(drawDevicesOnce);
+async function drawDevicesOnce() {
   const box = $('devices'), acts = $('device-acts');
   if (!box) return;
   const j = await fetch('/api/devices').then(r => (r.ok ? r.json() : null)).catch(() => null);
   const list = j?.devices || [];
-  if (pairAt && list.some(d => d.at >= pairAt)) closePair();
+  if (pairKnown && list.some(d => !pairKnown.has(deviceKey(d)))) closePair();
   const open = !!pairLinks.length;
 
   // 「怎么连？」：点开才讲怎么把手机、平板连上，平时不占地方
@@ -26,12 +29,14 @@ export async function drawDevices() {
     if (open) closePair();
     else {
       try {
+        const before = await fetch('/api/devices').then(r => (r.ok ? r.json() : null)).catch(() => null);
+        const known = new Set((before?.devices || list).map(deviceKey));
         const r = await post('/api/devices/pair', {});
         if (!r.links?.length) throw new Error('外面的口没开，连不了别的设备');
         pairLinks = r.links;
         pairPin = r.pin || '';
         pairDigits = r.digits || '';
-        pairAt = Date.now() - 5000;
+        pairKnown = known;
         pairTimer = setTimeout(() => { closePair(); void drawDevices(); }, 10 * 60e3);
       } catch (e) { alert(e.message); }
     }

@@ -34,7 +34,9 @@ async function walk(dir, depth, out) {
 }
 const dirs = new Map();
 await walk(chatsDir, 0, dirs);
-for (const r of JSON.parse(await readFile(rootsFile, 'utf8').catch(() => '[]'))) {
+// 无痕的另记在运行目录的 hidden-roots.json
+const hiddenRoots = path.join(path.dirname(chatsDir), 'runtime', 'hidden-roots.json');
+for (const r of (await Promise.all([rootsFile, hiddenRoots].map(async f => JSON.parse(await readFile(f, 'utf8').catch(() => '[]'))))).flat()) {
   const d = path.resolve(chatsDir, '..', untilde(String(r?.dir || '')));
   if (r?.dir && existsSync(d)) await walk(d, 0, dirs);
 }

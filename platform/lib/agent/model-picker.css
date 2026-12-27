@@ -7,7 +7,7 @@
 .ring i.week { inset: 3px; }
 .ring.solo i { inset: 0; -webkit-mask: none; mask: none; }
 .mp-card { flex: none; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in oklab, var(--wash) 45%, transparent); overflow: hidden; }
-.mp-cols { display: grid; grid-template-columns: 132px minmax(170px, 1fr) 128px; gap: 0; }
+.mp-cols { display: grid; grid-template-columns: minmax(132px, max-content) minmax(140px, 1fr) 128px; gap: 0; }
 .mp-col { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--line); overflow: hidden; }
 .mp-col:last-child { border-right: 0; }
 .mp-head { padding: 6px 10px; font: 600 11.5px/1.2 -apple-system, "PingFang SC", sans-serif; color: var(--mute); border-bottom: 1px solid var(--line); white-space: nowrap; }

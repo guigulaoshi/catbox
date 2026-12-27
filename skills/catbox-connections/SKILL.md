@@ -1,6 +1,6 @@
 ---
 name: catbox-connections
-description: 用 CatBox 平台统一管理的账号连接，包括通过官方 Gmail API 查收件箱、取 Google 临时令牌、带各平台网页登录态发请求，以及查看和配置授权。
+description: 用 CatBox 平台统一管理的账号连接，包括通过官方 Gmail API 查收件箱、取 Google 临时令牌、取 Instagram 钥匙、带各平台网页登录态发请求，以及查看和配置授权。
 ---
 
 # CatBox 平台连接
@@ -13,7 +13,7 @@ description: 用 CatBox 平台统一管理的账号连接，包括通过官方 G
 curl -s "${CATBOX_API:-http://127.0.0.1:4500}/api/connections" | jq '.list[] | {id, name, connected, client, scope}'
 ```
 
-- `connected: false`：请用户到「设置 › 连接」点「授权」（Google）或「登录」（网页平台），不要自己去弄密钥。
+- `connected: false`：请用户到「设置 › 连接」点「授权」（Google）、「登录」（网页平台）或「粘贴钥匙」（Instagram），不要自己去弄密钥。
 - 网页登录项 `unknown: true` 表示桌面外壳（Mac 或 Windows）没开，暂时查不到也用不了。
 - Google 各项 `client: false`（或授权时报「还没配 Google 客户端」）：先照下一节配客户端，再请用户点「授权」。
 
@@ -38,6 +38,23 @@ curl -s -H 'X-Catbox: 1' "${CATBOX_API:-http://127.0.0.1:4500}/api/connections/t
 - 然后自己带 `Authorization: Bearer <access_token>` 调 Google 官方接口；令牌约 1 小时过期，过期再取。
 - 令牌不要写进文件、日志或回复里。
 
+## Instagram：配钥匙与取用
+
+走官方的 Instagram API with Instagram Login，只读自己的号。账号要是公开的专业号（创作者或商家），不用绑 Facebook 主页，自己用不用送审。登录、建应用、生成和粘贴钥匙都由用户做，Agent 只说下一步点哪里，不经手钥匙：
+
+1. 打开 `https://developers.facebook.com/apps/`，新建一个「商务」类型的应用，加上 Instagram 产品。
+2. 左侧「Instagram › API setup with Instagram login」里加上自己的账号，权限要 `instagram_business_basic` 和 `instagram_business_manage_insights`，点「Generate token」，整段复制。
+3. 到「设置 › 连接」，在 Instagram 那一行点「粘贴钥匙」。平台会问出是哪个账号再存。
+
+```bash
+curl -s -H 'X-Catbox: 1' "${CATBOX_API:-http://127.0.0.1:4500}/api/connections/token?id=instagram"
+# → { "access_token": "...", "expires_at": 1797..., "user_id": "...", "username": "..." }
+```
+
+- 拿它调 `https://graph.instagram.com` 的官方接口；钥匙不写进文件、日志或回复里，报错里带网址的先去掉 `access_token` 参数。
+- 钥匙管 60 天，平台自动续，每次用都重新取、不自己存一份。接口报没连接、到期或失效时，请用户重新粘贴。
+- 在「设置 › 连接」删除只删本机这份；要彻底撤掉授权，请用户到 Instagram 的「网站权限 › 应用和网站」里移除那个应用。
+
 ## Gmail：查信与标已读
 
 在「设置 › 连接」单独授权 Gmail。Agent 调用 `POST ${CATBOX_API:-http://127.0.0.1:4500}/api/connections/gmail`，发 JSON 并带 `X-Catbox: 1`。每次都传目标邮箱 `account` 和 `action`。平台核对授权邮箱，再向 Gmail 官方 API 发送请求。
@@ -50,7 +67,7 @@ curl -s -H 'X-Catbox: 1' "${CATBOX_API:-http://127.0.0.1:4500}/api/connections/t
 | `attachment` | 传 `messageId` 和邮件返回的 `attachmentId`；返回 Base64URL 数据 |
 | `mark-read` | 传本次已检查的 `messageIds`，每批最多 1000 封；只移除未读标签 |
 
-Google Cloud 项目须启用 Gmail API。Gmail 授权与其他 Google 用途分开在 CatBox 发起。邮箱不匹配、授权缺失或请求失败时，接口返回明确错误。本机装有 `check-inbox` 技能时，可用它处理收件箱简报和浏览器补查。
+Google Cloud 项目须启用 Gmail API。Gmail 授权与其他 Google 用途分开在 CatBox 发起。邮箱不匹配、授权缺失或请求失败时，接口返回明确错误。这个接口只查信和标已读，不发信；用户要发邮件或消息、改用别的工具发时，先列出收件人、主题和正文全文，等用户确认再发。本机装有 `check-inbox` 技能时，可用它处理收件箱简报和浏览器补查。
 
 ## 网页平台：带登录态发请求
 
@@ -70,5 +87,5 @@ curl -s -X POST -H 'X-Catbox: 1' -H 'Content-Type: application/json' "${CATBOX_A
 在模板的 `template.json` 里写，平台据此显示「谁在用」、提示缺的授权；卸掉后没人用的连接标「闲置」，用户确认后才删：
 
 ```json
-"connections": ["google:photos", { "id": "google", "scopes": ["drive"] }, "bilibili"]
+"connections": ["google:photos", { "id": "google", "scopes": ["drive"] }, "instagram", "bilibili"]
 ```

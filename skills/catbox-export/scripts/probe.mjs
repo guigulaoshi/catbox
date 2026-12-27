@@ -50,6 +50,7 @@ for (const port of localPorts) {
 
 if (a.includes('--pin')) {
   const pair = await (await fetch(`http://127.0.0.1:${main}/api/devices/pair`, { method: 'POST', headers: { 'X-Catbox': '1' } })).json();
+  if (!/^\d{6}$/.test(String(pair.digits))) { console.error(`❌ 没拿到配对码，猜码作废这一项没测成：${JSON.stringify(pair).slice(0, 200)}`); process.exit(1); }
   const right = String(pair.digits);
   const pin = p => req(https, { host: LAN, port: mainLan, path: '/api/devices/pin', method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' } }, JSON.stringify({ pin: p }));
   for (let i = 1, n = 0; n < 10; i++) { const p = String((Number(right) + i) % 1e6).padStart(6, '0'); if (p !== right) { n++; await pin(p); } }

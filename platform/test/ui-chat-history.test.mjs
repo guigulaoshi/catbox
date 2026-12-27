@@ -8,7 +8,7 @@ test.after(() => browser?.close());
 
 test('输入框 ↑↓ 翻发过的话', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
   const me = text => ({ k: 'me', at: 1, text });
-  let items = [me('第一句'), me('重复的'), me('【执行待办（共 1 项）】平台发的'), me('看图\n（贴了一张图：/tmp/a.png）'), me('⚠️ 平台报错'), me('试一下额度恢复了没有：恢复了就接着刚才没做完的事继续做。'), me('CatBox 刚才重启了，你挂在后台的这些跟着停了'), me('Opus 5.6额度用完了，换成 Sonnet 接着做刚才没做完的事。'), { ...me('带标记的平台话'), by: 'platform' }, { k: 'ai', at: 1, text: '好' }, me('重复的')];
+  let items = [me('第一句'), me('重复的'), me('【执行待办（共 1 项）】平台发的'), me('看图\n（贴了一张图：/tmp/a.png）'), me('⚠️ 平台报错'), me('【定时任务「示例任务」1月2日 05:00】用户手动点了运行，照下面做。\n示例内容'), me('【跨对话回复 #ab12 来自「乙」（id: b）】\n做好了'), me('试一下额度恢复了没有：恢复了就接着刚才没做完的事继续做。'), me('CatBox 刚才重启了，你挂在后台的这些跟着停了'), me('Opus 5.6额度用完了，换成 Sonnet 接着做刚才没做完的事。'), { ...me('带标记的平台话'), by: 'platform' }, { k: 'ai', at: 1, text: '好' }, me('重复的')];
   const srv = await chatPageServer(async (req, res, p) => {
     const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (p === '/api/chat/list') return json({ chats: [{ id: 'x', name: 'x' }] });

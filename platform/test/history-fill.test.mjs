@@ -107,11 +107,12 @@ test('跨 Agent 对话重启/清缓存后仍保住完整历史；会话丢失与
     };
     const sw = createSwitch({ agents, chat, store: chats, dir: handoffs, wait: 1 });
     await assert.rejects(() => sw.move('proj', 'codex'), /起不来/);
-    assert.ok((await chats.resolve('proj')).spec.handoff.includes('交接稿'), 'ensure 失败时 handoff 仍保留');
+    const kept = (await chats.resolve('proj')).spec;
+    assert.deepEqual([kept.agent, kept.handoff || ''], ['claude', ''], '目标起不来：照旧用原来的 Agent，交接稿作废');
 
     // 3. ensure 成功后 doneHandoff 记进 trail；之后重开/重启对话服务时 keepHistory 仍为 true
     failEnsure = false;
-    await chats.doneHandoff('proj');
+    await sw.move('proj', 'codex');
     const afterRestart = await chats.resolve('proj');
     assert.equal(afterRestart.spec.keepHistory, true, '换过 Agent 的对话重启后仍保住跨 Agent 历史');
 

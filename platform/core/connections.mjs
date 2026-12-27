@@ -1,7 +1,8 @@
 // 平台级连接：账号凭证归平台管，所有对话都能用；模板在 template.json 里用 connections 声明要哪些（[{ id, scopes }] 或 "google:photos"），
 // 平台据此算「谁在用」。挂上的应用不在了、连接没人用了：标「闲置」，等人在设置里点删除才真正断开（Google 吊销钥匙、网页登录清掉 Cookie）。
-// 两类：
+// 三类：
 //   google  —— OAuth 钥匙在 runtime/connections/google/（google-auth.mjs），GET /api/connections/token?id=google&scopes=photos 换临时令牌
+//   key     —— 用户粘贴的钥匙（Instagram）：存 runtime/connections/instagram/（instagram-auth.mjs），POST /api/connections/key 收，平台按时续期，GET /api/connections/token?id=instagram 取
 //   web     —— 网页登录（B站、抖音、视频号、小红书、YouTube 后台、TikTok）：登录态在桌面外壳的共享登录空间 WEB_PARTITION 里，
 //              外壳起来后把自己的本机口子报给这里（/api/connections/shell），查登录、弹登录窗、带登录态发请求（/api/connections/fetch）、退出都经外壳
 // 配过对的设备跟本机一样能用钥匙和令牌（权限不分手机和电脑；没配对的进不来）。
@@ -12,12 +13,14 @@ import path from 'node:path';
 import { writeJson } from '../lib/agent/jsonfile.mjs';
 import { GOOGLE_SCOPES, createGoogleAuth } from './google-auth.mjs';
 import { createGmail } from './gmail.mjs';
+import { createInstagramAuth } from './instagram-auth.mjs';
 
 // 共享登录空间沿用自媒体最早建的名字，已经登着的账号不用重登
 export const WEB_PARTITION = 'persist:logins';
 const web = (name, login, url, names, domains) => ({ kind: 'web', name, login, check: { url, names }, domains });
 export const CATALOG = {
   google: { kind: 'google', name: 'Google' },
+  instagram: { kind: 'key', name: 'Instagram' },
   bilibili: web('B站', 'https://passport.bilibili.com/login', 'https://www.bilibili.com', ['SESSDATA'], ['bilibili.com', 'bilibili.cn', 'biligame.com', 'hdslb.com']),
   douyin: web('抖音', 'https://creator.douyin.com/', 'https://www.douyin.com', ['sessionid'], ['douyin.com']),
   weixin: web('视频号', 'https://channels.weixin.qq.com/login.html', 'https://channels.weixin.qq.com', ['sessionid'], ['channels.weixin.qq.com']),
@@ -57,6 +60,17 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       ask: '平台发来的，没有人在旁边等着：这个只能用户自己点授权，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。' });
   };
   const google = createGoogleAuth({ dir: path.join(dir, 'google'), fetch: get, onDead });
+  const instagram = createInstagramAuth({ dir: path.join(dir, 'instagram'), fetch: get, renew: !staging, onDead: ({ error }) => {
+    events?.emit('connections', { id: 'instagram' });
+    return alerts?.report({ key: 'instagram-dead', title: 'Instagram 钥匙失效了', text: `⚠️【Instagram 钥匙失效了】${error}\n用到它的读数现在用不了，要用户去「设置 › 连接」重新粘贴一把。`,
+      ask: '平台发来的，没有人在旁边等着：这个只能用户自己重新生成钥匙，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。' });
+  } });
+  // 60 天没人读数也不让钥匙过期：起来一分钟后看一次，以后半天一次（到了该续的日子才真去问）
+  if (!staging) {
+    const keep = () => void instagram.keep().catch(() => {});
+    setTimeout(keep, 60e3).unref();
+    setInterval(keep, 12 * 36e5).unref();
+  }
   let shell = null, webCache = { at: 0, map: {} };
   const readJson = async (f, d) => { try { return JSON.parse(await readFile(f, 'utf8')); } catch { return d; } };
 
@@ -114,20 +128,21 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
 
   async function list() {
     await ready;
-    const [g, webs, us, state] = await Promise.all([google.status(), webStatus(), users(), readJson(stateFile, {})]);
+    const [g, ig, webs, us, state] = await Promise.all([google.status(), instagram.status(), webStatus(), users(), readJson(stateFile, {})]);
     const idle = state.idleSince && typeof state.idleSince === 'object' ? state.idleSince : {};
     let dirty = false;
     // 每个 Google 用途分别显示使用方与闲置状态
     const rows = Object.entries(CATALOG).flatMap(([id, c]) => (c.kind === 'google' ? Object.keys(GOOGLE_SCOPES).map(s => [`google:${s}`, c, s]) : [[id, c, '']]));
     const out = rows.map(([id, c, scope]) => {
       const mine = scope ? us.filter(u => u.id === 'google' && u.scopes.includes(scope)) : us.filter(u => u.id === id);
-      const row = scope ? { connected: g.scopes.includes(scope), client: g.client, error: g.error } : { connected: !!webs?.[id]?.ok, expires: webs?.[id]?.expires || 0, unknown: !webs };
+      const row = scope ? { connected: g.scopes.includes(scope), client: g.client, error: g.error } : c.kind === 'key' ? { connected: ig.connected, account: ig.account, expires: ig.expires, error: ig.error }
+        : { connected: !!webs?.[id]?.ok, expires: webs?.[id]?.expires || 0, unknown: !webs };
       const users = mine.map(({ chat, chatName, by, byName }) => ({ chat, chatName, by, byName }));
       // 有凭证却没人用：从第一次看到起记成闲置；又有人用了就清掉
       const isIdle = row.connected && !users.length;
       if (isIdle && !idle[id]) { idle[id] = Date.now(); dirty = true; }
       if (!row.unknown && !isIdle && idle[id]) { delete idle[id]; dirty = true; }
-      return { id, kind: c.kind, name: scope ? GOOGLE_SCOPES[scope].title : c.name, ...(scope ? { scope } : {}), ...row, users, idleSince: idle[id] || 0, idle: isIdle, removable: !!row.connected };
+      return { id, kind: c.kind, name: scope ? GOOGLE_SCOPES[scope].title : c.name, ...(scope ? { scope } : {}), ...row, users, idleSince: idle[id] || 0, idle: isIdle, removable: c.kind === 'key' ? ig.saved : !!row.connected };
     });
     if (dirty) await writeJson(stateFile, { ...state, idleSince: idle }, { pretty: true });
     return out;
@@ -146,6 +161,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       const keep = await google.revoke(row.scope, { remote: !staging });
       if (keep.length && redirect) url = await google.authUrl(keep, redirect);
     }
+    if (row.kind === 'key') await instagram.remove();
     if (row.kind === 'web') await callShell('clear', { domains: [...new Set([...CATALOG[id].domains, ...(CATALOG[id].chrome || [])])] });
     webCache.at = 0;
     events?.emit('connections', { id });
@@ -170,6 +186,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       return answer(async () => {
         await ready;
         const id = url.searchParams.get('id') || 'google';
+        if (CATALOG[id]?.kind === 'key') return instagram.access();
         if (CATALOG[id]?.kind !== 'google') throw new Error('这个连接没有令牌，网页登录请用 /api/connections/fetch');
         const scopes = String(url.searchParams.get('scopes') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
         if (!scopes.length) throw new Error('请指定需要的 Google 授权范围（scopes）');
@@ -177,6 +194,16 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
         const bad = scopes.find(s => !GOOGLE_SCOPES[s]);
         if (bad) throw new Error(`不认识的授权范围：${bad}`);
         return google.access(scopes);
+      });
+    }
+    if (post && p === '/api/connections/key') {
+      if (req.headers['x-catbox'] !== '1') { send(403, { error: '缺少本机请求标记' }); return true; }
+      return answer(async () => {
+        const j = await body();
+        if (CATALOG[String(j.id || '')]?.kind !== 'key') throw new Error('这个连接不用粘贴钥匙');
+        const got = await instagram.save(j.key);
+        events?.emit('connections', { id: j.id });
+        return { ok: true, ...got };
       });
     }
     if (get_ && p === '/api/connections/google/callback') {
@@ -256,5 +283,5 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     return false;
   }
 
-  return { list, users, remove, handle, google, webStatus, ready };
+  return { list, users, remove, handle, google, instagram, webStatus, ready };
 }

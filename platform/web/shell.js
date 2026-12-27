@@ -102,6 +102,8 @@ function notice(msg, askYes = false, opt) {
     };
     noticeEnd = finish;
     $('notice-msg').textContent = String(msg || '');
+    const quote = $('notice-quote');
+    if (quote) { quote.value = opt?.quote || ''; quote.hidden = !opt?.quote; }
     if (box && chk) {
       const showOpt = !!(askYes && opt?.skipKey);
       box.hidden = !showOpt;
@@ -255,14 +257,15 @@ const markSeen = (id, at) => {
   if (n) n.seenAt = Math.max(n.seenAt || 0, at);
   void api('/api/chat/seen', { id, at }).catch(() => {});
 };
-// 左栏状态：干活中（run）只扫光不亮黄点；等用户确认（ask）或后台刚干完待看（done 且跨端均未读）才亮黄点
+// 左栏状态：干活中（run）只扫光不亮黄点；等用户确认（ask）或后台刚干完、出错停下待看（跨端均未读）才亮黄点
+const ended = n => !!n?.doneAt && (n.phase === 'done' || n.phase === 'error');
 const phaseOf = n => {
   if (!n) return '';
   if (n.phase === 'run') return 'run';
   if (n.id !== pick && ['ask', 'done'].includes(n.phase) && aheadWaiting(n)) return 'run';
   if (n.phase === 'ask') return 'ask';
   const readAt = Math.max(seenDone[n.id] || 0, n.seenAt || 0);
-  if (n.phase === 'done' && n.doneAt > readAt && n.id !== pick) return 'done';
+  if (ended(n) && n.doneAt > readAt && n.id !== pick) return 'done';
   return '';
 };
 // 收起的对话下面藏着的子孙在忙：只让个数胶囊动，这一行自己的名字和底色不动（那是留给它自己忙的）。前台在干活 = 胶囊底色流光，只后台忙 = 数字黄色轻轻起伏
@@ -282,6 +285,9 @@ $('tree').addEventListener('scroll', e => e.currentTarget.toggleAttribute('data-
 // 左栏搜索列出名字匹配的对话和上级，搜索时展开折叠的分支，不分大小写和全角半角。
 let treeQ = '';
 let showHidden = keep.get('showHidden', true) !== false;
+// 手机通知由原生代码带着 cookie 去取（core/phone-notify.mjs），这台藏没藏靠它带过去
+const tellHidden = () => { document.cookie = `catbox_nohidden=${showHidden ? 0 : 1}; Path=/; Max-Age=31536000; SameSite=Strict`; };
+tellHidden();
 const foldQ = s => String(s || '').normalize('NFKC').toLowerCase();
 function searchHits() {
   const q = foldQ(treeQ).trim();
@@ -312,7 +318,25 @@ const rowHold = { timer: 0, held: false, x: 0, y: 0 };
 function dropHold() { clearTimeout(rowHold.timer); rowHold.timer = 0; }
 for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) addEventListener(ev, dropHold, true);
 addEventListener('pointermove', e => { if (rowHold.timer && Math.hypot(e.clientX - rowHold.x, e.clientY - rowHold.y) > 10) dropHold(); }, true);
+// 只用键盘时左栏里的焦点：树一重画按钮就换了新的，弹窗、菜单关掉后原来那个也可能没了——记着是哪一行的哪个钮，丢了放回去
+let treeFocus = null;
+const treeKey = a => (a?.tagName === 'BUTTON' && $('left').contains(a) ? { id: a.closest('.node')?.dataset.id || '', sel: a.id ? `#${a.id}` : ['name', 'caret', 'addroot'].find(c => a.classList.contains(c)) || '' } : null);
+document.addEventListener('focusin', e => { const k = treeKey(e.target); if (k?.sel) treeFocus = k; else if (!e.target.closest?.('dialog, #menu')) treeFocus = null; });
+function refocusTree() {
+  const at = document.activeElement;
+  if (!treeFocus || (at && at !== document.body && at.isConnected && !at.closest('[hidden]'))) return;
+  const { id, sel } = treeFocus;
+  const row = id && ($('tree').querySelector(`.node[data-id="${CSS.escape(id)}"]`) || $('tree').querySelector('.node[aria-current="true"]'));
+  const to = sel.startsWith('#') ? $(sel.slice(1)) : id ? (row?.querySelector(`.${sel}`) || row?.querySelector('.name') || $('home')) : $('tree').querySelector(`.${sel}`);
+  to?.focus({ preventScroll: true });
+}
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => setTimeout(() => { if (!document.querySelector('dialog[open]')) refocusTree(); }));
 function drawTree() {
+  const had = $('tree').contains(document.activeElement);
+  redrawTree();
+  if (had && !document.querySelector('dialog[open]')) refocusTree();
+}
+function redrawTree() {
   const box = $('tree'), at = box.scrollTop;
   box.textContent = '';
   const hits = searchHits();
@@ -396,8 +420,8 @@ function drawTree() {
       Object.assign(rowHold, { held: false, x: e.clientX, y: e.clientY, timer: setTimeout(() => { rowHold.timer = 0; rowHold.held = true; nativeSync('haptic.impact'); navigator.vibrate?.(15); menu(n.id, rowHold.x, rowHold.y); }, 450) });
     });
     row.addEventListener('pointerleave', dropHold);
-    name.onclick = () => {
-      if (rowHold.held) { rowHold.held = false; return; }
+    name.onclick = e => {
+      if (rowHold.held) { rowHold.held = false; e.stopPropagation(); return; }   // 按得久才抬手：这一下点击不能把刚弹出的菜单关掉
       if (pick !== n.id) {
         if (narrow.matches) { choose(n.id, true, { deferMid: true }); slide('mid', false, () => { if (pick === n.id && !byId(n.id)?.missing) { talkFrame(n.id); void loadAgent(n.id); scheduleRight(); } }); }
         else choose(n.id, true);
@@ -450,6 +474,7 @@ function drawTree() {
 function setShowHidden(on) {
   showHidden = on;
   keep.set('showHidden', on);
+  tellHidden();
   eventBus?.postMessage({ topic: 'hidden', data: { show: on } });
   void checkTriage();
 }
@@ -658,14 +683,15 @@ if (offlineOn) {
     const files = covered ? [] : performance.getEntriesByType('resource').map(e => e.name).filter(u => u.startsWith(location.origin) && !new URL(u).pathname.startsWith('/api/') && !new URL(u).pathname.startsWith('/term/api/'));
     const frames = [...document.querySelectorAll('#talks iframe, #views iframe')].map(f => f.src).filter(u => u && u.startsWith(location.origin));
     const chatCore = ['/term/chat', '/term/chat.css', '/term/chat.js', '/raw/catbox/lib/agent/model-picker.css', '/raw/catbox/lib/agent/model-picker.js', '/raw/catbox/web/vendor/marked.umd.js', '/raw/catbox/web/tables.js'];
-    const urls = covered ? chatCore : [...new Set([location.href, '/api/tree', '/api/theme', ...chatCore, ...files, ...frames])];
+    // 模板清单也存上：离线新建对话要选模板，这台设备上没点开过「新建」也得有
+    const urls = covered ? ['/api/templates', ...chatCore] : [...new Set([location.href, '/api/tree', '/api/theme', '/api/templates', ...chatCore, ...files, ...frames])];
     r.active?.postMessage({ catbox: 'keep', urls });
   }, () => {});
   // 离线缓存拿了存着的内容顶上：马上问一次心跳（它自己不判定离线）
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.catbox === 'net-hint') netHint(); });
   // 离线缓存重起过（换了新版、被系统收过）：把现在的判定再告诉它
   navigator.serviceWorker.addEventListener('controllerchange', () => tellSw(offNow));
-  window.addEventListener('online', () => pingSoon(400));
+  window.addEventListener('online', () => { hostAskAt = hostStep = 0; pingSoon(400); });
   window.addEventListener('offline', () => pingSoon(0));
   // 手机切后台/锁屏回来时 WebView 网络栈与 Tailscale 隧道刚唤醒，留 600ms 缓冲再测心跳，避免唤醒第 0ms 撞上休眠断开的旧 socket 误报离线
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pingSoon(600); });
@@ -736,7 +762,8 @@ function hostMenu(open, at = $('hostbtn')) {
     go.onclick = () => { hostMenu(false); if (!now || offNow) nativeSync('host.use', { id: h.id }); };
     x.setAttribute('aria-label', '移除');
     x.title = '移除';
-    x.onclick = async () => { hostMenu(false); if (await sayConfirm(`移除「${nm.textContent}」？${await heldOn(h.id) ? '这台设备上还有没交给它的稿子或消息，移除就没了。' : ''}手机上不再记它，以后要连得重新配对。`)) nativeSync('host.remove', { id: h.id }); };
+    x.onclick = async () => { hostMenu(false); const held = await heldOn(h.id) ? '\n这台设备上还有没交给它的稿子或消息，移除就没了。' : '';   // 分行：英文是一行一行换的
+      if (await sayConfirm(`移除「${nm.textContent}」？手机上不再记它，以后要连得重新配对。${held}`)) nativeSync('host.remove', { id: h.id }); };
     row.append(go, x);
     m.append(row);
   }
@@ -857,7 +884,7 @@ async function ping() {
   if (pr?.status === 403 && !window.CatboxAndroid) { unpaired(); return; }
   const ok = !!(pr && (pr.ok || pr.status === 403));
   if (ok) {
-    net.oks++; net.fails = 0;
+    net.oks++; net.fails = 0; hostAskAt = hostStep = 0;
     if (offNow && net.oks >= 1) await setOffline(false);
     reviveEvents();
     // 离线缓存可能还记着上一次打开时的「没网」（离线时关掉、连上了再打开）：头一回通了就告诉它，左栏重取
@@ -875,8 +902,16 @@ async function ping() {
     net.fails++; net.oks = 0;
     if (!offNow && net.fails >= 2) await setOffline(true);
     else if (offNow) broadcastNet(true);   // 离线时刚开的页也要知道
+    if (offNow) askHost();
   }
   pingSoon();
+}
+// 安卓 App 里离线了：页面开着的那个地址可能已经不通（换了网络），隔一阵让 App 把配对的几个地址再试一遍，越问越慢
+let hostAskAt = 0, hostStep = 0;
+function askHost() {
+  if (!nativeHas('host.retry') || retrying || Date.now() < hostAskAt) return;
+  hostAskAt = Date.now() + Math.min(60000, 5000 * 2 ** hostStep++);
+  nativeSync('host.retry');
 }
 // 在线时离线缓存拿了存货：只触发一次真实心跳核验，不凭单个慢请求直接累加失败次数（避免正常弱网抖动秒判离线）
 function netHint() { if (offNow) return; if (!net.busy) pingSoon(0); }
@@ -1022,9 +1057,9 @@ async function loadSyncOnce() {
 }
 async function addLocal(got) {
   if (got.hidden || isHiddenId(got.parent)) { await sayAlert('无痕对话不往设备上存，连上电脑再建'); return; }
-  const up = byId(got.parent), tpls = await fetch('/api/templates').then(r => r.json()).then(j => j.templates || [], () => []);
+  const up = byId(got.parent), here = byId(pick), tpls = await fetch('/api/templates').then(r => r.json()).then(j => j.templates || [], () => []);
   let id;
-  try { ({ id } = await outbox.newChat({ name: got.name, parent: up ? { id: up.id, uid: up.uid } : null, template: got.template, docs: tpls.find(t => t.id === got.template)?.offlineDocs || [] })); }
+  try { ({ id } = await outbox.newChat({ name: got.name, parent: up ? { id: up.id, uid: up.uid } : null, from: here ? { id: here.id, uid: here.uid } : null, template: got.template, docs: tpls.find(t => t.id === got.template)?.offlineDocs || [] })); }
   catch { await sayAlert('没存进这台设备，先别关这一页'); return; }
   if (got.parent) { closed.delete(got.parent); saveClosed(); }
   nodes = withLocal(serverNodes); drawTree(); enter(id);
@@ -1038,6 +1073,7 @@ window.catboxSay = m => { const n = byId(m.id); if (isHiddenId(m.id)) throw new 
 // 要移除的那台电脑，这台设备上还有没交给它的吗
 async function heldOn(hostId) { try { return nativeCaps()?.methods?.includes?.('outbox.count') ? Number(await nativeCall('outbox.count', { id: hostId })) > 0 : false; } catch { return false; } }
 let booted = false, treeJob = null, treeAgain = false;
+const dropping = new Set();   // 这一页正在归档、删掉的：左栏里没了不算「在别处」
 // 刚新建、要打开的那段：取左栏慢、超时没取到时它还不在树里，打开就落空了；记着，等它出现在左栏里再打开（这期间手点了别的就不管了）
 let wantPick = null;
 // 打开一段：新建好了、从别处跳来的。手机上直接进到「对话」那一栏，不停在列表里
@@ -1160,6 +1196,41 @@ function purgeChatStorage(list, { keepDraftInSession = false, dropMem = false } 
     }
   } catch { /* 存储用不了就算了 */ }
 }
+// 没发出的草稿：对话归档后按它不变的编号（uid）另存 30 天（和归档保留期一样），恢复回来放回输入框；同名新建的是另一个 uid，看不到。
+// uid 按编号记在这台设备上（页面关着时被归档的也认得）；无痕对话不记
+function keepDrafts(goneId = '', goneUid = '') {
+  try {
+    const was = { ...(keep.get('uids', {}) || {}), ...(goneUid ? { [goneId]: goneUid } : {}) }, now = {}, kept = keep.get('lostDrafts', {}) || {};
+    for (const n of nodes) if (n.uid && !isHiddenNode(n)) now[n.id] = n.uid;
+    for (const [id, uid] of Object.entries(was)) {
+      if (now[id] === uid) continue;
+      const moved = Object.values(now).includes(uid), draft = localStorage.getItem(`catbox-draft:${id}`);
+      if (moved || !draft) continue;
+      kept[uid] = { draft, at: Date.now() };
+      localStorage.removeItem(`catbox-draft:${id}`);
+    }
+    for (const [uid, x] of Object.entries(kept)) if (Date.now() - x.at > 30 * 86400000) delete kept[uid];
+    for (const [id, uid] of Object.entries(now)) {
+      if (!kept[uid]) continue;
+      if (!localStorage.getItem(`catbox-draft:${id}`)) localStorage.setItem(`catbox-draft:${id}`, kept[uid].draft);
+      delete kept[uid];
+    }
+    keep.set('lostDrafts', kept);
+    keep.set('uids', now);
+  } catch { /* 存储用不了就算了 */ }
+}
+// 归档时才补上编号的那段（清单里还没有 uid）：从归档里认
+const trashUid = id => fetch('/api/trash', { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(t => t.items?.find(x => x.id === id && !x.gone)?.uid || '', () => '');
+// 正开着的对话在别处归档或删掉了：说一声，不然像是自己跳走的；打到一半的字摆出来能复制
+function draftText(id) {
+  try { return JSON.parse(localStorage.getItem(`catbox-draft:${id}`) || sessionStorage.getItem(`catbox-draft:${id}`) || 'null')?.text || ''; } catch { return ''; }
+}
+function sayGone({ node: n, draft, uid }) {
+  const lines = [`「${n.name || n.id}」已在别处归档或删除。`];
+  if (!isHiddenNode(n)) lines.push('归档的能从左栏底下的「归档」恢复。');
+  if (draft) lines.push(uid ? '没发出的字在下面；从归档恢复后也会回到输入框。' : '没发出的字在下面，关掉这个框就没了。');
+  void notice(lines.join('\n'), false, { quote: draft });
+}
 // 这台设备上按对话存的草稿、发过的话、离线记录、模型选择、页签/面板与聚合状态：对话已经不在了（归档、删掉）就清掉——
 // 不然以后在同一个地方建个同名的（编号一样），打开就冒出旧对话没发的话和聊天记录；没取到完整清单时不动
 function forgetGone() {
@@ -1220,6 +1291,17 @@ function unpaired() {
   bar.classList.remove('ok'); delete bar.dataset.kind; delete bar.dataset.todo; bar.hidden = false;
   $('offbar-more').hidden = false; $('off-pair').hidden = true; $('off-repair').hidden = false;
 }
+// 对话树本身的样子（有哪些对话、叫什么、挂在谁下面）：归档、恢复、移动、改名、新建后变了，给汇总下级数据的各页发 chats，让它们重取。
+// tree 事件忙闲一变就发，页面不拿它重取
+let treeShape = '';
+function tellShape(list) {
+  const shape = JSON.stringify(list.map(n => [n.id, n.name, n.parent || '', !!n.hidden, !!n.missing, n.template || '']));
+  const changed = treeShape && shape !== treeShape;
+  treeShape = shape;
+  if (!changed) return;
+  eventBus?.postMessage({ topic: 'chats', data: {} });
+  void checkTriage(); void loadSync();
+}
 async function loadTreeOnce() {
   // 一次只取一份：这份要是一直挂着不回（手机网络半断），后面的刷新全被挡住、左栏就再也不动了，所以到点不回就放掉，下一轮再取
   const j = await api('/api/tree', undefined, { timeout: 15000 }).catch(e => { if (e.status === 403) unpaired(); return null; });
@@ -1254,7 +1336,9 @@ async function loadTreeOnce() {
   reloadStaleChats();
   const prevPick = pick, prevParent = byId(pick)?.parent || '', wasGone = !!byId(pick)?.missing;
   const before = JSON.stringify(nodes), tabsBefore = JSON.stringify(byId(pick)?.tabs || byId(pick)?.ui || []);
+  const prevNode = byId(pick);
   serverNodes = j.nodes; nodes = withLocal(serverNodes); home = j.home || ''; chatsDir = j.chats || '';
+  if (!j.kept) tellShape(serverNodes);
   purgeChatStorage(nodes.filter(isHiddenNode).map(n => n.id), { keepDraftInSession: true });
   void countArchived();
   // SSE tree 抢在 /api/sync/push 返回前到达时，withLocal 已按 uid 移除 local-<uid>，先补齐映射再交给 adoptRenamed 迁移
@@ -1266,7 +1350,11 @@ async function loadTreeOnce() {
     }
   }
   const moved = adoptRenamed({ ...(j.kept ? {} : j.renamed), ...localMoved });
-  if (!j.kept) forgetGone();
+  // 开着的这段没了（不是换了编号、也不是这一页自己删的）：清掉之前先把没发的字拿出来
+  const lost = booted && !j.kept && prevNode && !prevNode.local && !byId(pick) && !localMoved[pick] && !dropping.has(prevNode.id) ? { node: prevNode, draft: draftText(prevNode.id) } : null;
+  // 能从归档恢复的（归档里有这段的不变编号），草稿另存着等它回来
+  if (lost?.draft && !isHiddenNode(lost.node)) lost.uid = lost.node.uid || await trashUid(lost.node.id);
+  if (!j.kept) { keepDrafts(lost?.node.id, lost?.uid); forgetGone(); }
   if (booted && takeWantPick()) { drawTree(); revealPick(); return; }
   // 试用版：「平台」旁边挂上「试用版」、左栏打斜纹，和正式版一眼分得开
   if (j.computer && j.computer !== computerName) { computerName = j.computer; nativeSync('host.rename', { name: computerName }); try { window.catbox?.hosts?.rename?.(computerName); } catch { /* 非桌面壳忽略 */ } drawHost(); }
@@ -1280,6 +1368,7 @@ async function loadTreeOnce() {
       if (prevPick) { dropTalk(prevPick); dropViews(prevPick); }
       drawTree();
       choose(fallback);
+      if (lost) sayGone(lost);
       return;
     }
     pick = fallback;
@@ -1288,9 +1377,9 @@ async function loadTreeOnce() {
   // 开着的这段文件夹没了（移动硬盘拔了）或又回来了：中栏跟着换
   if (booted && byId(pick) && !!byId(pick).missing !== wasGone) { drawTree(); choose(pick); return; }
   const cur = byId(pick);
-  if (cur?.phase === 'done' && cur.doneAt && !document.hidden) markSeen(pick, cur.doneAt);
+  if (ended(cur) && !document.hidden) markSeen(pick, cur.doneAt);
   for (const n of nodes) {
-    if (n.phase === 'done' && n.doneAt && (seenDone[n.id] || 0) >= n.doneAt && (n.seenAt || 0) < n.doneAt) {
+    if (ended(n) && (seenDone[n.id] || 0) >= n.doneAt && (n.seenAt || 0) < n.doneAt) {
       n.seenAt = seenDone[n.id];
       void api('/api/chat/seen', { id: n.id, at: seenDone[n.id] }).catch(() => {});
     }
@@ -1504,7 +1593,8 @@ async function addChat(want, template) {
     // 最上层没挑目录：服务器放在对话总目录下、照名字起目录名（各系统都放得下）
     const dir = got.dir;
     setMaking(got.name);
-    const { id } = await api('/api/tree/add', { parent: got.parent, name: got.name, ...(dir ? { dir } : {}), ...(got.template ? { template: got.template } : {}), ...(got.hidden ? { hidden: true } : {}) });
+    // from：发起新建的那段，最上层的新对话沿用它的 Agent、模型和强度
+    const { id } = await api('/api/tree/add', { parent: got.parent, from: pick || '', name: got.name, ...(dir ? { dir } : {}), ...(got.template ? { template: got.template } : {}), ...(got.hidden ? { hidden: true } : {}) });
     if (got.hidden && !showHidden) setShowHidden(true);
     if (got.parent) { closed.delete(got.parent); saveClosed(); }
     wantPick = { id, at: performance.now() };
@@ -1703,10 +1793,11 @@ window.addEventListener('message', async e => {
     return;
   }
   // 开弹窗、全屏、切对话、往输入框填字只认外壳自己的框（右栏各页、对话页、弹窗）直接发来的：页面里再嵌的外站框发来的不理
-  const ours = e.source === window || [...document.querySelectorAll('iframe')].some(f => f.contentWindow === e.source);
+  const from = [...document.querySelectorAll('iframe')].find(f => f.contentWindow === e.source);
+  const ours = e.source === window || !!from;
   if (!ours && ['popup', 'popup-close', 'fullscreen', 'go', 'draft'].includes(d?.catbox)) return;
   // 弹窗一律盖在整个 App 上（所有栏之上）：任何页面发 { catbox: 'popup', title, url }，外壳开弹窗装这个本站页面；{ catbox: 'popup-close' } 关掉
-  if (d?.catbox === 'popup' && typeof d.url === 'string' && /^\/(?![/\\])/.test(d.url)) { openPopup(String(d.title || ''), d.url); return; }
+  if (d?.catbox === 'popup' && typeof d.url === 'string' && /^\/(?![/\\])/.test(d.url) && !/[\x00-\x1f]/.test(d.url)) { if (!openOutside(d.url, d.out === true)) openPopup(String(d.title || ''), d.url); return; }
   if (d?.catbox === 'popup-close') { closePopup(); return; }
   if (d?.catbox === 'fullscreen') { setFull(d.on !== false); return; }
   // 视频项目「录音」页点「浮窗提词」：同源的框（模板页经 /svc/ 嵌在里面，可能隔了几层）发 { catbox: 'prompter', text, title }，交给安卓 App 浮在相机上
@@ -1724,8 +1815,8 @@ window.addEventListener('message', async e => {
     return;
   }
   if (d?.catbox === 'log') {
-    const frame = [...$('views').querySelectorAll('iframe[name^="cb:"]')].find(x => x.contentWindow === e.source), talk = [...talks].find(([, x]) => x.contentWindow === e.source)?.[0];
-    if (!frame && !talk) return;
+    if (!from) return;
+    const frame = from.name?.startsWith('cb:') ? from : null, talk = [...talks].find(([, x]) => x === from)?.[0];
     const level = ['settings', 'warn', 'error', 'crash'].includes(d.level) ? d.level : 'error';
     await api('/api/dev/logs/report', { id: frame?.nodeId || talk || pick, level, source: String(d.source || '对话页面').slice(0, 120), message: String(d.message || '页面问题').slice(0, 1200), detail: String(d.detail || '').slice(0, 3000) }).catch(() => null);
     return;
@@ -1800,6 +1891,24 @@ function foldChat(id) {
   if (closed.has(id)) closed.delete(id); else closed.add(id);
   saveClosed(); drawTree();
 }
+// 键盘上的菜单键或 Shift+F10：在这一行下面开菜单，焦点进菜单；关掉回到这一行
+$('left').addEventListener('keydown', e => {
+  if (!(e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) return;
+  const id = e.target === $('home') ? 'catbox' : e.target.closest?.('.node')?.dataset.id;
+  if (!id) return;
+  e.preventDefault();
+  const r = e.target.getBoundingClientRect();
+  menu(id, r.left + 24, r.bottom);
+  menuItems()[0]?.focus();
+});
+const menuItems = () => [...$('menu').querySelectorAll('button:not([hidden])')];
+function shutMenu() { const inside = $('menu').contains(document.activeElement); menu(''); if (inside) refocusTree(); }
+$('menu').addEventListener('keydown', e => {
+  const items = menuItems(), i = items.indexOf(document.activeElement), n = items.length;
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1 + n, Home: 0, End: n - 1 }[e.key];
+  if (to != null) { e.preventDefault(); items[to % n]?.focus(); }
+  else if (e.key === 'Tab') { e.preventDefault(); shutMenu(); }
+});
 function menu(id, x, y) {
   const m = $('menu');
   menuFor = id || '';
@@ -1855,16 +1964,18 @@ function askRename(cur) {
   });
 }
 document.addEventListener('click', e => { if (Date.now() - menuAt < 350 || $('menu').contains(e.target)) return; menu(''); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') menu(''); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu').hidden) shutMenu(); });
+// 菜单里的项办完（置顶、收起这类不弹框的）：菜单收起后焦点回到原来那一行
+$('menu').addEventListener('click', () => setTimeout(() => { if ($('menu').hidden && !document.querySelector('dialog[open]')) refocusTree(); }));
 $('new').onclick = () => { const n = byId(menuFor); menu(''); if (n) void addChat(n.id); };
 $('foldkids').onclick = () => { const id = menuFor; menu(''); if (id) foldChat(id); };
 $('pin').onclick = async () => {
   const n = byId(menuFor); menu('');
   if (!n) return;
   const prev = !!n.pinned;
-  n.pinned = !prev;
+  n.pinned = !prev; drawTree();   // 当场画上：回来的清单和改过的这份一样时不会重画
   try { await api('/api/tree/pin', { id: n.id, on: !prev }); await loadTree(); }
-  catch (e) { n.pinned = prev; await sayAlert(e.message); }
+  catch (e) { n.pinned = prev; drawTree(); await sayAlert(e.message); }
 };
 // 左栏搜索：输入法拼字时先不过滤（选好字再过滤）；回车打开第一个对上的，Esc、✕ 清空
 const treeq = $('treeq'), treeqX = $('treeq-x');
@@ -1905,20 +2016,30 @@ $('drop').onclick = async () => {
     if (on) choose(back);
     return;
   }
+  // 还在忙（回合进行中、等回答、后台任务在跑）的归档 / 删掉会被打断：确认框里说一声，「不再提醒」过也照问
+  const working = x => x.phase === 'run' || x.phase === 'ask' || !!x.bg;
+  const warn = working(n) ? '\n它现在还在忙，确认后会被打断。'
+    : nodes.some(x => x.id.startsWith(`${n.id}.`) && working(x)) ? '\n它的下级对话还在忙，确认后会被打断。' : '';
   const ok = n.hidden
-    ? await sayConfirm(n.outside ? `彻底删除「${n.name}」？只从列表拿掉、清掉记录，目录留着。无痕模式对话不进归档、不留备份，清掉的记录无法恢复。` : `彻底删除「${n.name}」？无痕模式对话不进归档、不留备份，将立刻永久删除本地文件与记录，无法恢复。`)
-    : await sayConfirm(!n.outside ? `归档「${n.name}」？它和它的对话 30 天后从本地删除，之前能从左栏底下的「归档」恢复，之后只能从备份里找回。` : `归档「${n.name}」？只从列表拿掉，目录不动，30 天内能从左栏底下的「归档」放回来。`, { skipKey: 'skipArchiveConfirm' });
+    ? await sayConfirm(n.inner ? `彻底删除「${n.name}」？只从列表拿掉、清掉记录，目录留着，里面由 CatBox 建的下级对话目录一起删掉。无痕模式对话不进归档、不留备份，清掉的记录无法恢复。` + warn : n.outside ? `彻底删除「${n.name}」？只从列表拿掉、清掉记录，目录留着。无痕模式对话不进归档、不留备份，清掉的记录无法恢复。` + warn : `彻底删除「${n.name}」？无痕模式对话不进归档、不留备份，将立刻永久删除本地文件与记录，无法恢复。` + warn)
+    : await sayConfirm(!n.outside ? `归档「${n.name}」？它和它的对话 30 天后从本地删除，之前能从左栏底下的「归档」恢复，之后只能从备份里找回。` + warn : `归档「${n.name}」？只从列表拿掉，目录不动，30 天内能从左栏底下的「归档」放回来。` + warn, { skipKey: warn ? '' : 'skipArchiveConfirm' });
   if (!ok) return;
   const wasPick = pick === n.id || pick.startsWith(`${n.id}.`);
   const fallback = n.parent || 'catbox';
   // 删除/归档请求发出前先收掉对应对话框，免得服务端删完后旧框还在重连刷 404
   const under = nodes.filter(x => x.id === n.id || x.id.startsWith(`${n.id}.`)).map(x => x.id);
-  for (const id of under) { dropTalk(id); dropViews(id); }
+  for (const id of under) { dropTalk(id); dropViews(id); dropping.add(id); }
+  // 还没有编号的那段：草稿先拿在手里，归档后别处来的刷新清掉了也能另存回来
+  const draft = !n.uid && !isHiddenNode(n) ? localStorage.getItem(`catbox-draft:${n.id}`) : null;
   try {
     const r = await api('/api/tree/remove', { id: n.id });
     const removed = r.ids || [n.id];
     for (const id of removed) { dropTalk(id); dropViews(id); }
     if (r.purged || isHiddenNode(n)) purgeChatStorage(removed, { keepDraftInSession: false, dropMem: true });
+    else if (draft) {
+      const uid = await trashUid(n.id);
+      if (uid) { localStorage.setItem(`catbox-draft:${n.id}`, draft); keepDrafts(n.id, uid); }
+    }
     await loadTree();
     // 等左栏的这会儿用户已经点去别的对话了，就不把他拽回上级
     const stillOn = pick === n.id || pick.startsWith(`${n.id}.`);
@@ -1929,11 +2050,50 @@ $('drop').onclick = async () => {
   } catch (e) {
     if (wasPick && byId(pick)) choose(pick);
     await sayAlert(e.message);
+  } finally {
+    for (const id of under) dropping.delete(id);
   }
 };
 
 // —— 右栏：项目自己的界面，和每个项目都有的「设置」（侧边栏里选文件、存储、服务、定时；项目自己写了名叫「设置」的 ui 会收进侧边栏第一项「通用」，平台多了「手机和别的电脑」）——
 // 全局弹窗（见上面 message 里的 popup）：点外面、按 Esc、点 ✕ 都关；关了清空页面
+// 对话目录里的网页只在系统外部浏览器里打开，不在弹窗和框里开（服务端另外隔离，core/out-pages.mjs）。
+// 弹窗要开的是文件预览、看的又是这样的网页（没指定行号、没说只看代码）就改交出去；force：页面点明了要在浏览器里开。回 true 表示接手了
+const slashes = s => String(s).replace(/\\/g, '/');
+function outsideOf(url, force) {
+  const u = new URL(url, location.origin), at = u.pathname;
+  if (at !== '/raw/catbox/tabs/file/index.html') return force && /^\/(raw|page)\//.test(at) ? { url: at + u.search } : null;
+  const whole = u.searchParams.get('path') || '', file = whole.replace(/#.*$/, ''), p = slashes(file).replace(/^file:\/\/(?:\/(?=[a-z]:))?/i, '');
+  if (!/\.html?$/i.test(p)) return null;
+  if (force) return { path: file };
+  if (u.searchParams.has('code') || /#L\d/i.test(whole)) return null;
+  const under = d => !!d && p.startsWith(`${slashes(d).replace(/\/$/, '')}/`);
+  if (!under(chatsDir) && !nodes.some(n => under(n.dir))) return null;
+  // 声明的生成页面本身在右栏看，从别处点到它照旧看代码
+  const own = nodes.some(n => under(n.dir) && (n.tabs || []).some(t => { try { return decodeURIComponent(t.url.replace(/[?#].*$/, '')) === `/raw/${n.id}/${p.slice(slashes(n.dir).replace(/\/$/, '').length + 1)}`; } catch { return false; } }));
+  return own ? null : { path: file };
+}
+let outsideBusy = false;
+function openOutside(url, force = false) {
+  const q = outsideOf(url, force);
+  if (!q) return false;
+  const ios = navigator.standalone === true, app = !!window.catbox || !!androidBridge();
+  // 浏览器里：当场开新标签页，等一次回话再开会被当成弹窗拦下
+  if (!app && !ios) { window.open(`/api/page/go?${new URLSearchParams(q)}`, '_blank', 'noopener'); return true; }
+  if (outsideBusy) return true;
+  outsideBusy = true; document.documentElement.classList.add('opening-out');
+  void (async () => {
+    try {
+      const to = new URL((await api('/api/page/open', q, { timeout: 15000 })).url, location.origin).href;
+      // App 里的页面打不开别的窗口：安卓交给系统，桌面由外壳接住新窗口交给系统浏览器，iPhone 主屏幕 App 用 Safari 的专用地址
+      if (androidBridge()) await nativeCall('intent.open', { url: to });
+      else if (ios) location.href = `x-safari-${to}`;
+      else window.open(to, '_blank', 'noopener');
+    } catch (e) { alert(window.catboxT ? window.catboxT(e.message) : e.message); }
+    finally { outsideBusy = false; document.documentElement.classList.remove('opening-out'); }
+  })();
+  return true;
+}
 const popup = $('popup'), popupFrame = $('popup-frame');
 function openPopup(title, url) {
   const pt = $('popup-title');
@@ -2580,7 +2740,10 @@ window.catboxGo = (id, tabName) => {
   return true;
 };
 // 安卓 App：点通知进来，打开那段对话；列表还没读到、没有这段时回 false（App 隔一会儿再试）
+// 藏起无痕对话时，通知里无痕那段带的是别名（core/phone-notify.mjs 的 aliasOf，算法一样）：照样打开它，左栏仍旧藏着
+const aliasOf = id => { let h = 2166136261; for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619); return `~${(h >>> 0).toString(16).padStart(8, '0')}`; };
 window.catboxOpenChat = id => {
+  if (/^~[0-9a-f]{8}$/.test(id)) id = nodes.find(n => aliasOf(n.id) === id)?.id || id;
   if (!byId(id)) return false;
   choose(id, true); revealPick();
   if (narrow.matches) slide('mid');
@@ -2745,6 +2908,8 @@ const overlayOpen = new Set();
 // 报浮层的那个窗口在不在这个框里（跨域也能顺着 parent 往上找）
 const inside = (x, w) => { try { for (let p = x, i = 0; p && i < 8; p = p.parent, i++) { if (p === w) return true; if (p === window || p === p.parent) return false; } } catch { /* 找不到就算不在 */ } return false; };
 function frameBack(f) {
+  // 「系统」页签是外壳自己的一块，里面露着的那个框才是页面
+  if (f && !f.contentWindow) f = [...f.querySelectorAll('iframe')].find(x => x.offsetParent && getComputedStyle(x).visibility !== 'hidden');
   const w = f?.contentWindow;
   if (!w) return false;
   try {
@@ -2761,6 +2926,8 @@ function frameBack(f) {
 }
 window.catboxBack = () => {
   if (popup.open) { if (!frameBack($('popup-frame'))) closePopup(); return true; }
+  // 新建框里模板下拉开着：先收下拉，填了一半的框留着
+  if ($('ask').open && !$('ask-tpl-list').hidden) { $('ask-tpl-list').hidden = true; $('ask-tpl-btn').setAttribute('aria-expanded', 'false'); return true; }
   const dlg = [...document.querySelectorAll('dialog[open]')].filter(d => d !== popup).pop();
   if (dlg) { dlg.close('no'); return true; }
   if (!$('menu').hidden) { menu(''); return true; }
@@ -2771,10 +2938,6 @@ window.catboxBack = () => {
   if ((pane === '' || pane === 'mid') && frameBack(talks.get(pick))) return true;
   if (narrow.matches && pane !== 'mid') { slide('mid'); return true; }
   return false;
-};
-// 安卓系统语音识别结果转交当前对话页
-window.catboxSpeechResult = text => {
-  if (text) talks.get(pick)?.contentWindow?.postMessage({ catbox: 'speech', text: String(text) }, '*');
 };
 // 安卓系统「分享 → CatBox」送进来的文字/链接/图片/文件：送进当前对话输入框和附件
 let pendingSharePayload = null;

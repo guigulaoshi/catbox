@@ -45,7 +45,7 @@ test('离线清单：只列生成型页面文件夹里的，不带视频', async
     assert.deepEqual(files, ['/raw/trip/.catbox/tabs/itinerary/index.html', '/raw/trip/.catbox/tabs/itinerary/passes/boarding.svg', '/raw/trip/.catbox/tabs/itinerary/trip.json']);
     assert.deepEqual((await (await fetch(`${base}/api/offline/files?page=/raw/trip/notes.md`)).json()).files, [], '不是页面文件夹的不整包给');
     assert.deepEqual((await (await fetch(`${base}/api/offline/files?page=/raw/trip/.catbox/tabs/../../notes.md`)).json()).files, []);
-  } finally { await stop(box); await rm(s.top, { recursive: true, force: true }); }
+  } finally { await stop(box); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('离线：开过行程页，电脑关了照样打开，没点开过的登机牌也在；右上角变离线，电脑回来恢复', { timeout: 90000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
@@ -92,7 +92,7 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
     for (let i = 0; i < 50 && !(await offline()); i++) await page.waitForTimeout(100);
     assert.equal(await offline(), true, '右上角显示离线');
     // 从没开过的页面：给说明页，不露浏览器的错误页
-    const never = await page.evaluate(() => new Promise(r => { const f = document.createElement('iframe'); f.src = '/raw/trip/never-opened.html'; f.onload = () => r(f.contentDocument?.getElementById('catbox-not-saved')?.textContent || ''); document.body.append(f); setTimeout(() => r('timeout'), 8000); }));
+    const never = await page.evaluate(() => new Promise(r => { const f = document.createElement('iframe'); f.src = '/raw/trip/never-opened.html'; f.onload = () => r(f.contentDocument?.getElementById('catbox-not-saved')?.textContent || ''); f.id = 'never'; document.body.append(f); setTimeout(() => r('timeout'), 8000); }));
     assert.match(never, /还没存到这台设备上/);
     // 顶栏下面的横条只显示：离线、显示的是几点存下的，横条里没有重试钮；重新连接点右上角：
     // 一点钮就转圈、横条写正在重新连接，电脑还关着就说还是连不上、钮变回离线
@@ -138,6 +138,11 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
     assert.equal(back.shown && back.ok && back.text === '已连上', true, `连上了横条变绿：${JSON.stringify(back)}`);
     for (let i = 0; i < 40 && (await bar()).shown; i++) await page.waitForTimeout(100);
     assert.equal((await bar()).shown, false, '过一会儿收起');
+    // 那张「还没存到这台设备上」的说明页也自己重新打开
+    const stuck = () => page.evaluate(() => { const f = document.getElementById('never'); f.contentWindow.dispatchEvent(new Event('online')); return !!f.contentDocument?.getElementById('catbox-not-saved'); });
+    for (let i = 0; i < 80 && (await stuck()); i++) await page.waitForTimeout(100);
+    assert.equal(await stuck(), false, '连上了说明页自己换掉');
+    await page.evaluate(() => document.getElementById('never').remove());
     // 网断了可连电脑的请求不报错、一直挂着（手机开着 Tailscale 断网就这样）：页面等 4 秒、接口等 12 秒就拿存着的，左栏照样有，右上角离线
     await stop(box);
     const held = [], hole = net.createServer(sock => held.push(sock));
@@ -192,7 +197,7 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
       box.server.emit = realEmit;
       if (heldResponse && !heldResponse.destroyed) heldResponse.writeHead(200, { 'Content-Type': 'text/plain' }).end('电脑返回的新内容');
     }
-  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
+  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('离线：第一次打开、没刷新过，首页也存上了，电脑关了照样打开（App 断网冷启动开的就是首页）', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
@@ -248,7 +253,7 @@ test('离线：第一次打开、没刷新过，首页也存上了，电脑关�
       assert.equal(rChat.status, 200, '不同 id/tone 的对话页离线也命中缓存');
       assert.match(rChat.text, /chat-cached/);
     } finally { await new Promise(r => bad502.close(r)); }
-  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
+  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('离线存货有上限：超过 1500 条（一分钟清一次）先删最早存的，核心外壳文件留着，刚存的在', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
@@ -275,7 +280,7 @@ test('离线存货有上限：超过 1500 条（一分钟清一次）先删最�
     const got = await page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); return { n: (await c.keys()).length, oldest: !!(await c.match(`${location.origin}/raw/trip/old/f0.txt`)), newestOld: !!(await c.match(`${location.origin}/raw/trip/old/f1599.txt`)), shell: !!(await c.match(`${location.origin}/shell.js`)), fresh: !!(await c.match(`${location.origin}/raw/trip/notes.md?fresh=1`)) }; });
     assert.ok(got.n <= 1550, `清到 1500 条上下（现在 ${got.n}）`);
     assert.deepEqual({ ...got, n: 0 }, { n: 0, oldest: false, newestOld: true, shell: true, fresh: true });
-  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
+  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('离线：在跑什么、后台在等什么不拿存着的旧结果冒充现在的', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
@@ -294,7 +299,7 @@ test('离线：在跑什么、后台在等什么不拿存着的旧结果冒充�
     const got = await page.evaluate(us => Promise.all(us.map(u => fetch(u).then(r => r.status, () => 'lost'))), live);
     assert.deepEqual(got, ['lost', 'lost', 'lost']);
     assert.equal(await page.evaluate(() => fetch('/api/tree').then(r => r.status)), 200, '别的照样拿存着的');
-  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true }); }
+  } finally { await ctx.close(); await stop(box).catch(() => {}); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('慢网：一个文件要等四秒多，外壳文件照样预存得下（下次打开不用从头等）', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
@@ -316,7 +321,7 @@ test('慢网：一个文件要等四秒多，外壳文件照样预存得下（�
       return false;
     }, slow);
     assert.ok(has, '慢的那个也存下了');
-  } finally { await ctx.close(); await stop(box); await rm(s.top, { recursive: true, force: true }); }
+  } finally { await ctx.close(); await stop(box); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更新数字，全部处理完立刻收起不残留 12 秒', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
@@ -400,6 +405,39 @@ test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更�
     await ctx.close();
     termSrv.close();
     await stop(box);
-    await rm(s.top, { recursive: true, force: true });
+    await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test('安卓 App 里离线：隔一阵让 App 把配对的几个地址再试一遍，越问越慢；连上了不再问', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const s = await setup();
+  let box = await start(s);
+  const port = box.server.address().port;
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await ctx.addInitScript(() => {
+    localStorage.setItem('catbox-offline', '1');
+    if (window.top !== window) return;
+    window.__asked = [];
+    window.CatboxAndroid = { capabilities: () => JSON.stringify({ version: 2, keyed: true, methods: ['host.retry'] }), callSync: m => { if (m === 'host.retry') window.__asked.push(performance.now()); return '{"ok":true,"data":true}'; }, call: () => {} };
+  });
+  const page = await ctx.newPage();
+  const asked = () => page.evaluate(() => window.__asked);
+  try {
+    await page.goto(`http://127.0.0.1:${port}`);
+    await page.waitForSelector('.node[data-id="trip"]', { state: 'attached' });
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    assert.deepEqual(await asked(), [], '连着时不问');
+    await stop(box); box = null;
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await page.waitForFunction(() => window.__asked.length >= 2, null, { timeout: 25000 });
+    const [a, b] = await asked();
+    assert.ok(b - a >= 4900, `隔一阵才再问：${Math.round(b - a)}ms`);
+    box = await start(s, port);
+    await page.waitForFunction(() => document.getElementById('offbar').hidden, null, { timeout: 20000 });
+    const n = (await asked()).length;
+    const beat = page.waitForResponse(r => r.url().includes('/api/ping') && r.ok());
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await beat;
+    assert.equal((await asked()).length, n, '连上了不再问');
+  } finally { await ctx.close(); if (box) await stop(box); await rm(s.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

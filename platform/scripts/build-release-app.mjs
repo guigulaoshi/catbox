@@ -55,13 +55,25 @@ const produced = [];
 try {
   // 1. 准备干净的内置 catbox 目录（跳过 .git / node_modules / runtime / .DS_Store）
   const embedded = path.join(tmp, 'catbox');
+  // 发出去的是公开包：指到个人那套上就停下；来源是 Git 仓库的只带会提交的文件（忽略掉的日志、.env、测试生成的不带）
+  for (const d of ['chats', 'signing']) if (existsSync(path.join(source, d))) throw new Error(`${source} 里有 ${d}/：这不是导出的公开目录`);
+  let listed = null;
+  if (existsSync(path.join(source, '.git'))) {
+    listed = new Set(['']);
+    for (const f of execFileSync('git', ['-C', source, 'ls-files', '-z', '-co', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true }).split('\0').filter(Boolean)) {
+      for (let at = f; at !== '.'; at = path.posix.dirname(at)) listed.add(at);
+    }
+  }
   cpSync(source, embedded, {
     recursive: true,
     filter: p => {
       const base = path.basename(p);
-      return !['.git', 'node_modules', 'runtime', '.DS_Store', '.worktrees'].includes(base);
+      return !['.git', 'node_modules', 'runtime', '.DS_Store', '.worktrees'].includes(base) && (!listed || listed.has(path.relative(source, p).split(path.sep).join('/')));
     },
   });
+
+  // 打包版没有 Git 标签：版本号写进代码目录，「反馈问题」附带它
+  writeFileSync(path.join(embedded, 'platform', 'version.txt'), `${version}\n`);
 
   // 外壳程序也取自 --source：发出去的就是锁定、审过的那份；本机的 app/ 只借 Electron 和打包器
   const shellDir = path.join(embedded, 'platform', 'app');

@@ -1,6 +1,6 @@
 // 「系统 › 文档 › 简介」：这段对话的模板是什么（一句介绍）、有哪些页（一页一行）、专属的下级模板（一个一行，列出它的页）、
 // 本级文档（设计文档与对话的 AGENTS.md / .catbox/docs/）与文件视图；猫窝另有兼容总表（技能与工具移至「开发 › 依赖」）。
-// 文件一变外壳转发 context / tree 事件，原地重画（记住展开状态和正在看的文件）。
+// 文件一变外壳转发 context 事件、对话增删改名发 chats，原地重画（记住展开状态和正在看的文件）。
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 import { fileImgUrl, followLink, md, resolveRel, splitFragment, toHeading } from './md.js';
@@ -36,7 +36,8 @@ function openPopupPage(title, url) {
   if (window.parent && window.parent !== window) window.parent.postMessage({ catbox: 'popup', title, url }, '*');
   else window.open(url, '_blank', 'noopener');
 }
-const openFilePopup = (title, absPath) => openPopupPage(title, `/raw/catbox/tabs/file/index.html?path=${encodeURIComponent(absPath)}`);
+// code：只看代码（文件列表里点的）；不带的，对话目录里的网页由外壳交给系统浏览器
+const openFilePopup = (title, absPath, { code = false } = {}) => openPopupPage(title, `/raw/catbox/tabs/file/index.html?path=${encodeURIComponent(absPath)}${code ? '&code=1' : ''}`);
 // 相对链接照写着它的那份文件所在的目录算，在整个 App 上弹出来看；接口给的目录把主目录缩成了 ~，用时换回来
 let homeDir = '';
 async function openRel(dir, href, a) {
@@ -482,7 +483,7 @@ async function loadFiles() {
     row.append(nm, meta);
     row.onclick = () => {
       if (it.dir) { curPath = it.rel; void loadFiles(); }
-      else openFilePopup(it.name, it.abs);
+      else openFilePopup(it.name, it.abs, { code: true });
     };
     list.append(row);
   }
@@ -517,10 +518,15 @@ async function load() {
       again.onclick = () => { $('head').replaceChildren(el('div', 'cb-loading')); void load(); };
       $('head').hidden = false; $('head').replaceChildren(el('p', 'empty', '没连上，稍后再试'), again);
       scopesState = 'fail';
+      // 只剩没内容的小标题不留着；地址里指定了「规范」「文件」的照样切过去
+      $('pane-about').classList.add('failed');
+      syncSubtabs();
       void loadFiles();
+      if (curTab === 'rules') void loadRules();
       return;
     }
     loadedOnce = true;
+    $('pane-about').classList.remove('failed');
     levels = Array.isArray(c?.levels) ? c.levels : [];
     view = k && k.template ? k : EMPTY;
     syncSubtabs();
@@ -544,6 +550,6 @@ async function load() {
   }
 }
 const onEvent = () => void load();
-if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (['context', 'skills', 'tree'].includes(e.data?.topic)) onEvent(); });
+if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (['context', 'skills', 'chats'].includes(e.data?.topic)) onEvent(); });
 else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); es.addEventListener('context', onEvent); es.addEventListener('skills', onEvent); es.addEventListener('tree', onEvent); }
 await load();

@@ -7,12 +7,16 @@ import { lockResources, parseAdb } from '../core/lock-resources.mjs';
 import { holdLock, withLock } from '../lib/lock-client.mjs';
 import { lockName, parse, targets } from '../bin/adb-lock.mjs';
 import { AGENT_PATH } from '../lib/agent/proc.mjs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { busyInBackground, waitingOf } from '../core/waiting.mjs';
+
+const HUMAN = fileURLToPath(new URL('../../skills/mac-computer-use/scripts/human', import.meta.url));
 
 // 可控的时钟和定时：不真等
 function fake() {
@@ -89,7 +93,7 @@ test('锁：排队会通知资源页，只读查询不抢先授锁，清扫后�
 test('在等资源的对话：左栏算后台忙，任务里列出等的是谁占着的哪个资源', () => {
   const waits = [{ chat: 'b', name: 'windows', holder: { chat: 'a', what: '换装' } }];
   assert.ok(busyInBackground([], {}, waits).has('b'));
-  assert.deepEqual(waitingOf([], 'b', {}, waits), [{ kind: 'lock', name: 'windows', task: 'a 在换装', chat: 'a' }]);
+  assert.deepEqual(waitingOf([], 'b', {}, waits), [{ kind: 'lock', name: 'windows', task: 'a · 换装', chat: 'a' }]);
   assert.deepEqual(waitingOf([], 'a', {}, waits), []);
 });
 
@@ -184,6 +188,54 @@ test('多资源锁防死锁：同一进程已持锁再申请其他锁时直接�
   locks.close();
 });
 
+test('锁：同一段对话拿着一把时，别的进程再申另一把也拒绝并说清占着什么；同一样照常排队；按对话占的手机、屏幕不受影响', async () => {
+  const c = fake();
+  const locks = createLocks({ alive: () => true, now: c.now, every: c.every, stop: c.stop, later: c.later, cancel: c.cancel });
+  const a = await locks.take({ name: 'windows', chat: 'a', what: '跑测试', pid: 10 });
+  await assert.rejects(() => locks.take({ name: 'chrome', chat: 'a', pid: 11 }), /这段对话已持有其他资源锁「windows」（跑测试）.*「chrome」.*一次申完/);
+  await assert.rejects(() => locks.take({ names: ['chrome', 'windows'], chat: 'a', pid: 11 }), /不能再单独申「chrome」/);
+  assert.equal(locks.list().find(x => x.name === 'chrome'), undefined, '拒绝的不留在队里');
+  assert.equal((await locks.take({ name: 'chrome', chat: 'b', pid: 12 })).ok, true, '别的对话照常拿');
+  const again = await locks.take({ name: 'windows', chat: 'a', pid: 13 });
+  assert.equal(again.ok, false, '同一样东西：另一条命令排队');
+  // 对话里敲 adb、动键鼠：有时限、会自己放，照常
+  assert.equal((await locks.take({ name: 'adb:x', chat: 'a', what: 'adb', pid: 14, hold: true })).ok, true);
+  assert.equal((await locks.take({ name: 'screen', chat: 'a', what: '点', pid: 15, hold: true })).ok, true);
+  locks.give({ ticket: a.ticket });
+  assert.equal((await locks.take({ name: 'windows', chat: 'a', pid: 13, ticket: again.ticket })).ok, true);
+  locks.give({ ticket: again.ticket });
+  // 只是按对话占着手机：装机脚本、实机测试照常拿
+  const inst = await locks.take({ name: 'adb:x', chat: 'a', what: '装机', pid: 16 });
+  assert.equal(inst.ok, true);
+  locks.give({ ticket: inst.ticket });
+  assert.equal((await locks.take({ name: 'windows', chat: 'a', pid: 17 })).ok, true);
+  // 没报对话的只认进程，互不相干的命令行不串
+  assert.equal((await locks.take({ name: 'm', pid: 20 })).ok, true);
+  assert.equal((await locks.take({ name: 'n', pid: 21 })).ok, true);
+  await assert.rejects(() => locks.take({ name: 'o', pid: 20 }), /这个进程已持有/);
+  locks.close();
+});
+
+test('bin/lock：嵌套着再拿另一样退出 75 且里面的命令不跑；嵌套同一样、一次申两样照常；装机脚本在外层锁里照常', async () => {
+  const locks = createLocks();
+  const server = http.createServer(async (req, res) => {
+    let b = ''; for await (const d of req) b += d;
+    await locks.handle({ req, url: new URL(req.url, 'http://x'), body: async () => JSON.parse(b || '{}'), send: (s, v) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); } });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const LOCK = fileURLToPath(new URL('../bin/lock.mjs', import.meta.url)), node = process.execPath;
+    const env = { ...process.env, CATBOX_EDIT_ID: 'me', CATBOX_LOCK_API: '', CATBOX_LOCK_HELD: '', CATBOX_API: `http://127.0.0.1:${server.address().port}` };
+    const run = args => new Promise(r => execFile(node, [LOCK, ...args], { env }, (e, out, err) => r({ code: e?.code ?? 0, out, err })));
+    const say = [node, '-e', 'console.log("做了")'];
+    const bad = await run(['A', '--', node, LOCK, 'B', '--', ...say]);
+    assert.equal(bad.code, 75); assert.equal(bad.out, ''); assert.match(bad.err, /已持有其他资源锁「A」/); assert.doesNotMatch(bad.err, /at /, '不露堆栈');
+    assert.match((await run(['A', '--', node, LOCK, 'A', '--', ...say])).out, /做了/);
+    assert.match((await run(['A', 'B', '--', node, LOCK, 'B', '--', ...say])).out, /做了/);
+    assert.deepEqual(locks.list(), [], '跑完都放了');
+  } finally { locks.close(); server.close(); }
+});
+
 test('withLock 多资源：一次传数组同时申请，全部拿到后执行并一并释放', async () => {
   const c = fake();
   const locks = createLocks({ alive: () => true, now: c.now, every: c.every, stop: c.stop, later: c.later, cancel: c.cancel });
@@ -262,4 +314,100 @@ test('对话里敲 adb：自动占住再跑，别的对话占着就不跑、说�
     assert.deepEqual([st.ok, st.holder.chat, locks.list()[0].queue.length], [false, 'a', 0], '拿不到就从队里出来');
     assert.match((await holdLock('adb:坏 名', 'x', { api: `http://127.0.0.1:${srv.address().port}`, chat: 'b' })).refused, /资源名不对/, '平台不收的不能当连不上放行');
   } finally { locks.close(); srv.closeAllConnections(); srv.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('前台动键鼠的脚本：屏幕锁被别的对话占着就不做、退出 75、撤掉排队', { skip: (process.platform !== 'darwin' || !existsSync(HUMAN)) && '只在 Mac 上、带着这个技能时跑' }, async () => {
+  const calls = [];
+  const server = http.createServer((req, res) => { let body = ''; req.setEncoding('utf8'); req.on('data', c => { body += c; }); req.on('end', () => { calls.push([req.url, JSON.parse(body || '{}')]); res.end(JSON.stringify(req.url.endsWith('take') ? { ok: false, ticket: 't1', names: ['screen'] } : { ok: true })); }); });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const cache = await mkdtemp(path.join(tmpdir(), 'cb-human-'));
+  try {
+    const child = spawn(HUMAN, ['click', '1', '1'], { env: { ...process.env, CATBOX_EDIT_ID: 'me', CATBOX_CHAT_ID: 'me', CATBOX_LOCK_API: `http://127.0.0.1:${server.address().port}`, CATBOX_SCREEN_WAIT: '1', CATBOX_MAC_AX_CACHE: cache }, stdio: 'ignore' });
+    assert.equal(await new Promise(r => child.on('close', r)), 75);
+    assert.deepEqual(calls.map(c => c[0].split('/').pop()), ['take', 'take', 'give']);
+    assert.equal(calls[1][1].ticket, 't1');
+    assert.equal(calls[2][1].ticket, 't1');
+  } finally { server.closeAllConnections(); server.close(); await rm(cache, { recursive: true, force: true }); }
+});
+
+test('withLock：主服务重启后干活的那头重新占上；外层已经拿着的里层不再排队', async () => {
+  const fresh = () => { const c = fake(); return createLocks({ alive: () => true, now: c.now, every: c.every, stop: c.stop, later: c.later, cancel: c.cancel }); };
+  let locks = fresh();
+  const fetchImpl = async (url, { body }) => { const b = JSON.parse(body), r = url.endsWith('/take') ? await locks.take({ ...b, wait: 0 }) : locks.give(b); return { ok: true, json: async () => r }; };
+  await withLock('windows', '长任务', async () => {
+    locks.close(); locks = fresh();   // 重启：内存里的锁没了
+    for (let i = 0; i < 200 && !locks.list().length; i++) await new Promise(r => setTimeout(r, 5));
+    assert.equal(locks.list()[0]?.name, 'windows', '重新占上');
+    assert.equal(await withLock('windows', '嵌套', async () => 'in', { fetchImpl, held: ['windows'] }), 'in');
+  }, { fetchImpl, chat: 'a', beatMs: 5, held: [] });
+  assert.deepEqual(locks.list(), [], '做完放的是新的那张票');
+  locks.close();
+});
+
+test('锁：一次要几样的排在前面等久了，后来只要其中一样的不再插队；占着它等的那样的对话照常放行', async () => {
+  const c = fake();
+  const locks = createLocks({ ...c, alive: () => true });
+  const a = await locks.take({ name: 'x', chat: 'a', pid: 1 });
+  const both = await locks.take({ names: ['x', 'y'], chat: 'b', pid: 2 });
+  const early = await locks.take({ name: 'y', chat: 'e', pid: 5 });
+  assert.equal(early.ok, true, '刚排上时闲着的那样照常给别人');
+  locks.give({ name: 'y', ticket: early.ticket });
+  c.add(50e3); await locks.take({ names: ['x', 'y'], chat: 'b', pid: 2, ticket: both.ticket });
+  c.add(11e3); await locks.take({ names: ['x', 'y'], chat: 'b', pid: 2, ticket: both.ticket });
+  const late = await locks.take({ name: 'y', chat: 'd', pid: 3 });
+  assert.deepEqual([both.ok, late.ok, late.ahead], [false, false, 1]);
+  // a 占着 x，它再按对话占 y（敲 adb）不能排在等 x 的那个后面（互相等着）
+  const own = await locks.take({ name: 'y', chat: 'a', pid: 4, hold: true });
+  assert.equal(own.ok, true);
+  locks.give({ name: 'y', chat: 'a', hold: true });
+  assert.equal((await locks.take({ name: 'y', chat: 'd', pid: 3, ticket: late.ticket })).ok, false, '还是轮不到插队的');
+  locks.give({ name: 'x', ticket: a.ticket });
+  assert.equal((await locks.take({ names: ['x', 'y'], chat: 'b', pid: 2, ticket: both.ticket })).ok, true);
+  locks.close();
+});
+
+test('排过队的带着票号回来（主服务重启，排队的记录没了）：这段对话这时拿着别的也接着排，不当新申的拒绝', async () => {
+  const make = () => createLocks({ ...fake(), alive: () => true }), locks = make(), other = make();
+  await other.take({ name: 'chrome', chat: 'b', pid: 9 });
+  const { ticket } = await other.take({ name: 'chrome', chat: 'a', pid: 2 });   // 先排上的
+  await locks.take({ name: 'chrome', chat: 'b', pid: 9 }); await locks.take({ name: 'windows', chat: 'a', pid: 1 });
+  const again = await locks.take({ name: 'chrome', chat: 'a', pid: 2, ticket });
+  assert.deepEqual([again.ok, again.ahead], [false, 1]);
+  await assert.rejects(async () => locks.take({ name: 'chrome', chat: 'a', pid: 3 }), /已持有/, '新申的照样拒绝');
+  locks.close(); other.close();
+});
+
+test('主服务重启：谁占着照旧认（进程没了的放掉），排队的那头等服务回来接着排，不抢着跑', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-locks-')), file = path.join(dir, 'locks.json');
+  const dead = new Set();
+  const fresh = () => createLocks({ ...fake(), alive: pid => !dead.has(pid), file });
+  let locks = fresh(), down = false, missed = 0;
+  const fetchImpl = async (url, { body }) => { await new Promise(r => setImmediate(r)); if (down) { missed++; throw new Error('连不上'); } const b = JSON.parse(body), r = url.endsWith('/take') ? await locks.take({ ...b, wait: 0 }) : locks.give(b); return { ok: true, json: async () => r }; };
+  try {
+    const a = await locks.take({ name: 'windows', chat: 'a', pid: 11 });
+    await locks.take({ name: 'chrome', chat: 'gone', pid: 12 });
+    let ran = false;
+    const waiter = withLock('windows', '排队的', async () => { ran = true; }, { fetchImpl, chat: 'b', pid: 13, held: [], say: () => {}, retryMs: 2 });
+    for (let i = 0; i < 200 && !locks.list()[0]?.queue.length; i++) await new Promise(r => setTimeout(r, 2));
+    down = true; locks.close(); dead.add(12);
+    locks = fresh();
+    assert.deepEqual(locks.list().map(x => [x.name, x.holder.chat]), [['windows', 'a']]);
+    down = false;
+    for (let i = 0; i < 200 && !locks.list()[0]?.queue.length; i++) await new Promise(r => setTimeout(r, 2));
+    assert.equal(ran, false, '占着的还没放');
+    locks.give({ name: 'windows', ticket: a.ticket });
+    await waiter;
+    assert.equal(ran, true);
+    assert.deepEqual(locks.list(), []);
+    // 按对话占手机的那种也一样
+    const x = await locks.take({ name: 'adb:x', chat: 'a', pid: 11, hold: true });
+    const phone = holdLock('adb:x', '排队的', { chat: 'b', pid: 13, wait: 20000, fetchImpl, retryMs: 2 });
+    for (let i = 0; i < 200 && !locks.list()[0]?.queue.length; i++) await new Promise(r => setTimeout(r, 2));
+    down = true; missed = 0;
+    for (let i = 0; i < 200 && !missed; i++) await new Promise(r => setTimeout(r, 2));
+    assert.ok(missed, '排着队时问不到');
+    down = false;
+    locks.give({ name: 'adb:x', ticket: x.ticket });
+    assert.equal((await phone)?.ok, true);
+  } finally { locks.close(); await rm(dir, { recursive: true, force: true }); }
 });

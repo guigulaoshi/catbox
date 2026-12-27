@@ -49,6 +49,6 @@ test('swarm it!：下拉 → 拉杆选段数 → 开始，发出去的段数和�
   } finally {
     release();
     await page.close(); box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

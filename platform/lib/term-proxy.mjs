@@ -1,6 +1,7 @@
 // 对话服务（term/term-server.mjs，单独一个进程、只听本机）的转发：客户端只认CatBox主服务这一个入口，/term/ 下面的请求去掉 /term 原样转过去、带上它的口令（口令不出服务端）。
 // 改东西的请求只认同一个来源发的；对话服务“只许本机页面嵌”放宽成同一个来源（页面和对话都在这个入口下面）。
 import http from 'node:http';
+import { selfFramed } from './csp.mjs';
 import { relayBody, relayRequest } from './proxy-relay.mjs';
 
 // 整页打开对话页（浏览器要 HTML）时对话服务不在：给一张自己重试的等待页，通了换回真页面；接口请求照旧回 JSON（对话页靠 proxy: true 认出是暂时的）
@@ -45,6 +46,8 @@ export function createTermProxy({ termInfo }) {
       if (!ok) { res.writeHead(403); return res.end(); }
     }
     const sub = url.pathname.slice('/term'.length);
+    // 双斜杠开头的会被对话服务当成「主机名 + 路径」，下面按路径拦的全拦不住
+    if (sub.startsWith('//')) return proxyErr(res, 404, '没有这个地址');
     // 对话服务的关停接口只允许本机收工脚本直接拿 term.json 口令调，绝不经 /term/ 代理暴露给前端或配对设备
     if (sub === '/api/quit' || sub.startsWith('/api/quit/')) {
       const body = Buffer.from(JSON.stringify({ error: '禁止经代理关闭对话服务' }));
@@ -61,7 +64,7 @@ export function createTermProxy({ termInfo }) {
       // 口令不认（运行目录记着的端口上已经不是这一套的对话服务）：当成对话服务暂时不在，不把它的报错原样交给页面
       if (r.statusCode === 403 && r.headers['x-catbox-auth'] === 'bad') { r.resume(); return proxyErr(res, 503, '对话服务正在重启', req); }
       const out = { ...r.headers };
-      if (out['content-security-policy']) out['content-security-policy'] = String(out['content-security-policy']).replace(/frame-ancestors [^;]*/, "frame-ancestors 'self'");
+      if (out['content-security-policy']) out['content-security-policy'] = selfFramed(out['content-security-policy']);
       delete out['set-cookie'];
       res.writeHead(r.statusCode || 502, out);
       relayBody(r, res);

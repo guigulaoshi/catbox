@@ -37,7 +37,46 @@ test('等待页：点了启动，平台不让起（试用版）就写原因；�
     answer = { status: 200, body: {} };
     await page.click('#go');
     await page.waitForFunction(() => document.getElementById('why').textContent === '没起来');
-  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test('等待页：端口超范围、端口上是另一套的服务，写一句原因，不跳过去、不给启动', ui, async () => {
+  const svc = http.createServer((_q, r) => { r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); r.end('<h1>别套的数据</h1>'); });
+  await new Promise(ok => svc.listen(0, '127.0.0.1', ok));
+  const port = svc.address().port;
+  const b = await shellBox([{ id: 'aa', name: '甲', tabs: [{ id: 'p', name: '页', url: `http://127.0.0.1:${port}/p` }], services: [{ name: '小站', port, command: 'echo ok' }] }]);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  await page.route('**/api/procs/owner?*', r => r.fulfill({ json: { foreign: true } }));
+  try {
+    await page.goto(`${b.base}/raw/catbox/tabs/wait/index.html?why=range&port=65979&lang=zh`);
+    await page.waitForSelector('main:not([hidden])');
+    assert.match(await page.textContent('#what'), /65979 超出范围/);
+    assert.equal(await page.isVisible('#go'), false);
+    await page.goto(`${b.base}/raw/catbox/tabs/wait/index.html?id=aa&lang=en&url=${encodeURIComponent(`http://127.0.0.1:${port}/p`)}`);
+    await page.waitForSelector('main:not([hidden])');
+    assert.match(await page.textContent('#what'), /another copy of CatBox/);
+    assert.match(page.url(), /tabs\/wait/);
+  } finally { await page.close(); await b.close(); svc.closeAllConnections(); svc.close(); }
+});
+
+test('等待页：网络恢复再探一次，服务已经在了就自己跳过去', ui, async () => {
+  const svc = http.createServer((_q, r) => { r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); r.end('<h1 id="ok">ok</h1>'); });
+  await new Promise(ok => svc.listen(0, '127.0.0.1', ok));
+  const target = `http://127.0.0.1:${svc.address().port}/p`;
+  const b = await shellBox([{ id: 'aa', name: '甲' }]);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  let up = false;
+  await page.route(`${new URL(target).origin}/**`, r => (up ? r.continue() : r.abort('connectionrefused')));
+  try {
+    await page.goto(`${b.base}/raw/catbox/tabs/wait/index.html?id=aa&lang=zh&url=${encodeURIComponent(target)}`);
+    await page.waitForSelector('main:not([hidden])');
+    up = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForSelector('#ok');
+    assert.equal(page.url(), target);
+  } finally { await page.close(); await b.close(); svc.closeAllConnections(); svc.close(); }
 });
 
 test('服务型页面：服务停掉后 SSE 与切走再切回都能切回等待页，服务启动中不误切', ui, async () => {

@@ -60,6 +60,6 @@ test('皮肤和系统深浅相反时，平台说明页的字色、不透明底�
   } finally {
     await browser.close();
     await new Promise(r => box.server.close(r));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

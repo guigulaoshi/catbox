@@ -42,11 +42,12 @@ export const playwright = () => {
 // bin/test.mjs 整轮起一个共用的浏览器（CATBOX_PW_WS），各测试文件连上去各开各的页面，不各起一个；
 // 连上的那个 close() 只断开、收掉自己开的页面，不关共用的浏览器。没有共用的就自己起一个
 // own：自己单开一个，不连整轮共用的那个（要量整个浏览器 CPU 的测试用，别的测试的页面不掺进来）
-export async function openBrowser({ own = false } = {}) {
+// args：浏览器启动参数；给了就单独起一个，共用的那个加不了参数
+export async function openBrowser({ own = false, args } = {}) {
   const pw = playwright();
   if (!pw) return null;
-  if (process.env.CATBOX_PW_WS && !own) { const b = await pw.chromium.connect(process.env.CATBOX_PW_WS).catch(() => null); if (b) return b; }
-  return pw.chromium.launch({ executablePath: headlessShell(), headless: true }).catch(() => null);
+  if (process.env.CATBOX_PW_WS && !own && !args) { const b = await pw.chromium.connect(process.env.CATBOX_PW_WS).catch(() => null); if (b) return b; }
+  return pw.chromium.launch({ executablePath: headlessShell(), headless: true, args }).catch(() => null);
 }
 export async function launchSharedBrowser() {
   const pw = playwright();

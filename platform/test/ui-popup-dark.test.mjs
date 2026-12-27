@@ -69,5 +69,5 @@ test('深色：弹窗页面还没载完时不露白底', { skip: browser ? false
     const lum2 = await brightness(page, await page.screenshot(), ...box1);
     release2();
     assert.ok(lum2 < 80, `第二次开、页面没载完时也该是深色底，现在亮度 ${lum2}`);
-  } finally { release?.(); await page.close(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { release?.(); await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

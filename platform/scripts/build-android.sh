@@ -18,6 +18,8 @@ default_home="$HOME/.catbox"
 run="${CATBOX_HOME:-$default_home}"; mkdir -p "$run"
 
 mode="${1:-}"
+# 写错的参数停下：走默认分支会打包并装到真手机上
+case "$mode" in ''|--force|--apk-only|--staging|--staging-off) ;; *) echo "用法：build-android.sh [--apk-only <路径> | --staging <设备号> | --staging-off <设备号>] [--force]" >&2; exit 2 ;; esac
 force_build=0
 for arg in "$@"; do [[ "$arg" == "--force" ]] && force_build=1; done
 # 「猫窝测试」：包名另起一个，跟正式 App 并排装，各有各的数据和通知
@@ -102,8 +104,11 @@ elif [[ -z "$ks_pass" ]]; then
   print -r -- "缺少安卓签名钥匙口令（$ks）：请设置环境变量 CATBOX_ANDROID_KEYSTORE_PASS，或将口令写入 $ks_pass_file（chmod 600）" >&2
   exit 1
 fi
-rm -f "$out" "${out}.idsig"
-CATBOX_KS_PASS="$ks_pass" "$bt/apksigner" sign --ks "$ks" --ks-pass env:CATBOX_KS_PASS --key-pass env:CATBOX_KS_PASS --out "$out" "$tmp/aligned.apk"
+# 先签到旁边的临时名，成了再换上：签失败时上一个好包还在，手机正在下的也不会读到半截
+signing="${out}.signing.apk"
+CATBOX_KS_PASS="$ks_pass" "$bt/apksigner" sign --ks "$ks" --ks-pass env:CATBOX_KS_PASS --key-pass env:CATBOX_KS_PASS --out "$signing" "$tmp/aligned.apk" || { rm -f "$signing" "${signing}.idsig"; exit 1; }
+rm -f "${signing}.idsig" "${out}.idsig"
+mv -f "$signing" "$out"
 if [[ "$mode" != "--staging" ]]; then
   node --input-type=module -e '
     import fs from "node:fs";
@@ -121,7 +126,8 @@ if [[ "$mode" != "--staging" ]]; then
       builtAt: Date.now(),
       srcStamp: androidSrcStamp(repoDir),
     };
-    fs.writeFileSync(`${out}.json`, `${JSON.stringify(meta, null, 2)}\n`);
+    fs.writeFileSync(`${out}.json.tmp`, `${JSON.stringify(meta, null, 2)}\n`);
+    fs.renameSync(`${out}.json.tmp`, `${out}.json`);
   ' "$out" "$app_id" "$ver_code" "$ver_name" "$repo"
 fi
 echo "打好了：$out"

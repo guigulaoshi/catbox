@@ -4,8 +4,9 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { lstat, readdir, stat, statfs, symlink as fsSymlink } from 'node:fs/promises';
-import { homedir, hostname, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir, release, type as osType, version as osVersion } from 'node:os';
 import path from 'node:path';
+import { isolate, isolated } from './agent-isolate.mjs';
 
 // 是不是 Windows、PATH 叫什么、找命令、起 .cmd 命令、起 Python：跟模板共用的那一份在 portable.mjs（模板和技能拷一份走）
 import { IS_WIN, IS_MAC, pathKey, which, command, python, venvPython, psArgs, ps1File, strayNetPath } from './portable.mjs';
@@ -71,6 +72,15 @@ export function gitBash(env = process.env) {
   return bashCache;
 }
 
+// 把目录填进一行 shell 命令里的 {template}：Windows 上命令经 Git bash 跑，反斜杠会被吃掉，一律换成 /；
+// 目录带空格之类的字符时，给没加引号的那一段套上双引号（bash、zsh、cmd 都认）
+export function fillCommand(command, dir, { win = IS_WIN } = {}) {
+  const d = win ? String(dir).replaceAll('\\', '/') : String(dir);
+  const bare = /(^|[\s=])\{template\}([^\s"'|&;<>()]*)/g;
+  const quoted = /[\s&|;<>()']/.test(d) ? String(command).replace(bare, (_, lead, rest) => `${lead}"{template}${rest}"`) : String(command);
+  return quoted.replaceAll('{template}', () => d);
+}
+
 // 跑一行 shell 命令用的 [程序, ...参数]（后面接命令本身）：mac/Linux 用登录 zsh/bash；Windows 用 Git bash，没装 Git 退到 cmd
 export function shellArgv({ login = true, env = process.env } = {}) {
   if (IS_WIN) { const b = gitBash(env); return b ? [b, login ? '-lc' : '-c'] : [env.ComSpec || 'cmd.exe', '/d', '/s', '/c']; }
@@ -105,6 +115,7 @@ const cmdQuote = s => {
 // cmd 的命令行到第一个换行就断，后面的参数悄悄丢掉（多行的系统说明后面跟着 --resume，丢了就成了新会话），所以带换行的不经它。group：要能整组收（mac 上单独一个进程组）
 export function spawnCommand(bin, args = [], opts = {}) {
   const { group = false, ...rest } = opts;
+  if (isolated(process.env, rest.env)) ({ bin, args } = isolate(bin, args, rest.env || process.env));
   if (!IS_WIN) return spawn(bin, args, { ...rest, detached: group || !!rest.detached });
   const env = rest.env || process.env;
   const full = findCommand(bin, env) || bin;
@@ -266,9 +277,10 @@ export function parseWinRows(text) {
 }
 function rowsOnce(timeout) {
   if (IS_WIN) return new Promise(r => execFile('powershell', psArgs(WIN_PS_ROWS), { windowsHide: true, maxBuffer: 32 << 20, timeout }, (e, out) => r(parseWinRows(out))));
+  // 沙盒里（部分 Agent App 跑命令的方式）不许起 ps：execFile 当场抛错，按没拿到算
   return new Promise(r => execFile('ps', ['-axo', 'pid=,ppid=,pgid=,uid=,rss=,etime=,command='], { maxBuffer: 16 << 20, timeout, env: utf8() }, (e, out) => r(String(out || '').split('\n')
     .map(l => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter(Boolean)
-    .map(m => ({ pid: +m[1], ppid: +m[2], pgid: +m[3], uid: +m[4], mb: Math.round(+m[5] / 1024), etime: m[6], cmd: m[7] })))));
+    .map(m => ({ pid: +m[1], ppid: +m[2], pgid: +m[3], uid: +m[4], mb: Math.round(+m[5] / 1024), etime: m[6], cmd: m[7] }))))).catch(() => []);
 }
 // 空表就是没拿到（总有自己这个进程）：电脑忙时查进程表会超时，再拿一次、多等一会儿；还是空的交回 []，调用方当「不知道」，别当「都没了」
 export async function processRows({ once = rowsOnce } = {}) {
@@ -395,6 +407,14 @@ export function tarCommand({ platform = process.platform, env = process.env, exi
   return exists(sys) ? sys : 'tar';
 }
 export const hasPty = () => !IS_WIN;
+
+// 系统和版本（反馈问题时附带），如「macOS 15.2 (arm64)」
+export function osLabel() {
+  let v = '';
+  if (IS_MAC) try { v = `macOS ${execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 2000 }).trim()}`; } catch { /* 用内核版本 */ }
+  if (!v) v = IS_WIN ? `${osVersion()} ${release()}` : `${osType()} ${release()}`;
+  return `${v} (${process.arch})`;
+}
 
 // 这台电脑给人看的名字（手机上换电脑时显示）：macOS 用「电脑名称」，Windows 用计算机名，别的用主机名；CATBOX_COMPUTER 盖过它（一台机器上跑几套时分得开）
 let shownName = '';

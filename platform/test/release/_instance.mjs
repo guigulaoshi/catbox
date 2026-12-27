@@ -6,6 +6,7 @@ import net from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AGENTS, settingFile, THEME } from '../../core/personal.mjs';
 import { killTree, withPath } from '../../lib/os.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -20,7 +21,7 @@ export async function startInstance({ chats = [], site = false } = {}) {
   const top = mkdtempSync(path.join(tmpdir(), 'catbox-release-'));
   const home = path.join(top, 'home'), chatsDir = path.join(top, 'chats');
   mkdirSync(home, { recursive: true });
-  for (const f of ['agents.json', 'theme.json']) if (existsSync(path.join(prodHome(), f))) copyFileSync(path.join(prodHome(), f), path.join(home, f));
+  for (const f of [AGENTS, THEME]) { const from = settingFile(prodHome(), process.env.CATBOX_PROD_HOME ? '' : path.join(path.dirname(plat), 'chats', '.catbox'), f); if (existsSync(from)) copyFileSync(from, path.join(home, f)); }
   const roots = [];
   for (const c of chats) {
     const dir = path.join(chatsDir, c.id);

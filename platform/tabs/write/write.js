@@ -167,6 +167,11 @@ async function load(force = false) {
     const p = el('div', 'empty'); p.append(el('p', '', '没连上'), btn('重试', () => { shown = ''; main.replaceChildren(el('div', 'cb-loading')); void load(true); })); main.replaceChildren(p);
   } else if (!failed) drawDone();
 }
+// 全屏铺进挖孔区时外壳发来要让开多少（安卓上框里的 env() 恒为 0）
+addEventListener('message', e => {
+  if (e.source !== window.parent || e.data?.catbox !== 'safe') return;
+  for (const k of ['top', 'right', 'bottom', 'left', 'exit']) document.documentElement.style.setProperty(`--safe-${k}`, `${Number(e.data[k]) || 0}px`);
+});
 addEventListener('message', e => {
   if (e.source !== window.parent) return;
   if (e.data?.catbox === 'offline' && offline !== !!e.data.on) { offline = !!e.data.on; void load(); }

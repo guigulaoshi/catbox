@@ -38,6 +38,8 @@ const check = (where, text) => {
   }
 };
 
+// 打出来的路径、引用名里有私人词的也打码
+const hide = s => pats.reduce((out, [w, re]) => out.replace(new RegExp(re.source, 'gi'), mask(w)), s);
 // 1. 作者、提交者、带注释标签的打标签人
 const people = git('log', '--all', '--format=%an <%ae>%n%cn <%ce>') + '\n' + git('for-each-ref', 'refs/tags', '--format=%(taggername) %(taggeremail)');
 for (const l of new Set(people.split('\n').map(s => s.trim()).filter(Boolean))) {
@@ -49,13 +51,24 @@ for (const c of git('log', '--all', '--format=%H%x00%B%x01').split('\x01').filte
   const [hash, body] = c.trim().split('\0');
   check(`提交说明 ${hash.slice(0, 8)}`, body || '');
 }
-// 3. 历史里出现过的每个文件版本（同一份内容只查一次，报出它在哪些路径）
+// 带注释标签的说明文字
+for (const t of git('for-each-ref', 'refs/tags', '--format=%(objecttype)%00%(refname:short)%00%(contents)%01').split('\x01')) {
+  const [type, name, body] = t.replace(/^\n/, '').split('\0');
+  if (type === 'tag') check(`标签说明 ${hide(name)}`, body || '');
+}
+// 文件和目录的名字（删掉的、改过名的都在内）
+const names = new Set(git('log', '--all', '-m', '--no-renames', '--name-only', '-z', '--format=').split('\0').map(s => s.replace(/^\n+/, '')).filter(Boolean));
+for (const n of names) if (!ignore.some(x => n.includes(x))) for (const [w, re] of pats) if (re.test(n)) findings.push(`文件名 ${hide(n)} 私人词「${mask(w)}」`);
+// 3. 历史里出现过的每个文件版本（同一份内容只查一次）
 const paths = new Map();
 for (const l of git('rev-list', '--objects', '--all').split('\n')) {
   const [sha, ...p] = l.split(' ');
   if (sha && p.length) { if (!paths.has(sha)) paths.set(sha, new Set()); paths.get(sha).add(p.join(' ')); }
 }
-const types = git('cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)', '--batch-all-objects').split('\n').map(l => l.split(' ')).filter(x => x[1] === 'blob' && Number(x[2]) < 5e6 && paths.has(x[0]));
+const blobs = git('cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)', '--batch-all-objects').split('\n').map(l => l.split(' ')).filter(x => x[1] === 'blob' && paths.has(x[0]));
+const at = sha => `${hide([...paths.get(sha)].join('、'))} @${sha.slice(0, 8)}`;
+// 太大的不读内容，但要说出来
+const types = blobs.filter(x => Number(x[2]) < 5e6), big = blobs.filter(x => Number(x[2]) >= 5e6);
 await new Promise((resolve, reject) => {
   const p = spawn('git', ['-C', repo, 'cat-file', '--batch'], { stdio: ['pipe', 'pipe', 'inherit'] });
   let buf = Buffer.alloc(0), i = 0;
@@ -70,14 +83,16 @@ await new Promise((resolve, reject) => {
       if (buf.length < nl + 1 + n + 1) return;
       const body = buf.subarray(nl + 1, nl + 1 + n);
       buf = buf.subarray(nl + 1 + n + 1);
-      if (!body.includes(0)) check([...paths.get(sha)].join('、') + ` @${sha.slice(0, 8)}`, body.toString('utf8'));
+      if (!body.includes(0)) check(at(sha), body.toString('utf8'));
       if (++i === want.length) p.stdin.end();
     }
   });
-  p.on('close', resolve); p.on('error', reject);
+  // 中途坏了只查了一部分，不能报干净
+  p.on('close', code => (code === 0 && i === want.length ? resolve() : reject(new Error(`git cat-file 没读完（${i}/${want.length}，退出码 ${code}）`)))); p.on('error', reject);
   if (!want.length) { p.stdin.end(); return; }
   p.stdin.end(want.join('\n') + '\n');
 });
+for (const [sha] of big) console.log(`超过 5MB 没查内容：${at(sha)}`);
 const uniq = [...new Set(findings)];
 for (const f of uniq) console.log(f);
 console.log(uniq.length ? `\n${path.basename(repo)}：历史里有 ${uniq.length} 处要处理` : `${path.basename(repo)}：历史干净（${types.length} 个文件版本、全部提交说明和作者都查过）`);

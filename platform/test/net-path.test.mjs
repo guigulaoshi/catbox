@@ -11,6 +11,7 @@ import { imageIn } from '../lib/agent/host.mjs';
 import { backgroundOf } from '../lib/agent/phase.mjs';
 import { createPlatform } from '../lib/server.mjs';
 import { IS_WIN, strayNetPath } from '../lib/portable.mjs';
+import { sandboxCsp, selfFramed } from '../lib/csp.mjs';
 import { selfTls } from '../lib/tls.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -58,6 +59,7 @@ test('网络路径在碰文件系统之前就拦下：看文件、对话图片�
       assert.equal((await quick(`待办图片 ${p}`, () => fetch(`${base}/api/dev/todo-img?id=catbox&p=${encodeURIComponent(p)}`))).status, 404);
     }
     assert.equal(await quick('编码过的双斜杠', () => imageIn('/%2F192.0.2.20/s/x.png', [nest])), '');
+    await quick('新建对话的目录', async () => assert.equal((await fetch(`${base}/api/tree/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ name: '远', dir: '//192.0.2.30/s/d' }) })).status, 400));
     await quick('待办配图', () => assert.rejects(dev.mutateTodo({ id: 'catbox', action: 'add', text: '看图', images: ['//192.0.2.21/s/x.png'] }), /不能当配图/));
   } finally {
     box.server.closeAllConnections(); box.server.close();
@@ -82,6 +84,16 @@ test('平台发的页面都带 frame-ancestors：/raw 的设置页、还没生�
     assert.equal(same.status, 304);
     assert.match(same.csp, LOCAL, '浏览器里存着旧的那份也换成带这个头的');
     assert.match((await csp('/')).csp, /frame-ancestors 'none'/, '首页自己写的更严，不被默认的盖掉');
+    // 上传的附件是外面来的：直接打开不许跑脚本，浏览器拿存着的那份时也一样
+    await mkdir(path.join(nest, 'runtime', 'uploads'), { recursive: true }); await writeFile(path.join(nest, 'runtime', 'uploads', 'x.html'), '<script>1</script>');
+    const up = await csp('/raw/catbox/runtime/uploads/x.html');
+    assert.equal(up.status, 200);
+    assert.match(up.csp, /sandbox/);
+    assert.match((await csp('/raw/catbox/runtime/uploads/x.html', { 'If-None-Match': up.tag })).csp, /sandbox/);
+    assert.equal((await csp('/raw/catbox/a.html')).status, 302, '没声明的网页换成隔离的一次性地址（test/out-pages.test.mjs）');
+    // 转发的别的服务自己带了内容安全策略、没写 frame-ancestors 的补上，写了别的换成只许自己
+    assert.equal(selfFramed("default-src 'self'"), "default-src 'self'; frame-ancestors 'self'");
+    assert.equal(selfFramed("frame-ancestors *; img-src data:"), "frame-ancestors 'self'; img-src data:");
   } finally {
     box.server.closeAllConnections(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -95,6 +107,9 @@ test('外面的口只许自己嵌：连本机地址的页面也不行', async ()
   try {
     const got = await new Promise((resolve, reject) => https.get({ host: '127.0.0.1', port: site.address().port, path: '/x', rejectUnauthorized: false, agent: false }, r => { r.resume(); r.on('end', () => resolve(r.headers['content-security-policy'])); }).on('error', reject));
     assert.equal(got, "frame-ancestors 'self'");
+    assert.match(sandboxCsp(true), /frame-ancestors 'self'$/);
+    assert.doesNotMatch(sandboxCsp(true), /127\.0\.0\.1/);
+    assert.match(sandboxCsp(false), /frame-ancestors 'self' http:\/\/127\.0\.0\.1:\*/);
   } finally {
     site.closeAllConnections(); site.close(); server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

@@ -83,5 +83,5 @@ test('左栏刷新被后一次顶掉：归档后照样换到上级，新建的�
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     await done();
     assert.equal(await current(), 'life.新的一段', '新建的打开了');
-  } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

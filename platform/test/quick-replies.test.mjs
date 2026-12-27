@@ -773,3 +773,52 @@ test('快捷回复：末尾旁白行（*(另：/（另/注：）及 100 字以�
     '现在开始导出吗？\n导出过程大约需要两分钟，期间会在临时目录生成校验包并自动比对清单，全部通过后再提示你进行下一步操作，中间无需人工干预。',
   ), [YN]);
 });
+
+test('快捷回复：「要我…吗：说明？」冒号后是要做的事，照样出确认', () => {
+  assert.deepEqual(opts('要我现在分两步做吗：先整理旧记录，再把说明补上？'), [YN]);
+  assert.deepEqual(quickRepliesFor('他问的是能不能改吗：原话在上面。'), []);
+});
+
+test('快捷回复：两个引号词之间的「还是」，按钮只带这两个词', () => {
+  assert.deepEqual(opts('标题里你想用「收」还是「藏」？'), [['收', '藏']]);
+  assert.deepEqual(opts('用「甲」、「乙」还是「丙」？')[0].length, 3);
+});
+
+test('快捷回复：只定一件事或几件里挑一件，列表是备选', () => {
+  const one = ['要你定一件事，补丁什么时候发：', '1. **跟下次一起发（推荐）**：省一次升级。', '2. **现在就发**：要再走一遍检查。'].join('\n');
+  assert.deepEqual(show(quickRepliesFor(one)), [['', ['选 1：跟下次一起发*', '选 2：现在就发']]]);
+  const either = ['我可以做两件事中的一件：', '1. **先整理清单**', '2. **先看现状**', '你想先做哪一步？'].join('\n');
+  assert.deepEqual(show(quickRepliesFor(either)), [['', ['选 1：先整理清单', '选 2：先看现状']]]);
+  const many = ['还有两件事要你定：', '1. **备份位置**：默认本机。', '2. **运行时间（推荐晚上）**：可改。'].join('\n');
+  assert.deepEqual(quickRepliesFor(many), []);
+});
+
+test('快捷回复：明说回哪个词的，出这个词', () => {
+  const sends = t => quickRepliesFor(t).flatMap(g => g.options.map(o => o.send));
+  assert.deepEqual(sends('现在发布吗？\n1. 打标签。\n2. 复查。\n回「Y」我就开始。'), ['Y', '先等等']);
+  assert.deepEqual(sends('清单没问题的话，回我一句「发」，我就发出去。'), ['发', '先等等']);
+  assert.deepEqual(sends('等对方回「好」我就下单。'), []);
+  assert.deepEqual(sends('> 回「好」我就安排。\n这是草稿，已存好。'), []);
+});
+
+test('快捷回复：选项里的电话、邮件链接，按钮和发出的话只留字', () => {
+  const text = '订哪家？\n\n1. 住哪家？\n   - A（推荐）：甲旅馆，[010-1234-5678](tel:+861012345678)\n   - B：乙旅馆，[订房邮箱](mailto:a@example.com)';
+  const got = quickRepliesFor(text).flatMap(g => g.options);
+  assert.equal(got.length, 2);
+  for (const o of got) assert.ok(!/\]\(|tel:|mailto:/.test(o.label + o.send), `${o.label} / ${o.send}`);
+});
+
+test('快捷回复：问完跟一张打算怎么做的清单收尾，出确认；清单是备选的不算', () => {
+  const plan = ['要我现在把这三处一起整理了吗？思路是：', '- 旧记录先归档；', '- 说明改成一页；', '- 最后跑一遍检查。'].join('\n');
+  assert.deepEqual(opts(plan), [YN]);
+  assert.deepEqual(opts('要不要我把下面两件事一起交给另一段对话处理：\n1. 补上缺的测试；\n2. 定时脚本出错时留一条记录。'), [YN]);
+  assert.deepEqual(quickRepliesFor('要不要继续往下推进：\n1. 先整理相册\n2. 再发下一批'), []);
+  assert.deepEqual(quickRepliesFor('要不要我把两件事里的一件一起做掉：\n1. 整理相册\n2. 补说明'), []);
+  assert.ok(!opts('要我现在改吗？做法是：\n- A（推荐）：只改接口\n- B：全部重写').some(o => o.includes('可以')));
+  assert.deepEqual(quickRepliesFor('要我怎么处理才好？思路是：\n- 旧记录归档\n- 说明改成一页'), []);
+});
+
+test('快捷回复：编号小节下面列的单字母文件名不当选项', () => {
+  const text = '下面是你选的效果。\n\n1. 文件\n   - a.txt\n   - b.txt\n2. 命令\n   - `seq 1 400`\n3. 显示效果\n   - 表格\n   - 代码块';
+  assert.deepEqual(quickRepliesFor(text), []);
+});

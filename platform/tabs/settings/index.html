@@ -41,6 +41,10 @@
         <div class="gen-label"><h2>版本</h2></div>
         <div class="gen-ctrl"><div id="self-version" class="storerow selfver"><span class="cb-loading inline"></span></div></div>
       </section>
+      <section class="gen-row">
+        <div class="gen-label"><h2>反馈问题</h2></div>
+        <div class="gen-ctrl"><button id="feedback-open" type="button" class="pickbtn">填写</button></div>
+      </section>
       <section id="sec-relaunch" class="gen-row gen-actions" aria-label="重启" hidden>
         <button id="relaunch" type="button" class="pickbtn" title="让电脑上的猫窝 App 退出再自动打开，服务全部重起">重启猫窝</button>
         <button id="relaunch-svc" type="button" class="pickbtn" title="电脑上的猫窝服务全部停掉再起来，App 不动">重启服务</button>
@@ -56,6 +60,7 @@
         <div class="gen-label"><h2>通知</h2></div>
         <div class="gen-ctrl">
           <div id="notify" class="pills" role="radiogroup" aria-label="通知"></div>
+          <div id="notify-swipe" class="note" hidden>划掉猫窝后，常驻通知会收起，有事仍会提醒</div>
           <div id="notify-off" class="storerow notify-off" hidden><span>系统没允许猫窝发通知</span><button id="notify-allow" type="button" class="pickbtn">去允许</button></div>
         </div>
       </section>
@@ -67,7 +72,7 @@
   </div>
   <div id="pane-agent" class="pane" hidden>
     <section><h2>上下文窗口</h2><div class="winrow"><label class="winauto"><input id="winauto" type="checkbox"><span>默认</span></label><input id="windows" type="range" min="1" max="19" step="1" aria-label="上下文窗口"><output id="winval" translate="no"></output></div></section>
-    <section><h2>执行权限</h2><div class="winrow"><label class="winauto"><input id="askact" type="checkbox"><span>每步先问</span></label></div></section>
+    <section><h2>执行权限</h2><div class="winrow"><label class="winauto"><input id="askact" type="checkbox"><span>每步先问</span></label></div><p class="set-note">Codex 只在越界时才问：改工作目录以外的文件、联网</p></section>
     <section><h2>出错自动排查</h2><div class="winrow"><label class="winauto"><input id="autocheck" type="checkbox"><span>自动叫 Agent（用额度）</span></label></div></section>
     <section><h2>额度用完时</h2><div id="limit-modes" class="pills" role="radiogroup" aria-label="额度用完时"></div><div id="limit-backups" class="backups" hidden><ol id="limit-list" class="backlist" translate="no"></ol><button id="limit-pick" type="button" class="pickbtn">选备用模型</button></div></section>
     <section><h2>对话模型</h2><div id="chat-models" class="agents"></div></section>

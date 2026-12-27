@@ -23,6 +23,7 @@ const KINDS = [
 ];
 const SAY = { limit: '额度用完了', auth: '登录过期了，需要重新登录', model: '这个模型用不了，换一个', lost: '原来那段对话找不到了，请重试或重开对话', busy: '服务太忙，稍后再试', net: '网络断了' };
 
+const SIGN_IN = { Antigravity: 'agy', CodeBuddy: 'codebuddy' };
 export const errorKind = raw => KINDS.find(([, re]) => re.test(String(raw || '')))?.[0] || '';
 
 // raw：Agent 原话；resetAt：它告诉过的额度恢复时间（毫秒）；kind：驱动照 Agent 给的记号认出来的种类（有就以它为准，原话只是兜底）。
@@ -32,7 +33,11 @@ export function explainError(raw, { resetAt = 0, agent = '', now = Date.now(), k
   const kind = known || errorKind(text);
   if (!kind) return cut(text || '出错了', 300);
   let say = SAY[kind];
+  // 从来没登录过和登录过期是两回事：新装的人看到「过期了」会找不着头脑
+  if (kind === 'auth' && /not logged in|missing bearer|authentication required/i.test(text)) say = '还没登录，需要先登录';
   if (kind === 'auth' && agent) say = `${agent} ${say}`;
+  // 对话页里只有 Claude、Codex 有登录钮，别家说清在哪登
+  if (kind === 'auth' && SIGN_IN[agent]) say = `${agent} 还没登录，需要在终端运行 ${SIGN_IN[agent]} 登录`;
   if (kind === 'limit') {
     // Claude 老写法「Claude AI usage limit reached|1733000000」，后面是恢复时间（秒）
     const epoch = Number(text.match(/\|(\d{10})\b/)?.[1] || 0) * 1000;

@@ -1,22 +1,16 @@
 // 对话档案：平台自己记的对话（统一格式，跟用哪家 Agent 无关），跟着对话走，记在对话自己的目录里，按月分块：
 //   <对话目录>/.catbox/history/<YYYY-MM>/talk.jsonl   一行一条：{ seg, agent, k, at, text|list|questions…, files? }
 //   <对话目录>/.catbox/history/<YYYY-MM>/files/       那个月对话里贴的图和文件
-//   <对话目录>/.catbox/history/<YYYY-MM>.tar.gz       过完的月份封成一个包（pack），封了就不再改
-// 不知道对话目录的（对话已经没了）留在 <dir>/<编号>/ 下；settle() 把还在树上的对话从那里挪回它自己的目录。
+// 不知道对话目录的（对话已经没了）留在 <dir>/<编号>/ 下。
 // 同一条（k + at，同一时刻有几条的按先后加 #2、#3）内容没变不重写；变了（比如提问后来答了）再记一行，读的时候同一条取最后一行。
 // 随对话目录进每小时快照（Drive 上留着），只追加、不改旧行。
 import { renameRetry } from './jsonfile.mjs';
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFile, copyFile, cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { tarCommand } from '../os.mjs';
 
-const run = promisify(execFile);
 export const monthOf = at => { const d = new Date(Number(at) || Date.now()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 export const safeId = id => String(id || 'misc').replace(/[\\/]+/g, '__').replace(/[\x00-\x1f]/g, '').replace(/^\.+/, '_') || 'misc';
-const MONTH = /^\d{4}-\d{2}$/;
 const PASTED = /（贴了(?:一张图|一个 PDF|一个文件)：([^）\n]+)）/g;
 const FILE_MAX = 50 * 1048576;
 const hashOf = o => createHash('sha1').update(JSON.stringify(o)).digest('base64url').slice(0, 16);
@@ -31,8 +25,8 @@ function slim(item) {
 }
 
 export const historyOf = chatDir => path.join(chatDir, '.catbox', 'history');
-// homes：async () => [{ id, dir }]，各段对话的目录（列月份、封包、挪旧档案时用）；append 也可以带 home 直接告诉这段在哪
-export function createArchive({ dir, homes = null }) {
+// append、recent 带 home 告诉这段对话的目录在哪
+export function createArchive({ dir }) {
   const seen = new Map(), chains = new Map(), placed = new Map(), chatDirs = new Map();
   const place = (id, chatDir) => {
     const to = historyOf(chatDir), k = safeId(id);
@@ -41,10 +35,8 @@ export function createArchive({ dir, homes = null }) {
     placed.set(k, to);
     for (const key of [...seen.keys()]) if (key.startsWith(`${k}/`)) seen.delete(key);
   };
-  const learn = async () => { if (homes) for (const n of await homes().catch(() => []) || []) if (n?.id && n.dir && !n.missing) place(n.id, n.dir); };
   const projectDir = id => placed.get(safeId(id)) || path.join(dir, safeId(id));
   const monthDir = (id, m) => path.join(projectDir(id), m);
-  const packFile = (id, m) => path.join(projectDir(id), `${m}.tar.gz`);
   const exists = f => stat(f).then(() => true, () => false);
   // 同一个月的文件按顺序写
   const serial = (key, fn) => { const next = (chains.get(key) || Promise.resolve()).catch(() => {}).then(fn); chains.set(key, next); return next; };
@@ -99,7 +91,6 @@ export function createArchive({ dir, homes = null }) {
     let n = 0;
     for (const [m, rows] of byMonth) {
       n += await serial(`${safeId(id)}/${m}`, async () => {
-        if (await exists(packFile(id, m))) return 0; // 封了的月份不再动
         const map = await seenOf(id, m);
         let lines = '';
         const wrote = [];
@@ -119,7 +110,7 @@ export function createArchive({ dir, homes = null }) {
     }
     return n;
   }
-  // 最近的 limit 条（since 之后、before 之前的，没封包的月份里找），对话页历史不够时往前补、往上滑接着取更早的；回对话条目（去掉档案自己的字段）
+  // 最近的 limit 条（since 之后、before 之前的，按月往前找），对话页历史不够时往前补、往上滑接着取更早的；回对话条目（去掉档案自己的字段）
   async function recent(id, { since = 0, before = Infinity, limit = 200, home = '' } = {}) {
     if (home) place(id, home);
     const ms = (await readdir(projectDir(id)).catch(() => [])).filter(n => /^\d{4}-\d{2}$/.test(n)).sort().reverse();
@@ -140,91 +131,5 @@ export function createArchive({ dir, homes = null }) {
     }
     return out.slice(-limit);
   }
-  // 全部对话和月份：{ id(编号), month, dir?（还开着）, pack?（封好的包） }。对话自己目录里的，加上 <dir> 下留着的（对话没了的）
-  async function months() {
-    await learn();
-    const bases = new Map(placed);
-    for (const p of await readdir(dir, { withFileTypes: true }).catch(() => [])) if (p.isDirectory() && !bases.has(p.name)) bases.set(p.name, path.join(dir, p.name));
-    const out = [];
-    for (const [id, base] of bases) {
-      for (const e of await readdir(base, { withFileTypes: true }).catch(() => [])) {
-        if (e.isDirectory() && MONTH.test(e.name)) out.push({ id, month: e.name, dir: path.join(base, e.name) });
-        else if (e.isFile() && /^\d{4}-\d{2}\.tar\.gz$/.test(e.name)) out.push({ id, month: e.name.slice(0, 7), pack: path.join(base, e.name) });
-      }
-    }
-    return out.sort((a, b) => a.id.localeCompare(b.id) || a.month.localeCompare(b.month));
-  }
-  // 还在树上的对话：<dir>/<编号>/ 里的旧档案挪回 <对话目录>/.catbox/history/（那边已有同名的不动）。回挪了几份
-  async function settle() {
-    await learn();
-    let n = 0;
-    for (const [id, to] of placed) {
-      const from = path.join(dir, id);
-      const list = await readdir(from).catch(() => null);
-      if (!list) continue;
-      await mkdir(to, { recursive: true });
-      for (const name of list) {
-        const a = path.join(from, name), b = path.join(to, name);
-        await serial(`${id}/${name.slice(0, 7)}`, async () => {
-          if (!(await exists(b))) { try { await rename(a, b); } catch { await cp(a, b, { recursive: true }); await rm(a, { recursive: true, force: true }); } n++; return; }
-          // 两边都有同一个月（挪的时候旧的对话服务还在往老地方记）：行接到后面（读的时候同一条取最后一行），贴的文件补上
-          if (!MONTH.test(name)) return;
-          const extra = await readFile(path.join(a, 'talk.jsonl'), 'utf8').catch(() => '');
-          if (extra) await appendFile(path.join(b, 'talk.jsonl'), extra);
-          await cp(path.join(a, 'files'), path.join(b, 'files'), { recursive: true, force: false, errorOnExist: false }).catch(() => {});
-          await rm(a, { recursive: true, force: true });
-          seen.delete(`${id}/${name}`);
-          n++;
-        });
-      }
-      await rmdir(from).catch(() => {});
-    }
-    return n;
-  }
-  // 打一个月的包（到 to；不传就是档案里的 <月>.tar.gz）
-  // 包里带一份 MANIFEST.json：哪个项目、哪个月、几条、有哪些文件，解开就看得懂
-  async function writeManifest(projectName, m, name = '') {
-    const at = monthDir(projectName, m);
-    const text = await readFile(path.join(at, 'talk.jsonl'), 'utf8').catch(() => '');
-    const files = [];
-    for (const f of await readdir(path.join(at, 'files')).catch(() => [])) {
-      const st = await stat(path.join(at, 'files', f)).catch(() => null);
-      if (st?.isFile()) files.push({ path: `files/${f}`, size: st.size });
-    }
-    const manifest = {
-      kind: 'archive',
-      what: '对话档案：CatBox 平台自己记的对话，一行一条（talk.jsonl），贴的图和文件在 files/',
-      project: projectName, ...(name ? { name } : {}), month: m, packedAt: new Date().toISOString(),
-      lines: text.split('\n').filter(Boolean).length,
-      files: [{ path: 'talk.jsonl', size: Buffer.byteLength(text) }, ...files],
-      restore: `解开放回这段对话目录的 .catbox/history/（会得到 ${m}/ 目录）；对话已经没了的放回 ~/CatBox/chats/.catbox/archive/${projectName}/`,
-    };
-    await writeFile(path.join(at, 'MANIFEST.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-  }
-  async function tarMonth(projectName, m, to, { name = '' } = {}) {
-    await writeManifest(projectName, m, name).catch(() => {});
-    await run(tarCommand(), ['-czf', to, '-C', projectDir(projectName), m]);
-    await run(tarCommand(), ['-tzf', to]);
-    return to;
-  }
-  // 过完的月份封包、删掉散的目录（now 之前的月份）。回封了几个
-  async function pack(now = Date.now()) {
-    const cur = monthOf(now);
-    let n = 0;
-    for (const x of await months()) {
-      if (!x.dir || x.month >= cur) continue;
-      const to = path.join(path.dirname(x.dir), `${x.month}.tar.gz`);
-      await serial(`${x.id}/${x.month}`, async () => {
-        if (await exists(to)) return;
-        await writeManifest(x.id, x.month).catch(() => {});
-        await run(tarCommand(), ['-czf', to, '-C', path.dirname(x.dir), x.month]);
-        await run(tarCommand(), ['-tzf', to]);
-        await rm(x.dir, { recursive: true, force: true });
-        seen.delete(`${x.id}/${x.month}`);
-        n++;
-      });
-    }
-    return n;
-  }
-  return { dir, append, recent, months, pack, settle, tarMonth, monthOf };
+  return { append, recent, monthOf };
 }

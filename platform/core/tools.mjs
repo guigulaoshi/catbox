@@ -7,12 +7,15 @@ import { mkdir, readdir, rm, writeFile, open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { findCommand, osKey, spawnShell, withPath } from '../lib/os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REGISTRY = path.join(here, '..', 'tools.json');
 // 几百兆以上的：Agent 用 ensure 装之前先问用户
 export const ASK_MB = 300;
+// 平台自己跑命令装上的记在数据目录里：「存储」靠它分清哪些系统工具是 CatBox 装的
+const INSTALLED = 'tools-installed.json';
 const ID_OK = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const HOMEBREW = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"';
 
@@ -155,6 +158,8 @@ export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir 
         if (settled) return;
         if (code === 0 && installed(t)) {
           jobs.delete(id);
+          const record = path.join(home, INSTALLED);
+          await writeJson(record, { ...await readJson(record, {}), [id]: { at: now(), run: rec.run } }).catch(() => {});
           if (t.managed) await writeFile(path.join(fill('{tools}'), id, 'tool.json'), `${JSON.stringify({ name: t.name, kind: 'tool', use: t.use }, null, 2)}\n`).catch(() => {});
         } else Object.assign(job, { state: 'failed', error: job.error || (code === 0 ? '装完了但还是找不到' : `退出码 ${code}`) });
         await finish(!jobs.has(id));

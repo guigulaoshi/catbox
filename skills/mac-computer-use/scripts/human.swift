@@ -29,6 +29,7 @@ func parse(_ args: [String]) -> Opts {
   var o = Opts(), i = 0
   while i < args.count {
     let a = args[i]
+    if ["--w", "--h", "--box"].contains(a), i + 1 >= args.count { FileHandle.standardError.write("\(a) 后面要跟值\n".data(using: .utf8)!); exit(2) }
     switch a {
     case "--dry": o.dry = true
     case "--force": o.force = true
@@ -381,7 +382,9 @@ case "key":
   guard let name = o.pos.first?.lowercased() else { print(usage); exit(2) }
   let code = named[name] ?? (name.count == 1 ? keyCodes[Character(name)]?.0 : nil)
   guard let code else { FileHandle.standardError.write("不认得的键：\(name)\n".data(using: .utf8)!); exit(2) }
-  press(code, mods: modKeys.map { $0.0 }.filter { o.flags.contains($0) })
+  // ? ! 这类要按住 shift 才打得出
+  let shifted = named[name] == nil && name.count == 1 && keyCodes[Character(name)]?.1 == true
+  press(code, mods: modKeys.map { $0.0 }.filter { o.flags.contains($0) || (shifted && $0 == "shift") })
 case "scroll":
   guardUser(o.force)
   // --at X Y：先把鼠标移到要滚的那一块上

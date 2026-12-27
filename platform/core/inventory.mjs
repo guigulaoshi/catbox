@@ -3,14 +3,17 @@
 // 「平台」那段另有平台自己数的通用东西：各家 Agent 命令行、Homebrew 自己装的命令行工具（brew leaves）、常见的模型缓存、平台的数据和应用、常见缓存。
 // 项目在 catbox.json 里写 inventory: 命令（在项目目录里跑，打出 { tools: [组], storage: [组] }，组是 { name, items: [{ name, use, path, size?, keep?, cache? }] }），
 // 补上只有它自己知道的（剪辑模型、视频项目……）；同一个路径项目写了的以项目那条为准。cache: true 的是删了下次自动再生成的，页上能挪进废纸篓。
+// 总数只算 CatBox 装的和自己的数据（sections）；这台电脑上别处装的 Agent、命令行工具、模型和缓存另列在 others，不进任何合计。
+// 平台装过哪些工具记在数据目录 tools-installed.json（core/tools.mjs 写）。
 // 数大小要走一遍目录：数好存在数据目录 inventory.json，打开页面直接给存好的；太旧（6 小时）了在后台再数，点「重新数」当场数。
-// GET /api/inventory → { at, sections: [{ owner, size, groups: [{ name, size, items }] }], disk }；POST /api/inventory/scan；POST /api/inventory/trash { path }（只认 cache 的那几条）。
-import { mkdir, readFile, readdir, rename, realpath, stat } from 'node:fs/promises';
+// GET /api/inventory → { at, sections: [{ owner, size, groups: [{ name, size, items }] }], others: [{ name, size, items }], disk }；POST /api/inventory/scan；POST /api/inventory/trash { path }（只认 cache 的那几条）。
+import { mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { cacheDirs, desktopAppDir, dirSize, diskSpace, findCommand, killTree, shellArgv, spawnCommand } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
+import { moveToTrash, trashDir } from '../lib/trash.mjs';
 
 const HOME = homedir(), h = p => path.join(HOME, p);
 // 跑不起来（没有、Windows 上直接跑 .cmd 会当场抛 EINVAL）一律当没输出，不让整次扫描跟着失败
@@ -71,6 +74,8 @@ export async function shimTarget(file) {
   } catch { return file; }
 }
 const CACHES = cacheDirs();
+// 平台那段里这几组是整台电脑共用的地方，里面不全是 CatBox 装的
+const SHARED_GROUPS = new Set(['Agent 命令行', '命令行工具（Homebrew）', '模型', '共享工具', '缓存']);
 // 路径 p 是不是 dir 自己或在它下面（Windows 的反斜杠也认）
 export const inside = (p, dir) => p === dir || p.startsWith(`${dir}/`) || p.startsWith(`${dir}\\`);
 
@@ -101,7 +106,7 @@ export function kindByName(id) {
   if (/qwen|llama|mistral|gemma|phi-?\d|deepseek|glm/.test(n)) return '对话大模型';
   return '';
 }
-export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox/tools'), trash = h('.Trash'), every = 6 * 3600e3, now = Date.now, onChange = null }) {
+export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox/tools'), trash = trashDir(), every = 6 * 3600e3, now = Date.now, onChange = null }) {
   const file = path.join(home, 'inventory.json');
   let last = null, running = null, failedAt = 0;
   // 服务关掉（close）就停下正在数的：du、brew、各项目的 inventory 命令、问 Hugging Face 一起收，不留残留进程
@@ -267,6 +272,51 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     })().then(v => { failedAt = 0; return v; }, e => { failedAt = now(); console.error(`存储清点没成：${e.message || e}`); throw e; }).finally(() => { running = null; if (!signal.aborted) onChange?.(); });
     return running;
   }
+  // 上次数完以后对话归档、移动、改名了：没了的对话那一段、已经不在的条目不再列（点不动的东西不摆着），名字用现在的
+  async function current(sections, nodes) {
+    const out = [];
+    for (const s of sections) {
+      const n = s.id ? nodes.find(x => x.id === s.id && !x.parent) : null;
+      if (s.id && !n) continue;
+      const groups = [];
+      for (const g of s.groups) {
+        const here = await Promise.all(g.items.map(i => exists(i.path)));
+        const items = g.items.filter((_, k) => here[k]);
+        if (items.length === g.items.length) groups.push(g);
+        else if (items.length) groups.push({ ...g, items, size: items.reduce((t, i) => t + (i.size || 0), 0) });
+      }
+      if (!groups.length) continue;
+      const lost = s.groups.reduce((t, g) => t + (g.size || 0), 0) - groups.reduce((t, g) => t + (g.size || 0), 0);
+      out.push({ ...s, ...(n ? { owner: n.name } : {}), groups, size: Math.max(0, (s.size || 0) - lost) });
+    }
+    return out;
+  }
+  // 从一份清单里把不是 CatBox 装的挑出来：CatBox 装的是共享空间里的，加平台自己跑命令装的（Homebrew 的和它下载的 Playwright 浏览器）
+  async function split(data) {
+    const record = Object.values(await readJson(path.join(home, 'tools-installed.json'), {}));
+    const brewed = new Set(record.flatMap(r => [...String(r?.run || '').matchAll(/\bbrew install (?!--)([\w@.+-]+)/g)].map(m => m[1])));
+    const browsers = new Set(await exists(path.join(toolsDir, 'playwright')) ? CACHES.filter(c => c[0] === 'Playwright 浏览器').map(c => h(c[1])) : []);
+    // 项目报上来的条目路径是解开软链的（tools/ 整个挪到外置盘时两个写法不一样）
+    const shared = [toolsDir, await realpath(toolsDir).catch(() => toolsDir)];
+    const ours = (i, group) => shared.some(d => inside(i.path, d)) || browsers.has(i.path) || (group === '命令行工具（Homebrew）' && brewed.has(i.name.split('/').pop()));
+    const sum = items => items.reduce((t, i) => t + (i.size || 0), 0);
+    const others = new Map(), sections = [];
+    for (const s of data.sections) {
+      if (s.id !== 'catbox') { sections.push(s); continue; }
+      const groups = [];
+      let moved = 0;
+      for (const g of s.groups) {
+        const out = SHARED_GROUPS.has(g.name) ? g.items.filter(i => !ours(i, g.name)) : [];
+        if (!out.length) { groups.push(g); continue; }
+        moved += sum(out);
+        others.set(g.name, [...(others.get(g.name) || []), ...out]);
+        const items = g.items.filter(i => !out.includes(i));
+        if (items.length) groups.push({ ...g, items, size: sum(items) });
+      }
+      if (groups.length) sections.push({ ...s, groups, size: Math.max(0, (s.size || 0) - moved) });
+    }
+    return { ...data, sections, others: [...others].map(([name, items]) => ({ name, items, size: sum(items) })) };
+  }
   async function get(id = '') {
     last ||= await readJson(file, null);
     if (last && !last.sections) last = null;
@@ -274,12 +324,13 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     const rest = failedAt && now() - failedAt < 5 * 60e3;
     if (!last) { if (!running && !rest) count().catch(() => {}); return { at: 0, sections: [], scanning: !!running, ...(running ? {} : { failed: true }) }; }
     if (now() - last.at > every && !running && !rest) count().catch(() => {});
-    const base = { ...last, scanning: !!running };
-    if (!id || id === 'catbox') return base;
-    const nodes = await tree.nodes(), node = nodes.find(n => n.id === id);
+    const nodes = await tree.nodes(), sections = await current(last.sections || [], nodes);
+    const base = { ...last, sections, scanning: !!running };
+    if (!id || id === 'catbox') return split(base);
+    const node = nodes.find(n => n.id === id);
     if (!node) return { ...base, sections: [] };
     const root = topOf(nodes, node);
-    const hit = (last.sections || []).find(s => s.id === root.id || (!s.id && s.owner === root.name));
+    const hit = sections.find(s => s.id === root.id || (!s.id && s.owner === root.name));
     if (!node.parent) return { ...base, sections: hit ? [hit] : [] };
     // 子项目：从上级那一段挑出落在这个子项目目录里的条目，再加上目录里其余按第一层算的
     const groups = (hit?.groups || []).map(g => {
@@ -307,9 +358,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
   async function toTrash(p) {
     const ok = last?.sections?.some(s => s.groups.some(g => g.items.some(i => i.cache && i.path === p)));
     if (!ok || !(await exists(p))) throw new Error('这一条不能删');
-    await mkdir(trash, { recursive: true });
-    const to = path.join(trash, `${path.basename(p)} ${new Date(now()).toISOString().replace(/[:.]/g, '-')}`);
-    await rename(p, to);
+    const to = await moveToTrash(p, trash, { name: `${path.basename(p)} ${new Date(now()).toISOString().replace(/[:.]/g, '-')}` });
     for (const s of last.sections) { for (const g of s.groups) { g.items = g.items.filter(i => i.path !== p); g.size = g.items.reduce((t, i) => t + (i.size || 0), 0); } s.size = s.groups.reduce((t, g) => t + g.size, 0); }
     await writeJson(file, last);
     onChange?.();

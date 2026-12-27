@@ -38,7 +38,7 @@ test('对话列表带上模板欢迎词：写了 welcome 用它，没写用说�
       assert.equal(tree.nodes.find(x => x.id === 'a.d').welcomeKey, 'play-money');
       assert.equal(tree.nodes.find(x => x.id === 'a.c').welcomeKey, undefined);
     } finally { box.server.closeAllConnections?.(); box.server.close(); }
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 const skip = browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）';

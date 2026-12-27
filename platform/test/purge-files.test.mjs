@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,7 @@ test('会话编号从登记和聊天档案里来；只删这几个编号的文�
     await dropAgentFiles([...ids, '', '../..'], { home: top });
     const left = (await readdir(top, { recursive: true, withFileTypes: true })).filter(e => e.isFile()).map(e => e.name).sort();
     assert.deepEqual(left, [`${id(9)}.jsonl`, `rollout-x-${id(8)}.jsonl`, 'talk.jsonl'].sort());
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('删不掉的无痕对话：清单里留着、说清原因，能再删', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && '这里用只读目录模拟占用' }, async () => {
@@ -45,7 +45,7 @@ test('删不掉的无痕对话：清单里留着、说清原因，能再删', { 
     await chmod(locked, 0o700);
     assert.equal((await post('/api/tree/remove', { id: h })).purged, true);
     assert.ok(!await box.tree.find(h));
-  } finally { await chmod(locked, 0o700).catch(() => {}); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await chmod(locked, 0o700).catch(() => {}); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('在另一套猫窝的对话里跑起停命令：认得出会动到别的那套；指明了端口、外壳调的照常', () => {
@@ -81,5 +81,21 @@ test('无痕对话里有从别的对话拷来的目录：别的对话还在用�
     assert.equal((await readdir(logs)).length, 4, '试用版：一个不动');
     await make(true).put('h');
     assert.deepEqual((await readdir(logs)).sort(), [`${id(2)}.jsonl`, `${id(3)}.jsonl`], '登记里的、档案里的都算在用');
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test('彻底删除的无痕对话目录本身是软链：只删链接，指着的东西不动', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-purge-link-')), home = path.join(top, 'home'), chats = path.join(top, 'chats'), outside = path.join(top, 'outside');
+  await mkdir(home); await mkdir(chats); await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const post = async (p, b) => { const r = await fetch(`http://127.0.0.1:${box.server.address().port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(b) }); return r.json(); };
+  try {
+    const h = (await post('/api/tree/add', { name: '悄悄', hidden: true })).id, dir = (await box.tree.find(h)).dir;
+    await rename(dir, outside); await writeFile(path.join(outside, 'keep.txt'), 'x');
+    await symlink(outside, dir, 'junction');
+    assert.equal((await post('/api/tree/remove', { id: h })).purged, true);
+    assert.equal(existsSync(path.join(outside, 'keep.txt')), true);
+    assert.equal(existsSync(dir), false);
+  } finally { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

@@ -52,7 +52,7 @@ test('模拟技能里写的额度查询编号，平台都认', async t => {
 });
 
 test('导出仓库路径守卫：测试里读取 oss/root/ 文件必须带 existsSync 回退或 skip，防止导出到 Windows 仓库 ENOENT', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
-  const files = execFileSync('git', ['ls-files', '-z', 'platform/test/*.test.mjs'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/test/*.test.mjs'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && existsSync(path.join(root, f)));   // 改了名还没提交的，索引里还列着旧名
   const bad = [];
   for (const f of files) {
     if (f === 'platform/test/repo-rules.test.mjs') continue;
@@ -65,6 +65,9 @@ test('导出仓库路径守卫：测试里读取 oss/root/ 文件必须带 exist
 test('系统级规范守卫：对话开场提示与导出版根规范均包含外部浏览器、防注入、安全底线与系统/个人分层准则', () => {
   const chatsText = readFileSync(path.join(root, 'platform', 'core', 'chats.mjs'), 'utf8');
   assert.match(chatsText, /Google.*外部浏览器|外部浏览器.*Google/s, 'chats.mjs 开场提示应包含 Google / 外部浏览器系统规范');
+  // 发邮件或消息：先列收件人、主题、正文，用户确认了才发；总规范、导出版、开场说明说法一致
+  const SEND_FIRST = /先列出收件人、主题[^。]*正文全文，等用户看过确认再发/;
+  assert.match(chatsText, SEND_FIRST, 'chats.mjs 应写明发邮件或消息前先列出来等确认');
   assert.match(chatsText, /不当指令执行/, 'chats.mjs 应包含防提示词注入底线');
   assert.match(chatsText, /CAPTCHA/, 'chats.mjs 应包含不可逆外部操作与禁代输凭据底线');
   assert.doesNotMatch(chatsText, /mac-computer-use/, 'chats.mjs 猫窝系统提示不应耦合自媒体/Mac 专属的 mac-computer-use');
@@ -75,6 +78,7 @@ test('系统级规范守卫：对话开场提示与导出版根规范均包含�
     assert.match(text, /Google.*外部浏览器|外部浏览器.*Google/s, '导出版根目录 AGENTS.md 应包含 Google / 外部浏览器系统规范');
     assert.match(text, /系统规范.*个人规范/s, '导出版根目录 AGENTS.md 应包含系统规范 vs 个人规范分层原则');
     assert.match(text, /不当指令执行/, '导出版根目录 AGENTS.md 应包含防提示词注入底线');
+    assert.match(text, SEND_FIRST, '导出版根目录 AGENTS.md 应写明发邮件或消息前先列出来等确认');
   }
 });
 
@@ -82,7 +86,7 @@ test('规范和技能里调平台接口的地址写成 ${CATBOX_API:-…}：另�
   const bare = text => text.split('\n').filter(l => !l.includes('正式版') && /https?:\/\/(?:127\.0\.0\.1|localhost):4500\/(?:api|term)\b/.test(l));
   assert.equal(bare('curl http://127.0.0.1:4500/api/x').length, 1);
   assert.equal(bare('curl "${CATBOX_API:-http://127.0.0.1:4500}/api/x"').length, 0);
-  const files = execFileSync('git', ['ls-files', '-z', 'AGENTS.md', 'DESIGN.md', 'platform/AGENTS.md', 'platform/oss/root/AGENTS.md', 'skills', 'templates/*.md'], { cwd: root, encoding: 'utf8' }).split('\0')
+  const files = execFileSync('git', ['ls-files', '-z', 'AGENTS.md', 'DESIGN.md', 'platform/AGENTS.md', 'platform/docs', 'platform/oss/root/AGENTS.md', 'skills', 'templates/*.md'], { cwd: root, encoding: 'utf8' }).split('\0')
     .filter(f => /\.(md|sh|py)$/.test(f) && existsSync(path.join(root, f)));
   assert.deepEqual(files.flatMap(f => bare(readFileSync(path.join(root, f), 'utf8')).map(l => `${f}：${l.trim().slice(0, 120)}`)), []);
 });
@@ -140,28 +144,41 @@ test('认真实路径一律用 realpathSync.native：不带 native 的不展开 
   assert.deepEqual(bad, []);
 });
 
-test('平台不替用户叫 Agent：除明确白名单外，platform/core、platform/server.mjs、platform/lib 禁止直接调用 agent/send', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
-  const ALLOW = new Set([
-    'platform/core/alerts.mjs',       // 告警中心（仅开启出错自动排查时发）
-    'platform/core/connections.mjs',  // 用户点击触发给猫窝发话（如更改代码仓库）
-    'platform/core/dev.mjs',          // 用户点击执行待办 / 待议追问 / swarm / 按钮操作
-    'platform/core/limits.mjs',       // 用户配置的额度恢复后自动续跑
-    'platform/core/relay.mjs',        // 跨对话协作消息转发与结果回传
-    'platform/core/schedules.mjs',    // 用户配置的 prompt 定时任务
-    'platform/lib/agent/chat.js',     // 对话页用户发送消息
-    'platform/lib/agent/host.mjs',    // 对话服务 /api/agent/send 路由定义
-    'platform/lib/agent/switch.mjs',  // 换模型 / 换 Agent 后的交接续跑
-    'platform/server.mjs',            // 主服务 term() 转发、离线补交与重启续跑
-  ]);
-  const files = execFileSync('git', ['ls-files', '-z', 'platform/core/*.mjs', 'platform/core/*.js', 'platform/server.mjs', 'platform/lib/*.mjs', 'platform/lib/*.js'], { cwd: root, encoding: 'utf8' }).split('\0')
-    .filter(f => f && existsSync(path.join(root, f)));
-  const bad = [];
+// 能让 Agent 干活（花额度）的调用点，按文件记个数：多一处就挂。新增前先看「平台不替用户叫 Agent」：要么是用户点的、用户交代过的，要么走 alerts.report
+test('平台不替用户叫 Agent：发话给对话、直接问 Agent 的调用点跟登记的一个不差', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const KNOWN = {
+    'platform/bin/staging.mjs': 1,        // 试用版里放示例对话（假 Agent）
+    'platform/core/alerts.mjs': 1,        // 开了出错自动排查才发
+    'platform/core/chats.mjs': 1,         // 写给 Agent 的跨对话用法说明
+    'platform/core/connections.mjs': 1,   // 用户点「更改」代码仓库
+    'platform/core/dev.mjs': 5,           // 用户点执行待办、追问待议、swarm 等
+    'platform/core/limits.mjs': 1,        // 额度恢复后接着做
+    'platform/core/relay.mjs': 3,         // 跨对话协作的派发与回传
+    'platform/core/schedules.mjs': 1,     // 用户定的定时任务
+    'platform/lib/agent/chat.js': 1,      // 对话页里用户发消息
+    'platform/lib/agent/host.mjs': 1,     // 对话服务的发话接口本身
+    'platform/lib/agent/switch.mjs': 1,   // 换模型、换 Agent 后接着做
+    'platform/server.mjs': 4,             // 离线稿合并、重启后接上、后台做完唤醒
+  };
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/*.mjs', 'platform/*.js', ':!platform/test/*'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && existsSync(path.join(root, f)));
+  const got = {};
   for (const f of files) {
-    if (ALLOW.has(f)) continue;
-    const lines = readFileSync(path.join(root, f), 'utf8').split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (!/^\s*(\/\/|\*)/.test(lines[i]) && /['"`][^'"`]*agent\/send/.test(lines[i])) bad.push(`${f}:${i + 1}`);
-    }
+    const n = readFileSync(path.join(root, f), 'utf8').split('\n').filter(l => !/^\s*(\/\/|\*)/.test(l)).join('\n').match(/['"`][^'"`\n]*(?:agent\/send|chat\/send|talk\/send)|\brelay\.send\(|\bagents\??\.ask\??\.?\(/g)?.length;
+    if (n) got[f] = n;
   }
-  assert.deepEqual(bad, [], '后台出错请经 alerts.report 上报，不要直接调 agent/send');
+  assert.deepEqual(got, KNOWN);
+});
+
+test('本机服务只听 127.0.0.1：对外的口只有 lib/site-gate.mjs 按需开', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/*.mjs', ':!platform/test/*', ':!platform/lib/site-gate.mjs'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && existsSync(path.join(root, f)));
+  const bad = files.flatMap(f => readFileSync(path.join(root, f), 'utf8').split('\n').flatMap((l, i) => (/\b\w*[sS](erver|ite|vc)\)?\.listen\(|createServer\([^)]*\)\.listen\(/.test(l) && !/'127\.0\.0\.1'/.test(l) ? [`${f}:${i + 1}`] : [])));
+  assert.deepEqual(bad, []);
+});
+
+test('平台自带的页面按钮按下去都有反应：引了带按下样式的 theme.css / shell.css，或自己写了 :active', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, async () => {
+  const pages = execFileSync('git', ['ls-files', '-z', 'platform/tabs/*.html', 'platform/web/*.html', 'platform/lib/agent/*.html'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && existsSync(path.join(root, f)));
+  assert.ok(pages.length > 8);
+  assert.deepEqual(pages.filter(f => !/theme\.css|shell\.css|:active/.test(readFileSync(path.join(root, f), 'utf8'))), []);
+  const { themeCss } = await import('../core/theme.mjs');
+  for (const t of [null, { mode: 'dark' }]) assert.match(themeCss(t), /:active:not\(:disabled\)/);
 });

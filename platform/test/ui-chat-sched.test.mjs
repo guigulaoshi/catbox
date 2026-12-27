@@ -1,0 +1,35 @@
+// 定时任务发进对话的内部指令：气泡只写「定时任务：名字」，点开看全文；推送来的、刷新、往上翻出来的都一样
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chatPageServer, openBrowser, phonePage } from './_browser.mjs';
+
+const browser = await openBrowser();
+test.after(() => browser?.close());
+const skip = browser ? false : '这台机器没装 Playwright';
+const said = (name, how, at, more = {}) => ({ k: 'me', at, text: `【定时任务「${name}」1月2日 05:00】${how}\n做完时最后一条回答的第一行写一句话的结论。\n\n示例正文 https://example.com`, ...more });
+
+for (const [where, lang, label] of [['桌面', 'zh', '定时任务：'], ['手机', 'en', 'Scheduled task:']]) {
+  test(`定时任务气泡（${where}、${lang}）：收着只有名字，点开看全文；接上的、更早的、刷新后都一样`, { skip }, async () => {
+    const items = [{ k: 'ai', at: 900, text: Array.from({ length: 60 }, (_, i) => `第 ${i} 行`).join('\n\n') }, said('示例「甲」任务', '用户手动点了运行，照下面做。', 1000), { k: 'me', at: 1100, text: '说说【定时任务】是什么' }];
+    const srv = await chatPageServer(async (req, res, p) => {
+      const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+      if (p === '/term/api/open') return json({ kind: 'chat' });
+      if (p === '/api/chat/older') return json({ items: [said('更早的', '平台按时发来的，没有人在旁边等着：照下面做完。', 500, { by: 'platform' })], more: false });
+      if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items, phase: 'idle', now: Date.now() })}\n\n`); }
+    });
+    const page = where === '手机' ? await phonePage(browser) : await browser.newPage({ viewport: { width: 900, height: 700 } });
+    try {
+      for (let round = 0; round < 2; round++) {   // 第二轮是刷新：先画设备上存着的
+        await page.goto(`${srv.base}/term/chat?id=x&lang=${lang}`);
+        await page.waitForFunction(l => document.querySelector('.sched summary')?.innerText.includes(l), label);
+        const s = await page.evaluate(() => ({ n: document.querySelectorAll('.sched').length, name: document.querySelector('.schedname').textContent, body: document.querySelector('.sched').checkVisibility() && document.querySelector('.schedfull').checkVisibility({ contentVisibilityAuto: true }), mine: document.querySelectorAll('.row.me .bubble:not(.sched)').length }));
+        assert.deepEqual(s, { n: 1, name: '示例「甲」任务', body: false, mine: 1 });
+        await page.click('.sched summary');
+        assert.match(await page.locator('.schedfull').innerText(), /^【定时任务「示例「甲」任务」1月2日 05:00】用户手动点了运行[^]*示例正文 https:\/\/example\.com/);
+        await page.waitForFunction(() => { const l = document.getElementById('log'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); return document.querySelectorAll('.sched').length === 2; });
+        assert.equal(await page.locator('.older .schedname').textContent(), '更早的');
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      }
+    } finally { await page.close(); srv.close(); }
+  });
+}

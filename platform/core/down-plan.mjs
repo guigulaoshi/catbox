@@ -4,6 +4,7 @@
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { rowsCheck, sameProc } from './proc-id.mjs';
 import { writeJson } from '../lib/agent/jsonfile.mjs';
+import { svcMap } from './svc-ports.mjs';
 import path from 'node:path';
 
 const readJson = async (file, fallback) => { try { return JSON.parse(await readFile(file, 'utf8')); } catch { return fallback; } };
@@ -13,7 +14,7 @@ export async function servicePorts({ home, templatesDir }) {
   for (const v of Object.values(await readJson(path.join(home, 'procs.json'), {}))) if (Number(v?.port) > 0) ports.add(Number(v.port));
   for (const name of await readdir(templatesDir).catch(() => [])) {
     const t = await readJson(path.join(templatesDir, name, 'template.json'), null);
-    for (const s of Array.isArray(t?.services) ? t.services : []) if (Number(s?.port) > 0) ports.add(Number(s.port));
+    for (const s of Array.isArray(t?.services) ? t.services : []) if (Number(s?.port) > 0) { const at = svcMap(Number(s.port)); if (!at.why) ports.add(at.port); }
   }
   return [...ports];
 }

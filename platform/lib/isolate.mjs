@@ -14,17 +14,21 @@ export function real(p) {
   }
 }
 const norm = p => (process.platform === 'linux' ? p : p.toLowerCase());   // Mac、Windows 的盘不分大小写
-export const inside = (p, dir) => { const rel = path.relative(norm(real(dir)), norm(real(p))); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+// insideReal：两个都已经是真实路径，不再解软链
+export const insideReal = (p, dir) => { const rel = path.relative(norm(dir), norm(p)); return !rel || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+export const inside = (p, dir) => insideReal(real(p), real(dir));
+// 试用版里点「打印」不许真出纸：打印命令指向没人听的地址（Mac、Linux 的 lp / lpstat）
+export const NO_PRINTER = { CUPS_SERVER: '127.0.0.1:9' };
 export const prodDirs = plat => { const root = catboxRoot(plat); return root ? ['runtime', 'chats'].map(d => path.join(root, d)).filter(existsSync) : []; };
 
 // 有问题的回一句话，没问题回 ''
 export function leak({ prod, home, dataDir, chatsDir }) {
   const hit = p => p && prod.some(d => inside(p, d));
   for (const [what, p] of [['数据目录', home], ['个人数据目录', dataDir], ['对话目录', chatsDir]]) if (hit(p)) return `${what} ${p}`;
-  let roots = [];
-  try { roots = JSON.parse(readFileSync(path.join(dataDir, 'roots.json'), 'utf8')); } catch { return ''; }
+  // 无痕对话另记在运行目录的 hidden-roots.json
+  const roots = [path.join(dataDir, 'roots.json'), path.join(home, 'hidden-roots.json')].flatMap(f => { try { const l = JSON.parse(readFileSync(f, 'utf8')); return Array.isArray(l) ? l : []; } catch { return []; } });
   const root = prod[0] ? path.dirname(prod[0]) : '';
-  for (const r of Array.isArray(roots) ? roots : []) { const dir = r?.dir && (path.isAbsolute(r.dir) ? r.dir : path.join(root, r.dir)); if (hit(dir)) return `对话「${r.id}」${dir}`; }
+  for (const r of roots) { const dir = r?.dir && (path.isAbsolute(r.dir) ? r.dir : path.join(root, r.dir)); if (hit(dir)) return `对话「${r.id}」${dir}`; }
   return '';
 }
 export function assertIsolated(got) {

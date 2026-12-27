@@ -71,7 +71,7 @@ test('跨对话派发：接收方执行，发起方的后台列表、左栏和�
   } finally {
     box.server.closeAllConnections?.();
     await new Promise(resolve => box.server.close(resolve));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -90,7 +90,7 @@ test('后台忙：读进程表失败（机器忙）时，正在跑的测试照�
   try {
     const tree = await fetch(`http://127.0.0.1:${box.server.address().port}/api/tree`).then(r => r.json());
     assert.equal(tree.nodes.find(n => n.id === 'a.b')?.bg, true);
-  } finally { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('左栏：前台在干活底色流光，后台有活名字黄色轻轻起伏，两样各管各的', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {

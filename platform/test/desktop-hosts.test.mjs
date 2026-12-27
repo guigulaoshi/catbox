@@ -197,7 +197,7 @@ test('设置 › 连接 › 电脑：普通浏览器隐藏，桌面外壳内展�
           };
         });
         const failUrl = new URL('../app/remote-fail.html', import.meta.url);
-        failUrl.search = '?lang=en&name=VeryLongNoSpaceHostNameForNarrowScreenCheck&url=https://office.ts.net:4502&err=ERR_NAME_NOT_RESOLVED_WITH_A_VERY_LONG_CONTINUOUS_TOKEN_STRING';
+        failUrl.search = '?lang=en&name=VeryLongNoSpaceHostNameForNarrowScreenCheck&url=https://office.ts.net:4502&why=away';
         await failPage.goto(failUrl.href);
         await failPage.waitForSelector('.hrow', { timeout: 3000 });
         const ov = await failPage.evaluate(() => ({
@@ -264,10 +264,11 @@ test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与�
     });
 
     const failUrl = new URL('../app/remote-fail.html', import.meta.url);
-    failUrl.search = '?lang=en&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4&url=https://studio.ts.net:4502&err=ERR_CONNECTION_REFUSED';
+    failUrl.search = '?lang=en&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4&url=https://studio.ts.net:4502&why=refused';
     await page.goto(failUrl.href);
     await page.waitForSelector('.hrow', { timeout: 3000 });
 
+    assert.equal(await page.locator('#why').textContent(), "That computer is on, but CatBox isn't running on it.");
     // 1. 浅色模式 --mute 对比度达标 WCAG AA（#5f6370）
     const muteVal = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--mute').trim());
     assert.equal(muteVal, '#5f6370');
@@ -341,4 +342,13 @@ test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与�
   } finally {
     await ctx.close();
   }
+});
+
+test('断线页 remote-fail.html：没有别的电脑可切时不露空的分隔区', { skip: SKIP }, async () => {
+  const ctx = await browser.newContext();
+  try {
+    const page = await ctx.newPage();
+    await page.goto(new URL('../app/remote-fail.html', import.meta.url).href);
+    assert.equal(await page.locator('#others').isVisible(), false);
+  } finally { await ctx.close(); }
 });

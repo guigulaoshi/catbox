@@ -83,11 +83,13 @@ const run = {
     const hits = [];
     for (const repo of repos) {
       const dir = dirOf(repo), report = path.join(tmpdir(), `gitleaks-${process.pid}-${repo}.json`);
-      await sh('gitleaks', ['dir', '.', '--no-banner', '--redact', '--exit-code', '0', '-f', 'json', '-r', report], { cwd: dir, quiet: true });
+      const gl = await sh('gitleaks', ['dir', '.', '--no-banner', '--redact', '--exit-code', '0', '-f', 'json', '-r', report], { cwd: dir, quiet: true });
+      // 扫描器自己没跑成不能当「没命中」
       let list = [];
-      try { list = JSON.parse(readFileSync(report, 'utf8')); } catch { /* 没报告当没命中 */ } finally { rmSync(report, { force: true }); }
+      try { if (gl.code !== 0) throw new Error(); list = JSON.parse(readFileSync(report, 'utf8')); if (!Array.isArray(list)) throw new Error(); } catch { list = []; hits.push(`${repo} gitleaks 没跑成（退出码 ${gl.code}）`); } finally { rmSync(report, { force: true }); }
       for (const x of realLeaks(list.map(x => ({ ...x, File: String(x.File || '').replace(/^\.\//, '') })), files[repo])) hits.push(`${repo}/${x.file}:${x.line} gitleaks ${x.rule}`);
       const th = await sh('trufflehog', ['filesystem', '.', '--no-update', '--json', '--results=verified,unknown'], { cwd: dir, quiet: true });
+      if (th.code !== 0) hits.push(`${repo} trufflehog 没跑成（退出码 ${th.code}）`);
       const keep = new Set(files[repo]);
       for (const line of th.text.split('\n')) {
         let x; try { x = JSON.parse(line); } catch { continue; }

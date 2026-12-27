@@ -56,6 +56,12 @@ test('网页版密码逻辑：默认关闭、开启生成、大小写与连字�
     t += 61_000;
     assert.equal((await devices.pairPassword(on.password, 'Mac Chrome', { oldToken: r1.token })).ok, true, '过 1 分钟解锁');
 
+    // 一次并发发一大批也只能试 5 个：后面的即使猜对了也挡住
+    const burst = await Promise.all([...Array.from({ length: 20 }, () => 'wrong-pass-0000'), on.password].map(p => devices.pairPassword(p, 'x')));
+    assert.equal(burst.filter(r => !r.locked).length, 4, '锁定前只回 4 个「密码不对」');
+    assert.equal(burst.at(-1).locked, true);
+    t += 61_000;
+
     // 重置密码后旧密码作废
     const next = await devices.setWeb({ reset: true });
     assert.notEqual(next.password, on.password);
@@ -66,7 +72,7 @@ test('网页版密码逻辑：默认关闭、开启生成、大小写与连字�
     await devices.setWeb({ enabled: false });
     assert.equal((await devices.pairPassword(next.password, 'x')).ok, false);
   } finally {
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -120,6 +126,20 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     const page = await ctx.newPage();
     await page.goto(`https://127.0.0.1:${sitePort}/?lang=zh`);
     await page.waitForSelector('#pw:visible', { timeout: 5000 });
+    // 浏览器里没有「换电脑」；安卓 App 里（有原生桥）落到这页要能换电脑
+    assert.equal(await page.locator('#hosts').isVisible(), false);
+    const app = await ctx.newPage();
+    await app.addInitScript(() => { window.__catboxKey = 'k'; window.CatboxAndroid = { callSync: (...a) => { window.__called = a; return '{"ok":true}'; } }; });
+    await app.goto(`https://127.0.0.1:${sitePort}/?lang=zh`);
+    await app.getByRole('button', { name: '换电脑' }).click();
+    assert.deepEqual(await app.evaluate(() => window.__called), ['host.choose', '{}', 'k']);
+    await app.close();
+    const shell = await ctx.newPage();
+    await shell.addInitScript(() => { window.catbox = { hosts: { use: id => { window.__used = id; } } }; });
+    await shell.goto(`https://127.0.0.1:${sitePort}/?lang=zh`);
+    await shell.getByRole('button', { name: '回到本机' }).click();
+    assert.equal(await shell.evaluate(() => window.__used), 'local');
+    await shell.close();
     await page.fill('#pw', 'bad-pass-0000');
     await page.click('#go');
     await page.waitForFunction(() => /密码不对/.test(document.getElementById('err')?.textContent || ''), null, { timeout: 5000 });

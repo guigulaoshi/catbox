@@ -23,6 +23,7 @@ def sweep(fd, pid, tty):
     except OSError:
         pass
     targets = [['-t', tty]] if tty and tty != '??' else []
+    code = None
     for sig, wait in (('-HUP', 1.5), ('-KILL', 0.3)):
         for t in targets:
             subprocess.run(['/usr/bin/pkill', sig] + t, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -35,11 +36,20 @@ def sweep(fd, pid, tty):
             try:
                 done, status = os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:
-                return 0
+                done, status = 0, 0
+                if code is None:
+                    code = 0
             if done:
-                return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
+                code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
+            if code is not None:
+                break
             time.sleep(0.1)
-    return 1
+        # 直接子进程退了也接着走完：同一终端上没理会挂断的，等够了照样结束
+        if code is not None and sig == '-HUP':
+            left = end - time.time()
+            if targets and left > 0 and any(subprocess.run(['/usr/bin/pgrep'] + t, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for t in targets):
+                time.sleep(left)
+    return 1 if code is None else code
 
 
 def main():

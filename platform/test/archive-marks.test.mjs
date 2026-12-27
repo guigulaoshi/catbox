@@ -39,7 +39,7 @@ test('归档：置顶跟着对话恢复，不落到新建的同名对话头上',
     assert.ok((await node(original.id)).pinned, '恢复回来还是置顶的');
   } finally {
     await new Promise(r => box.server.close(r)); await box.stop?.();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -66,6 +66,6 @@ test('同时点：几段一起置顶都记上；两边同时建同名的各得�
     assert.equal(new Set(dirs).size, 3, '三段各用各的目录');
   } finally {
     await new Promise(r => box.server.close(r)); await box.stop?.();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

@@ -65,7 +65,7 @@ test('android-update：ensureBuilt 仅在源码落后时本地打包一次，源
     assert.deepEqual(r3, { built: false, skipped: 'up-to-date' });
     assert.equal(builds, 1);
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -100,7 +100,7 @@ test('服务端接口：/api/android/update 只读状态、/api/android/apk 流�
     assert.ok(noBuild.status === 404 || noBuild.status === 405, `不再通过客户端请求触发打包，实际 ${noBuild.status}`);
   } finally {
     box.server.closeAllConnections?.(); box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -204,7 +204,7 @@ test('设置页手机应用区块：只认本地现成正式包、有新版才�
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -253,5 +253,5 @@ test('没有签名钥匙的电脑不自动打包：每次临时钥匙签出来�
     assert.equal(canBuildAndroid({ selfDir, home, env }), false, '有钥匙没口令');
     await writeFile(path.join(home, 'android-keystore.pass'), 'x');
     assert.equal(canBuildAndroid({ selfDir, home, env }), true);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

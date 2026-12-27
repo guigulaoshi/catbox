@@ -1,15 +1,15 @@
 // 上线长程：从这台电脑连别的电脑上的猫窝（手机、另一台电脑连进来走的就是这条路）：连得上、看得到列表和状态、界面打得开；
 // 在那边把一个睡着的按需服务叫起来、经 /svc/ 打开、再停掉、看状态跟着变；没配对的一律挡住，配过对的跟本机一样。
-// 要先配对：在那台电脑「设置 › 连接 › 设备」点「连一台新的」，把地址交给 node platform/bin/release-test.mjs pair <地址>。没配过的跳过。
+// 要先配对：在那台电脑「设置 › 连接 › 设备」点「连一台新的」，把地址和指纹交给 node platform/bin/release-test.mjs pair <地址> <指纹>。没配过的跳过。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openBrowser } from '../_browser.mjs';
-import { readHosts, request } from './_remote.mjs';
+import { readHosts, request, spkiPin } from './_remote.mjs';
 
 const hosts = readHosts();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-test('配过至少一台别的电脑', { skip: hosts.length ? false : '没配过别的电脑（node platform/bin/release-test.mjs pair <配对地址>）' }, () => {});
+test('配过至少一台别的电脑', { skip: hosts.length ? false : '没配过别的电脑（node platform/bin/release-test.mjs pair <配对地址> <证书指纹>）' }, () => {});
 
 for (const h of hosts) {
   const go = (p, o = {}) => request(h.base, p, { cookie: h.cookie, pin: h.pin, ...o });
@@ -43,10 +43,10 @@ for (const h of hosts) {
   });
 
   test(`${h.name}：界面在无头浏览器里打得开，列表画出来、没有报错`, async t => {
-    const browser = await openBrowser();
+    const browser = await openBrowser({ args: [`--ignore-certificate-errors-spki-list=${await spkiPin(h.base, h.pin)}`] });
     if (!browser) return t.skip('这台没装 Playwright');
     try {
-      const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+      const ctx = await browser.newContext();
       const u = new URL(h.base);
       await ctx.addCookies([{ name: 'catbox_dev', value: h.cookie, domain: u.hostname, path: '/', secure: true, httpOnly: true, sameSite: 'Strict' }]);
       const page = await ctx.newPage(), errors = [];
@@ -54,7 +54,7 @@ for (const h of hosts) {
       await page.goto(h.base + '/', { waitUntil: 'domcontentloaded', timeout: 60000 });
       await page.waitForFunction(() => document.querySelector('#tree')?.textContent.trim().length > 0, null, { timeout: 30000 });
       assert.deepEqual(errors, [], '页面没有报错');
-      await page.goto(`${h.base}/raw/catbox/tabs/dev/index.html?id=catbox&view=procs`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await page.goto(`${h.base}/raw/catbox/tabs/dev/index.html?id=catbox&lang=zh#res`, { waitUntil: 'domcontentloaded', timeout: 60000 });
       await page.waitForFunction(() => document.body.textContent.includes('主服务'), null, { timeout: 30000 });
     } finally { await browser.close(); }
   });

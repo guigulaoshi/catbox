@@ -40,9 +40,13 @@ export function findManifests(base = root) {
 function tracked(base, { others = true } = {}) {
   try {
     const out = execFileSync('git', ['-C', base, 'ls-files', '-z', '--cached', ...(others ? ['--others', '--exclude-standard'] : []), '--', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 });
-    const files = out.split('\0').filter(Boolean);
-    if (files.length || !others) return files.filter(f => existsSync(path.join(base, f)) || isLink(path.join(base, f)));
-  } catch { /* 不在 Git 里 */ }
+    return out.split('\0').filter(Boolean).filter(f => existsSync(path.join(base, f)) || isLink(path.join(base, f)));
+  } catch (e) {
+    // 只有确认不是 Git 仓库才逐个走文件：git 装不了、读不了时照抄整个目录会把忽略掉的私人文件带出去
+    let why = '';
+    try { execFileSync('git', ['-C', base, 'rev-parse', '--git-dir'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C' } }); } catch (x) { why = String(x.stderr || ''); }
+    if (!/not a git repository/i.test(why)) throw new Error(`读不出 ${base} 的 Git 文件列表：${why.trim() || e.message}`);
+  }
   const walk = (dir, rel = '') => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
     const r = rel ? `${rel}/${e.name}` : e.name;
     if (SKIP.test(r)) return [];
@@ -54,8 +58,26 @@ export const GITATTRIBUTES = '* text=auto eol=lf\n*.cmd text eol=crlf\n*.bat tex
 const place = (from, to) => { mkdirSync(path.dirname(to), { recursive: true }); if (isLink(from)) symlinkSync(readlinkSync(from), to); else cpSync(from, to); };
 const isLink = p => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
+// 解开软链后的真实路径（还没建出来的部分原样接上）；Mac、Windows 不分大小写
+const trueDir = p => {
+  let at = path.resolve(p), rest = [];
+  while (!existsSync(at) && path.dirname(at) !== at) { rest.unshift(path.basename(at)); at = path.dirname(at); }
+  const real = path.join(existsSync(at) ? realpathSync.native(at) : at, ...rest);
+  return process.platform === 'linux' ? real : real.toLowerCase();
+};
+const holds = (dir, p) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// 导出前要清空目标目录：只认空目录、公开仓库的克隆或上次导出的，且不能是源目录、它的上级或里面的别处（runtime/ 下的除外）
+function checkTarget(dest, base) {
+  const to = trueDir(dest), from = trueDir(base);
+  if (holds(to, from) || (holds(from, to) && !holds(path.join(from, 'runtime'), to))) throw new Error(`不能导出到 ${dest}：它和源目录套在一起，清空它会删掉源文件`);
+  if (!existsSync(dest)) return;
+  const there = readdirSync(dest).filter(n => n !== '.DS_Store');
+  if (there.length && !there.includes('.git') && !there.includes('.gitattributes')) throw new Error(`${dest} 里有别的东西（不是公开仓库的克隆，也不是上次导出的）：换一个空目录`);
+}
+
 export function exportPack(m, dest, base = root) {
   const repoRoot = path.resolve(dest);
+  checkTarget(repoRoot, base);
   mkdirSync(repoRoot, { recursive: true });
   for (const e of readdirSync(repoRoot)) if (e !== '.git') rmSync(path.join(repoRoot, e), { recursive: true, force: true });
   // 清单里、比对用的相对路径一律用 /（Windows 上 path.join 会拼出 \，排除名单就对不上了）
@@ -69,7 +91,7 @@ export function exportPack(m, dest, base = root) {
     const files = statSync(src).isDirectory() ? tracked(src) : [''];
     for (const f of files) {
       const srcRel = f ? path.posix.join(fromRel, f) : fromRel;
-      if (SKIP.test(f)) continue;
+      if (SKIP.test(srcRel)) continue;
       // 在排除名单里的跳过；除非这条 include 本身就点名要排除区里的东西（如 platform/oss/root）
       const hit = excludes.find(x => srcRel === x || srcRel.startsWith(x + '/'));
       if (hit && !(fromRel === hit || fromRel.startsWith(hit + '/'))) continue;
@@ -118,21 +140,24 @@ export function scan(dir, { files = null, ignore = [] } = {}) {
     [/[A-Za-z0-9._%+-]+@gmail\.com/, '邮箱地址'],
   ];
   const out = [];
+  // 软链照原样带出去：指着绝对路径的会带出本机用户名
+  const link = (p, r) => { const to = readlinkSync(p); if (path.isAbsolute(to)) out.push(`${r} 软链指着本机的绝对路径`); };
   const look = (p, r) => {
-    if (statSync(p).size > 2e6) return;
+    if (statSync(p).size > 5e6) return;   // 再大的 core/export-review.mjs 直接拦下
     const buf = readFileSync(p);
     if (buf.includes(0)) return;
     buf.toString('utf8').split('\n').forEach((line, i) => { if (ignore.some(x => x && line.includes(x))) return; for (const [re, what] of rules) if (re.test(line)) out.push(`${r}:${i + 1} ${what}`); });
   };
   if (files) {
-    for (const r of files) { const p = path.join(dir, r); try { if (!lstatSync(p).isSymbolicLink() && statSync(p).isFile()) look(p, r); } catch { /* 列表里有、文件没了 */ } }
+    for (const r of files) { const p = path.join(dir, r); try { if (lstatSync(p).isSymbolicLink()) link(p, r); else if (statSync(p).isFile()) look(p, r); } catch { /* 列表里有、文件没了 */ } }
     return out;
   }
   const walk = (d, rel = '') => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (r === '.git' || e.isSymbolicLink()) continue;
+      if (r === '.git') continue;
       const p = path.join(d, e.name);
+      if (e.isSymbolicLink()) { link(p, r); continue; }
       if (e.isDirectory()) { walk(p, r); continue; }
       look(p, r);
     }

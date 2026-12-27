@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { claudeDir, claudeJson, codexDir } from '../lib/agent/dirs.mjs';
 
 const sha = s => createHash('sha1').update(String(s || '')).digest('hex');
 
@@ -16,7 +17,7 @@ export function extractCodexMcp(text = '') {
   for (const raw of String(text || '').split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    const hdr = /^\[\[?\s*([^\]]+?)\s*\]\]?$/.exec(line);
+    const hdr = /^\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/.exec(line);
     if (hdr) {
       inMcp = /^mcp_servers(?:\.|$)/.test(hdr[1]);
       if (inMcp) out.push(line);
@@ -79,7 +80,7 @@ export function createHotplug({ homeDir = homedir(), skillsDir = '', tokenFile =
   }
 
   async function readClaudeMcp() {
-    const mcp = await readWithCache(path.join(homeDir, '.claude.json'), raw => {
+    const mcp = await readWithCache(claudeJson(homeDir), raw => {
       try {
         const j = JSON.parse(raw);
         const projMcp = {};
@@ -94,14 +95,14 @@ export function createHotplug({ homeDir = homedir(), skillsDir = '', tokenFile =
       }
     });
     if (mcp === null) return null;
-    const sk = await listNames(path.join(homeDir, '.claude', 'skills'));
+    const sk = await listNames(path.join(claudeDir(homeDir), 'skills'));
     return `${mcp}:${sha(sk)}`;
   }
 
   async function readCodexMcp() {
-    const mcp = await readWithCache(path.join(homeDir, '.codex', 'config.toml'), raw => sha(extractCodexMcp(raw)));
+    const mcp = await readWithCache(path.join(codexDir(homeDir), 'config.toml'), raw => sha(extractCodexMcp(raw)));
     if (mcp === null) return null;
-    const sk = await listNames(path.join(homeDir, '.codex', 'skills'));
+    const sk = await listNames(path.join(codexDir(homeDir), 'skills'));
     return `${mcp}:${sha(sk)}`;
   }
 
@@ -125,14 +126,14 @@ export function createHotplug({ homeDir = homedir(), skillsDir = '', tokenFile =
     return { claude, codex, antigravity, skills: `${skills}:${token ?? ''}` };
   }
 
-  async function trigger({ id = '', agent = '', reason = 'MCP/技能配置更新', refresh = false } = {}) {
+  async function trigger({ id = '', agent = '', reason = 'MCP/技能配置更新', tell = '', refresh = false } = {}) {
     if (refresh) {
       const cur = await snapshot().catch(() => null);
       if (cur) last = { claude: cur.claude ?? last?.claude ?? '', codex: cur.codex ?? last?.codex ?? '', antigravity: cur.antigravity ?? last?.antigravity ?? '', skills: cur.skills ?? last?.skills ?? '' };
     }
     if (!chat?.term) return { ok: false, count: 0, ids: [], deferred: [], error: '对话服务未连接' };
     try {
-      const r = await chat.term('reload', { method: 'POST', body: { id, agent, reason }, wait: 5000 });
+      const r = await chat.term('reload', { method: 'POST', body: { id, agent, reason, ...(tell ? { tell } : {}) }, wait: 5000 });
       const j = await r.json().catch(() => ({}));
       const out = r.ok ? { ok: true, count: j.count || 0, ids: j.ids || [], deferred: j.deferred || [] } : { ok: false, status: r.status, error: j.error || '重载失败' };
       onReload({ id, agent, reason, result: out });
@@ -154,21 +155,16 @@ export function createHotplug({ homeDir = homedir(), skillsDir = '', tokenFile =
         last = { claude: cur.claude ?? '', codex: cur.codex ?? '', antigravity: cur.antigravity ?? '', skills: cur.skills ?? '' };
         return { changed: [] };
       }
-      const changed = [];
-      for (const k of ['claude', 'codex', 'antigravity', 'skills']) {
-        if (cur[k] === null) continue; // 本次半写入或瞬时读失败，保持旧基线
-        if (cur[k] !== last[k]) {
-          changed.push(k);
-          last[k] = cur[k];
-        }
-      }
+      // 本次半写入或瞬时读失败的（null）保持旧基线
+      const changed = ['claude', 'codex', 'antigravity', 'skills'].filter(k => cur[k] !== null && cur[k] !== last[k]);
       if (!changed.length) return { changed };
       if (changed.includes('skills')) {
         try { onSkillsChange('技能目录更新'); } catch { /* 通知失败不影响热插拔 */ }
-        await trigger({ agent: '', reason: '技能目录更新' });
+        // 重载成了才记新基线：对话服务没回应时下一轮接着试，不让开着的对话一直用旧配置
+        if ((await trigger({ agent: '', reason: '技能目录更新' })).ok) for (const k of changed) last[k] = cur[k];
       } else {
         for (const agent of changed) {
-          await trigger({ agent, reason: `${agent} MCP/技能配置更新` });
+          if ((await trigger({ agent, reason: `${agent} MCP/技能配置更新` })).ok) last[agent] = cur[agent];
         }
       }
       return { changed };

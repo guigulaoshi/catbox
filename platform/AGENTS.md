@@ -2,45 +2,135 @@
 
 CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / Antigravity，或任何 ACP Agent），平台只管对话列表、会话切换、外壳界面、服务与定时。全局规矩见上级 `~/CatBox/AGENTS.md`，此处不重复。
 
+本文件只放每次改平台都要知道的；只在改某一块时才用到的在 `docs/`，**动手改那一块之前必须先读对应的一份**。路径没写全的都相对 `platform/`。加规矩：安全类写进本文件，别的写进对应的一份，一条只写一处；新加一份就在下表加一行（`test/platform-docs.test.mjs` 拦没入口的、指向不存在的和本文件超过 35 KB 的）。
+
+## 按需读的细则
+
+| 改这些之前必须读 | 文件 |
+|---|---|
+| 外壳、右栏页面、对话页、左栏、「系统」页签；页面要跟外壳通消息（弹窗、全屏、返回、停画） | [docs/ui.md](docs/ui.md) |
+| 安卓外壳、原生桥、手机通知、浮窗提词、选文件与存文件、App 更新 | [docs/android.md](docs/android.md) |
+| 离线缓存、连没连上的判定、离线写稿与合并 | [docs/offline.md](docs/offline.md) |
+| 桌面外壳与打包、多台电脑切换、配对设备、网页版 | [docs/desktop.md](docs/desktop.md) |
+| 服务起停、退出收工、重启后接上、崩溃自愈、猫窝自更新 | [docs/lifecycle.md](docs/lifecycle.md) |
+| Agent 会话、换模型和 Agent、额度、热重载、跨对话协作、swarm | [docs/agents.md](docs/agents.md) |
+| 临时进程、按需服务、按钮任务、定时任务、维护服务、出错上报与留痕 | [docs/background.md](docs/background.md) |
+| 资源锁：屏幕、主浏览器、Windows 实机、手机和模拟器（用到它们之前也要读） | [docs/locks.md](docs/locks.md) |
+| 对话树、`chat.json`、移动、归档、聊天记录档案 | [docs/chats.md](docs/chats.md) |
+| 模板与 `template.json`、模板服务和端口、图标、`compat/` | [docs/templates.md](docs/templates.md) |
+| 账号连接、Gmail、外部工具清单、共享浏览器 | [docs/connections.md](docs/connections.md) |
+| 备份、快照、恢复、换电脑 | [docs/backup.md](docs/backup.md) |
+| 测试脚本、测试记录、「开发 › 代码」的测试框 | [docs/testing.md](docs/testing.md) |
+| 导出、上线公开版、「发布」页 | [docs/release.md](docs/release.md) |
+
+## 安全底线
+
+**谁能进来**
+
+- 本机服务只听 `127.0.0.1`。外网口 4502 按需开（`lib/site-gate.mjs`）：有配过对的设备、开着网页版、或有没过期的配对码才监听，都没有就关。
+- 配过对的设备（手机、平板、网页版登录的浏览器）跟本机权限一样，没配对的一律挡住；只有 Google 授权要在电脑上点。网页版密码连错 5 次锁 1 分钟。
+- 令牌、代发请求和会改东西的接口要带本机请求标记（`X-Catbox: 1`）。
+- 平台发的回应默认都带 `frame-ancestors`（`lib/csp.mjs`，在 `lib/server.mjs` 入口统一加），不许别的网站嵌：接口自己写 `Content-Security-Policy` 会盖掉默认的，要把 `frame-ancestors` 一起写上；模板的服务在 CatBox 里跑（环境里有 `CATBOX_CODE`）也一样加；`/svc/`、`/term/` 转发的回应没带的由转发补上。模板服务页和对话页跟平台同源，权限等同本机。
+- 安卓原生桥除 `app.info`、`notify.state`、`web.debugGet`、`update.state`、`permission.check`、`ui.setTheme` 外的方法都要带配对钥匙，跨源的框拿不到；提词只认同源框。App 更新包校验 SHA-256 与包名一致才装。
+
+**外来的内容**
+
+- 对话目录里的网页（`core/out-pages.mjs`）：平台自己的、各页声明的生成页面（模板 `tabs` 的 `file`、对话 `chat.json` 的 `tabs`，连同它同文件夹里的；声明的文件就在对话目录最上层时只认它自己）照常在右栏、弹窗里同源显示；其余 HTML 只在系统外部浏览器里开。服务端把 `/raw/` 上的这类网页转到一次性地址 `/page/<票>/…`（认票不认设备，12 小时作废，只给同文件夹里网页用得上的几类文件），带 CSP sandbox（没有 `allow-same-origin`），框里请求的只回提示页。生成的页面要读平台接口、用本机存储的，必须在 `tabs` 里声明。
+- 外面来的文件（上传的附件、浏览器抓的、聊天记录里存的）直接打开时不跑脚本。
+- 外面来的路径（请求参数、消息里的图和链接、命令输出里写的文件）碰文件系统之前先过 `strayNetPath`（`stat`、`realpath` 也算碰）：Windows 上看一眼 `\\主机\共享` 就会去连那台主机、可能交出登录凭据。先查权限再碰文件挡不住，因为查权限要先 `realpath`；用户登记过的目录作 `roots` 传进去，在里面的放行。
+
+**钥匙和个人信息**
+
+- 钥匙、登录态、会话编号、设备配对和运行状态只放 `runtime/`，不跟用户的设置写在同一个文件里。
+- 快照里不许有密钥：Agent 设置文件（用户目录下的、平台的 `agents.json`、各对话和项目自己的 `.mcp.json` 等）里写着密钥的，原件不动也不进快照，改备一份抹掉密钥、拿掉无痕对话条目的拷贝；读不懂的那份不备并报出来。新加要备的 Agent 设置文件登记进 `core/agent-config.mjs` 的 `AGENT_FILES` 或 `LOCAL_CONFIGS`。
+- `~/.claude`、`~/.codex` 下的东西一律经 `lib/agent/dirs.mjs` 取（认 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`）；起 Agent 时的环境变量由 `lib/login-env.mjs` 定：会话变量（`sessionVar`）始终去掉，登录配置变量（`loginVar`）只在命令行没有订阅登录时带上。起 Claude 的地方都经它；剪辑模板带一份相同的拷贝。
+- 反馈问题（Agent 照开场说明附的 `catbox-issue` 卡片、「设置 › 通用 › 反馈问题」，同一个预览页 `tabs/feedback/`）：草稿在本机拼、本机抹个人信息（`core/feedback.mjs` 的 `scrub`，新增会带个人信息的字段要接进去），平台只用系统浏览器打开预填好的公开 issue 网址，不带令牌、不代为提交。
+
+**无痕对话**（`chat.json` 写 `hidden: true`，目录根写 `.catbox-nobackup`，下级自动继承；新建时勾选，左栏底部与 `⌘⇧H` 一键显隐）
+
+- 不进快照和本地备份统计、不进归档；起 Claude 时关掉它的自动记忆。
+- 不往设备上存：不预取，页面、接口、说过的话都不存，汇总接口里属于它的几条剔掉再存，草稿只放 `sessionStorage`。
+- 会进快照、又按对话记名字、编号或路径的清单，无痕的一律另存到 `runtime/`，读出来是一份、顺序不变：顶层条目和置顶在 `hidden-roots.json`、`hidden-pins.json`，下级的按上级的 `uid` 在 `hidden-children.json`，选的模型在 `hidden-chat-models.json`（`core/private-list.mjs`，新加这类清单照此接上）。
+- 跨对话协作里不列出、按名字也找不到，只有写准确编号才能读、能发。
+- 手机藏起了无痕对话时（cookie `catbox_nohidden`）照样提醒、图标点照亮，只写「无痕对话」，不带名字、编号、正文和在做什么；编号换成别名 `aliasOf`，点进去打开那一段，左栏仍旧藏着。
+- 「彻底删除」立刻永久抹除目录、会话、定时结果、上传附件与本地缓存，用量只留总数；各家 Agent 自己存的会话记录按这段用过的编号一起删，别的对话（含归档的）还在用的编号不删，试用版和另起的实例不碰。
+
+**删文件**
+
+- 彻底删除时，用户自己指定的外部目录（含新建下级时名字正好对上、里面已有东西的外部目录）和跟别的对话共用的目录留着、只从列表摘出，套在要删的外部目录里面的绕开；CatBox 自己建的照删，包括总目录外的上级下面新建的、按 `chat.json` 自动认出来的无痕下级，删留着目录的上级时它们也一起删；对话目录本身是软链的只删链接。是不是同一个目录按真实路径认（软链、大小写）；确认框写明目录留不留（`core/tree.mjs` 的 `takesDir`、`purgeDirs`，`/api/tree` 的 `outside`、`inner`）。
+- 归档、存到手机、自更新、离线合并都不丢用户的东西：先留原件，成了才换，不行就回到原样。
+
+**进程和 Agent**
+
+- 执行权限：默认全部自动放行；勾了「每步先问」的，Claude 和 ACP Agent 每步都问，Codex 用 `on-request`、只在越界（改工作目录以外的文件、联网）时问，设置页和安全说明照这个写。
+- 收进程一律用 `killTree` 整棵收（只杀外层，真跑命令的子进程会留着空转；测试收尾同样）；按存下来的进程号收之前先用 `core/proc-id.mjs` 的 `sameProc` 核对是不是当初那个（存号时一并存起始时间），进程号会被系统复用。
+- 重启模板服务用 `node platform/bin/svc-restart.mjs <端口|服务名>`，严禁手写 `lsof -ti tcp:<端口>` 直接 `kill`（会误杀连着该端口的 CatBox 外壳网络进程）。
+- **平台不替用户叫 Agent**：没人点的时候，平台发现的问题（崩溃、起不来、后台出错、授权失效）一律不发给 Agent，只发通知、记进「任务」页，由用户点「让 Agent 排查」；「设置 › Agent › 出错自动排查」（`agents.json` 的 `autoCheck`，默认关，只认 `true`）打开了才自动发。新加的自动检查、自动修复照此接 `alerts.report`，不自己调 `agent/send`。用户自己交代过的事不算：定时任务、额度恢复后接着做、重启后接上被打断的活、后台任务做完没续跑时叫醒、离线稿两边改了同一句时交给 Agent 合并。新加发话给对话或直接问 Agent 的调用点要在 `test/repo-rules.test.mjs` 登记。
+- 试用版（和从它里面起的进程）起任何 Agent 都断开账户级连接器与云端能力（`lib/agent-isolate.mjs`）：Claude 关 claude.ai 连接器、MCP 配置、Chrome、云端定时；Codex 关 apps、plugins、浏览器与电脑操控、自己配的 MCP 服务；确认不了能关掉的（Antigravity、Goose、CodeBuddy 等）不起，只用假 Agent。新接一种 Agent 或起 Agent 的新路径要经 `spawnCommand` 并在这里登记。验证只读进程参数、环境和可用工具清单，不实际调用发信、建任务类工具。
+
+相关测试：`out-pages`、`ui-out-pages`、`net-path`、`security-isolation`、`site-gate`、`agent-config`、`feedback`、`ui-feedback`、`hidden-mode`、`private-list`、`ui-incognito`、`purge-outside`、`purge-files`、`problem-items`、`ask-verdict`、`staging`、`data-tiers`、`chat-models`。
+
 ## 平台规矩
 
-- 界面不写操作说明或状态解释的小字；新加中文界面文案须同步补进 `web/i18n.js`（用户内容元素标 `translate="no"`）。
-- 弹窗一律盖在整个 App 上：右栏页面不自己画弹窗，发 `postMessage({ catbox: 'popup', title, url })`（`url` 为本站路径）给外壳，外壳在所有栏之上开弹窗装这个页面（Esc、✕、点外面关；页面里可发 `{ catbox: 'popup-close' }`）。
-- 露没露出来：外壳给右栏每个页面发 `postMessage({ catbox: 'shown', on })`（切走的页面只是 `visibility` 藏起来，页面里自己看不出），变了才发，页面载入后先发一次；要知道自己在不在用户眼前的页面听它。切走的、手机上滑到屏幕外的页面外壳会让它停画（`content-visibility`，动画、`requestAnimationFrame` 都停，滚动位置还在；计时器、网络、录音照走）；切走也不能停画的（录像要靠页面合成画面）开始时给 `window.top` 发 `{ catbox: 'working', on: true }`，做完发 `on: false`（`test/ui-rest.push.test.mjs`）。
-- 全屏：右栏每一页右上（手机在顶栏右边、刷新钮左边，只在「页面」栏）有全屏钮，点了这一页盖满整个屏幕、跟着手机方向转（安卓壳藏系统栏、转向不看系统方向锁；别处顺带浏览器全屏），角上的退出钮、Esc、返回键退出；页面要自己进出（游戏开局）发 `postMessage({ catbox: 'fullscreen', on: true|false })`；铺进挖孔区后由外壳把安全区发给全屏的那一页（`web/shell.js` 的 `safeTell`），外壳自己带页签的由外壳让开（`test/ui-fullscreen.test.mjs`、`test/safe-area.test.mjs`）。
-- 手机布局的断点只有一个：820px（或触屏且高不过 500px）。外壳样式 `web/shell.css`、`web/shell.js` 的 `narrow`、对话页 `lib/agent/chat.js`、表格 `web/tables.js`、写稿页要改一起改（`test/ui-rules.test.mjs`）；iframe 里的页面按自己的宽度算，内容排版另定断点不受此限。
-- 桌面外壳里框的跳转（`app/nav-guard.mjs`）：页面自己嵌的外站照常载入、绝不弹浏览器；已载入的框点去或被转去外站的交给系统浏览器（地图、YouTube 嵌入除外），对话页的外链一律交给系统。
-- 页面要往平台日志里记一条，给 `window.top` 发 `{ catbox: 'log', level, source, message, detail }`。
-- 安卓存到手机（`Saver.java`）：同名不同内容绝不删旧的，内容一字不差才算「已有」；同一来源重新导出的成片，新的写完才换掉旧的（`test/android-saver.test.mjs`）。
-- 安卓通用原生桥（`android/src/.../MainActivity.java`、`ShareFiles.java`、`Saver.java`、`web/android-bridge.js`）：安卓壳只暴露 3 个单入口 JSON-RPC 方法（`capabilities()`、`callSync(method, paramsJson, key)`、`call(reqId, method, paramsJson, key)`），WebView 侧通过 `catboxNative` / `catboxNativeSync` / `catboxNativeHas` 统一调用，全面替代零散旧桥方法。内置 `notify.*`（支持 WebView 动态建/删通道、下发静音/震动配置与发/撤通知）、`overlay.*`、`ui.*`（含 `keepAwake` 屏幕常亮）、`haptic.*`、`permission.*`（按需动态申请相机/定位/麦克风/相册/通知/浮窗/安装权限，不调不弹）、`clipboard.*`、`share.open`（支持文字与文件分享）、`share.takePending`（接收其他 App 系统分享）、`camera.capture`（直接调相机拍照回传）、`intent.open`、`location.get`、`device.info`、`kv.*`、`outbox.*`（离线待交箱存进 App 自己的目录）、`host.*`、`speech.listen`、`web.debug*`、`app.info`、`update.*`；`AndroidManifest.xml` 一次性预埋对应权限，`WebChromeClient` 对已配对主机按需放行相机、麦克风、地理定位与文件选择器拍照（`test/android-share-camera.test.mjs`）。
-- 浮窗提词（安卓壳，`android/src/.../Prompter.java`）：页面发 `postMessage({ catbox: 'prompter', text, title })` 给外壳（只认同源框），外壳通过通用桥带钥匙调 `overlay.show`；App 没有「显示在其他应用上层」权限先带去系统设置，开好后起前台服务把稿子浮在别的 App 上（浮窗全透明、字 80% 不透明；竖屏占屏幕高 60%、横屏左半屏；没有自动滚，手指拖着念；底下只有字号和关闭，关闭＝收起回猫窝；字号和同一份稿子念到的位置记在本机），再打开相机直接进录像（带前置参数，认不认看相机）；猫窝回到前台浮窗自动收起，页面上再点一下浮出来。页面通过 `capabilities().methods.includes('overlay.show')` 判断有没有这个功能（`test/android-prompter.test.mjs`）。
-- 手机通知（安卓壳 `android/src/.../Notify.java`，电脑这边 `core/phone-notify.mjs`）：「设置 › 通用 › 通知」三选一，记在手机上，只在安卓壳里显示。有事才通知（默认）：不留常驻的，由系统定时任务来问，有对话在忙隔 2 分钟、都闲着隔 15 分钟，系统省电时会更晚；始终不通知；常驻通知：前台服务一直连着电脑，通知栏留一条写着在忙哪段、做到哪一步，空闲写「空闲」，有事另外提醒，从最近任务里划掉 App 就停。「有事」是等回答、干完没看、出错停下；猫窝在屏幕上时不弹，电脑上看过的自动收掉，点通知打开那段（`window.catboxOpenChat`）。通知上的字都由 `GET /api/notify` 按界面语言写好，手机只管画；带 `sig`、`wait` 时挂着等，有事马上回，只是步骤变了攒 15 秒（`test/phone-notify.test.mjs`）。
-- 返回（安卓返回键、边缘返回手势）先一层层关浮层：弹窗里页面的、外壳的弹窗和菜单、露着的那页里的，都关完才翻栏和退出（`web/shell.js` 的 `catboxBack`）。跟外壳同源的页面外壳直接关它开着的 `dialog`、`popover` 或调 `window.catboxPageBack()`；别的端口的模板页面开着浮层时要给 `window.top` 发 `{ catbox: 'overlay', open: true | false }`，收到 `{ catbox: 'back' }` 关掉最上面那层（用原生 `dialog`、`popover` 的照抄 `templates/media/media/web/lang.js` 末尾那段，没装这个模板的看 github.com/guigulaoshi/cupcat 的同一路径）。
-- 对话里的电话号码、邮箱自动变成 `tel:`、`mailto:` 链接（`lib/agent/chat.js` 的 `phonesIn`、`mailsIn`，订单号、日期、代码里的不认，`test/chat-phones.test.mjs`）；页面里写 `tel:` 链接一律带 `target="_top"`，拨号由外壳交给系统（安卓只拉起拨号盘）；地址靠 Agent 照总规矩写成 Google 地图链接，安卓上直接进地图 App；页面里的外站链接（含地图）带 `target="_blank"`，框里直接打开的安卓拦不到。
-- 离线：用名字连进来的设备（手机、iPad，Tailscale 地址有正式证书；局域网 IP 的自签证书装不了）由 `web/sw.js` 把开过的页面和接口回应存一份，连不上电脑时拿存着的；生成型页面开过一次就把它那一页文件夹整个存下（`GET /api/offline/files`，不带视频）；对话页把最近打开的 12 段、每段最近 80 条记录存在这台设备上，再打开先画存着的；对话出了结果，外壳先取它最后 40 条（`web/shell.js` 的 `fetchAhead`）送进中栏或存进这台设备，内容到了左栏才亮黄点（最多等 6 秒），所以点过去一定是最新的；无痕对话不预取、一律不存（页面、接口、说过的话都不存，汇总接口里属于它的几条剔掉再存，草稿只放 `sessionStorage`，`test/sw-rules.test.mjs`、`test/ui-incognito.push.test.mjs`）；切到中栏时屏上还是旧的，顶边一条细进度条（`#syncbar`），取到就收；接推送带 `last=40` 只传末尾，不等「打开」回来就先接（`test/ui-chat-slow-switch.push.test.mjs`）；没变的不再问电脑、直接用存着的：平台页面和模板服务的脚本、样式照 `/api/tree` 的 `code`（文件指纹，外壳报给 `sw.js`）认，图标照地址里的 `?v=` 认，变了才重取（新加不变的图片，地址要带 `?v=`；接口数据照旧先问电脑，`test/sw-cache.push.test.mjs`）；离线缓存最多 1500 条或 400 MB，超了先删最早存的，对话没了它存着的跟着清。连没连上只看外壳的心跳（`GET /api/ping?probe=1`，绕过离线缓存）：平时 15 秒问一次，刚不通或离线时 1.2 秒一次，页面藏着不问；连续两次不通算离线，离线后通一次就算连上，判定结果发给离线缓存和各页；离线缓存自己不判定，只在拿了存货时提醒外壳马上问。外壳整页重载前先问对话页的 `catboxHolding`，有没转字的录音、没传完的附件、没发完的话就等。离线时顶上浮一条暗红小条「离线 · 显示的是 HH:mm 存下的内容」（点开「重试 / 换电脑」，换电脑只在安卓壳里有），右上角是离线的云，对话页输入框不发；连上了变绿「已连上」2 秒后收起。安卓壳存过离线版的一打开先开存着的那份（`?boot=1`，离线缓存不等、先拿存货），后台试连；本机桌面不注册（`test/ui-offline.push.test.mjs`、`test/ui-shell-offline.push.test.mjs`、`test/ui-chat-veil.push.test.mjs`）。真机验收要断网（飞行模式加关 Wi‑Fi）冷启动截屏，不只读 DOM。
-- 语音输入（`lib/term/voice.mjs`，对话服务的 `POST /api/voice`）：录音在电脑上离线识别，不传外面；先用 ffmpeg 转码，装了 Qwen3-ASR（工具清单的 `qwen3-asr`）就优先用它，第一次用时载入、闲 15 分钟释放内存；没装或出错退回 `whisper-cli`（模型在 `tools/whisper-ggml/`），都没有就提示缺什么；没听出内容就当没录过，不提示、不给重试和取消；麦克风开不了就说原因，不换成手机系统的语音输入（`test/voice-transcribe.test.mjs`、`test/ui-voice-offline.push.test.mjs`、`test/ui-voice-cancel.push.test.mjs`）。
-- 平台页面里的 Markdown 表格只有一套画法（`web/tables.js`，对话页和 `tabs/context/md.js` 共用）：短列不折行、长列给够宽，放不下在表格里左右滑，哪边还有内容哪边淡进蜂蜜黄（不放箭头和按钮），滑到头再滑一次才切栏（`test/ui-tables.push.test.mjs`）；平台新页面要画就用它；模板引用不到平台代码，页面自带的画法也要能左右滑看全。
-- 离线写作（电脑端 `core/sync.mjs`、`core/merge-text.mjs`，设备端 `web/outbox.js`，页面 `tabs/write/`）：能离线改的文稿由模板 `template.json` 的 `offline.docs`（`[{ path, name, also }]`，`also` 是同一份稿子可能放的别处）声明，手机、平板连着时预存；没网时能改稿、新建对话、说话，先写进设备的待交箱（安卓在 App 自己的目录、按电脑分，`Outbox.java`；别的用 IndexedDB），写进去才说存好，连上自动补交。
-  - 只比内容、不比时间；每次改动带唯一编号，重交不做第二遍；对话按 `chat.json` 的 `uid` 认，移动改名都找得到。电脑先把原件写进 `sync/inbox/` 再分诊：没分叉的直接落地；两边都改过的在对话的 `.catbox/sync/<编号>/` 留原稿、电脑版、离线版三份，正本不动，用户点了采用才写，能撤回。
-  - 按句三方比对：两边改的不是同一句就由平台拼好；同一句都改了的交给这段对话的 Agent，只许写 `merged.txt`，写完报 `POST /api/sync/merged`，平台核对有没有漏掉的改动；真矛盾照 `catbox-triage` 记待议。
-  - 别的服务也写这些文稿的，读一遍到写完之间用 `portable.mjs` 的 `withFileLock`；在外壳里打开的页面改这些文稿一律经 `window.top.catboxOutbox`，不自己另存一路。无痕对话不往设备上存。
-  - 测试：`test/sync.test.mjs`、`test/outbox.test.mjs`、`test/merge-text.test.mjs`、`test/ui-write.push.test.mjs`。
-- 手机和电脑多对多：一台电脑配几台手机（`lib/devices.mjs`），一台手机或桌面外壳也能配几台电脑：安卓壳按证书指纹各记一台的地址、配对、离线版和名字（电脑名来自 `lib/os.mjs` 的 `computerName`，经配对接口和 `/api/tree` 的 `computer` 报给客户端），配新电脑加进来不覆盖、切过去；外壳页在安卓壳里顶栏左边显示现在连的电脑名（刷新在顶栏右边），点开列出各台能换、移除、添加（通用桥 `host.list / host.use / host.remove / host.add`），离线小条和连不上的整屏页都能换电脑（`test/ui-hosts.test.mjs`）。桌面外壳（`app/hosts.mjs`、`app/main.mjs`）在 `userData/hosts.json` 记本机和已配对远端主机（含局域网自签证书指纹 TOFU），在「设置 › 连接 › 电脑」（以及顶部菜单栏「电脑」、断线页 `app/remote-fail.html` 与离线小条）切换、添加或移除；上次停在远端时下次打开直接连远端、不起本机服务，切回本机时按需起，退出只收在跑的本机服务、绝不碰远端；连远端时窗口标题标 `CatBox · <电脑名>` 并隔离本机专属能力（选本地目录、加载本机插件、上报网页登录）（`test/desktop-hosts.test.mjs`）。配过对的设备（手机、平板、网页版登录的浏览器）跟本机权限一样，没配对的一律挡住；只有 Google 授权要在电脑上点（授权完跳回电脑本机地址）。网页版固定密码在「设置 › 连接 › 网页版」（`tabs/settings/web-access.js`、`GET/POST /api/devices/web`）开关与重置，浏览器打开外网地址（`web/pair.html`、`GET /api/devices/auth-mode`、`POST /api/devices/login`，连错 5 次锁 1 分钟）输密码登录即发设备凭据并记入设备列表（`test/web-access.test.mjs`）。外网口 4502 按需开（`lib/site-gate.mjs`）：有配过对的设备、开着网页版、或有没过期的配对码才监听，都没有就关（`test/site-gate.test.mjs`）。
-- 慢网也要能用：外网口的文字类回应一律压缩，脚本、样式、图标带版本号、没变回 304（`lib/slim.mjs`，实时推送和分段取的不压）；`web/` 和对话页目录里的脚本、样式不在清单里也照发，新网页引用新文件时旧服务不回 404（`test/slow-net.test.mjs`）。图标的版本只跟图标文件走，全部重载（`/api/ui/reload` 不带 `id`）和重启都不让设备重下图标；判离线的心跳要留足慢网握手和排队的时间（`web/shell.js` 的 `PROBE_MS`），慢不当成断。
-- 数据类变动（待办、测试、提交、服务、设备、定时、技能等）经 `GET /api/events`（SSE）+ 局部 AJAX 原地热更新，不做轮询（外壳隔 30 秒兜底取一次左栏；看正在跑的东西的实时输出——运行详情、测试详情、集群——可以隔几秒取）；前端页面代码更新才走右上角手动刷新按钮。
-- 只有数据真变了才发事件：只读接口（取列表、取状态，连带的顺手检查也算）一律不发，否则页面收到事件来取、取了又发，就成死循环（`test/events-storm.test.mjs` 挨个调只读接口拦）；页面收到事件重画要排队，不同时画两遍。事件总线兜底：同一种 1 秒超过 10 次合成每秒一次，主服务日志记「事件风暴」。
-- 本文件只写现行做法，不写来历与历史；改规则直接替换旧段落。
-- 测试不靠定时：只等条件（页面状态、接口回应、事件、文件出现），不等时间；定时器驱动的代码注入假时钟或可控调度；「确认某事没发生」要等一个确定的信号再断言。超时只做失败兜底，撞上超时就是 bug（测试或代码），当场修；测完自己开的服务、子进程、定时器、连接都要收掉，不留残留句柄（`test/no-fixed-sleep.test.mjs` 拦所有按毫秒数的等待（轮询把等待和条件写在同一行循环里的除外）、吞掉错误又没写 `timeout` 的点击和等待，以及有根收尾钩子的文件里写在第一条测试之后的顶层 `await`）。
-- 修 bug 要有测试覆盖：已有测试能拦住这个问题就不用新加，拦不住就补一个（界面行为用无头浏览器写，共用 `test/_browser.mjs`）；确认撤掉修复时它会失败。实在没法自动测的（只在真机上出现等），在提交说明里写清楚怎么手动验证的。
-- 测试分四类，每类一个技能写怎么跑、出了问题怎么办（这几个和 `catbox-triage`、`catbox-restart` 不随公开版发布，没有就照本文件做；`skills/catbox-test-commit`、`catbox-test-push`、`catbox-test-optimize`、`catbox-test-user`）：提交、推送是自动跑的脚本（推送包含提交），优化、模拟是用户叫起才跑的 Agent 活，不自动跑。前三类跑完就停；模拟一直跑，到用户喊停或叫起时说的停止条件到了才停（条件照原话记进 `test-log.mjs --tier tester start --stop`，每开测一项前自己查，看门狗推它时也带上）。各测各的（平台、配了 `test` 的模板各有自己的提交、推送）。「开发 › 代码」的测试是一框几排：猫窝四排（提交、推送、优化、模拟），配了测试的模板两排（提交、推送）；框顶标题「测试」；每排显示最近一次结果，正在跑的显示进度（提交、推送记在数据目录的 `tests-live.json`，跑完摘掉；优化、模拟用 `bin/test-log.mjs --tier review|tester now` 记进本次运行）；猫窝的推送排显示未推送且待测的提交数，点「推送」在外壳弹窗里按时间倒序滚动加载推送档的全部留存记录。测试框与推送历史在标题行显示记录数、未通过整档测试的推送数和上次整档测试后的新增提交数（提交数按当前分支里的提交时间统计，未测推送按本机当前分支的上游引用日志统计）；「提交历史」标题行显示提交总数与未推送数。优化、模拟的标题行与弹窗按各自上一次完成时间统计新增提交数，最近结果、柱子悬停与运行详情显示该次挑出的问题数；单独运行的长程脚本归入模拟历史并标「自动验收」，模拟标题以最近一轮手工检查为准。点其他档名或推送历史里的「测些什么」在外壳弹窗里看这一类测些什么（`tabs/dev/tier.html`：提交、推送列包含的测试文件和上次各花多久、各项检查，优化、模拟照各自技能里列了条目的几节），一根柱子一次，点开看对应运行详情（`tabs/dev/run.html`：没过的、各步、找到的问题）（`test/ui-test-tiers.test.mjs`）。结果记在数据目录的 `dev-tests.json` / `push-tests.json` / `review-tests.json`（优化） / `release-tests.json`（模拟），模板的记在 `dev-tests/<模板>.json`，改了自动刷新；优化、模拟跑着没收尾、负责的对话却停住了，主服务推它接着做（`core/bg-resume.mjs` 的看门狗：停住一分钟推一次，隔 5 分钟再推，最多 3 次）：
-  1. **提交**（`npm test`，`bin/test.mjs`）：只测重要的，平台核心那批（`test/*.test.mjs`）两分钟以内；按上次各文件的耗时从长到短排着跑。跑完再跑这次改动碰到的推送档测试（`*.push.test.mjs` 里跑到过改动的那几行的，对照表 `test-touch.json` 由推送档记），这部分不计时。核心那批一次 `node --test` 一起跑、整轮共用一个无头浏览器（`CATBOX_PW_WS`），不带覆盖率；超过 130 秒（看最近三次机器不忙时跑的中位数：开跑时一分钟负载不超过 CPU 数，别的对话也在跑东西时不算）就当场优化到 120 秒以下：把慢的改快，或把不重要的挪进 `*.push.test.mjs`，降档写进提交说明。模板的提交档是 `template.json` 的 `test.command`（`node bin/test.mjs --template <模板>`）。工作树里半路跑的提交档不直接写进 `main` 的测试柱状图（失败的不记，通过的先暂存到 `dev-tests-pending.json`，连同分支改动的补丁指纹）；`worktree-done.mjs` 合回前按改动范围自动跑（改了 `platform/`、`skills/`、`.githooks/` 或根上的 `AGENTS.md`、`DESIGN.md` 跑平台的，范围在 `core/test-plan.mjs` 的 `PLATFORM_COVER`；改了哪个配了 `test` 的模板跑哪个的，改到它提交档不含的测试文件也先跑一遍；这份改动已经全过的不重跑，无冲突 `git rebase main` 后也不重跑），没过不合，合回 `main` 后才入主记录；改平台不跑模板的，改模板不跑平台的。
-  2. **推送**（`npm run test:push`，`bin/push-test.mjs`）：提交档（已全过的不重跑）＋全部推送档自动测试（`bin/test.mjs --push`，顺带更新对照表）＋各模板的推送档（`test.push`，没写同 `test.command`）＋ Windows 实机（`runtime/release/windows.json` 配的那台：把这份代码导一份，各仓库的测试在那台上再跑一遍，过了就用 `bin/win-deploy.mjs` 把那台装着的猫窝、模板、技能和 CupCat 换成这份，等它的对话空下来再重启；没配跳过，连不上算没过），只有自动测试。推私有总仓库时 `.githooks/pre-push` 自动跑（`setup.mjs` 设好 `core.hooksPath`；平台和模板代码都是整档全过的那份就直接放行），没过不让推。不设时长上限，不自动优化。
-  3. **优化**（`catbox-test-optimize` 技能）：用户叫起才跑，做系统性优化——不光修已暴露的问题，也主动排查并解决潜在问题，覆盖文档、架构、代码、测试四个维度；AI 按三步走：先审规范（精炼、一致、去过时与判例），再对齐规范和代码（补齐未落地规则、架构边界与缺失测试守卫），最后审代码（潜在与确定的 bug、架构解耦、安全漏洞、个人信息与密钥，含英文界面巡检和攻击测试 `bin/export-checks.mjs`）；三步做完就停。
-  4. **模拟**（`catbox-test-user` 技能）：用户叫起才跑，一直做到用户喊停或用户说的停止条件到了：AI 当人类测试员，用真 Agent、真设备组合，正常用、乱着用、换着法子用，截图细看找问题（含长程脚本 `npm run test:release`、新装与升级、设备两两互测、模板、快捷回复判定、真手机性能）。新加跨设备、真 Agent 链路、起停相关的功能，往 `test/release/` 补一条。
-  另有**导出**（`bin/export-review.mjs`，`catbox-export` 技能第 4 步）：每次导出公开仓库就跑，导到本机后紧接着审导出的这一份（只看会发出去的文件）：不该带的文件、本机路径与凭据、私人词、密钥扫描（gitleaks、trufflehog）、逐文件审查、导出仓库自测、Windows 实机自测（经 SSH 搬到 `runtime/release/windows.json` 配的 Windows 电脑上照新用户签出的样子再跑一遍自带测试，`bin/win-check.mjs`，没配跳过；`test/win-check.test.mjs`）、上线仓库历史，整轮全过且测的是现在这份代码才能上线。结果记在数据目录的 `export-tests.json`，只在 `chat.json` 写了 `"tests": ["export"]` 的对话「开发 › 代码」里显示（`TEST_TIERS` 里 `scoped` 的档），猫窝的测试框不列（`test/features-dev.test.mjs`、`test/export-review.test.mjs`）。上线用 `bin/release.mjs`（技能第 6 步）：`export` 锁住一个提交在独立工作树里导出并跑这一档，`publish --yes` 提交、先合线上有本机没有的提交（`core/release.mjs` 的 `prepareClone`，同一处都改了停下报冲突）、打标签、推送、建 Release、从 GitHub 全新克隆复查；公开仓库的本机克隆固定在 `runtime/oss/<仓库>`，导出测试默认也导到这；桌面发行包的外壳程序也取自导出的这份，不用本机 `app/`；各仓库本机导出克隆和线上到哪一版、距上次发布与各仓相对 `main` 的落后提交数、以及各仓 open Issue / PR / 失败 CI 需关注项由 `core/release.mjs` 算，`GET /api/dev/release` 给「发布」页，导出档与弹窗同步显示距上次推送新增提交数（`test/release-status.test.mjs`）。
-  优化、模拟两类都是：不用拍板的确定问题一律当场修掉合回，只有需要用户拍板或客观解决不了的才照 `skills/catbox-triage` 记待议。
-- 改完必跑 `npm test`（结果自动写入「开发」，合回时 `worktree-done.mjs` 也会补跑没测过的）；改到界面/外壳（`web/`、`tabs/`、`lib/agent/chat.*`、`app/`、`android/`）或真实服务链路，须在试用版（`bin/staging.mjs`）后台静默 E2E 验证后再合 `main`。
-- 安卓打包、安装到手机/模拟器、配对与 WebView 验收统一按 `catbox-android-deploy` 技能执行。
+- 界面不写操作说明或状态解释的小字；新加中文界面文案同步补进 `web/i18n.js`（用户内容元素标 `translate="no"`）。
+- 没有全局默认 Agent：用哪个 Agent、模型、强度只记在各段对话上。待办、定时、跨对话和平台代某段对话发起的调用一律用那段的；新加要叫 Agent 的功能先说清替哪段对话叫（`talks.ownAgent`）。
+- **先问再收**：平台自己发起的收和重起对话，一律先问 `GET /api/chat/waiting`，这段还在后台等着就先不动，等完了再做。
+- 后台一直跑的一律经 `bin/catbox-run.mjs`，要跨过对话收掉还活着的长任务也是。
+- **后台出错不许静悄悄**：没人在旁边看着时出的问题一律经 `alerts.report` 告诉用户，新加的后台活照此接上；脚本出错要让退出码不是 0，别只写日志照样算成功。
+- 数据类变动（待办、测试、提交、服务、设备、定时、技能等）经 `GET /api/events`（SSE）+ 局部 AJAX 原地热更新，不做轮询（外壳隔 30 秒兜底取一次左栏；看正在跑的东西的实时输出可以隔几秒取）；前端页面代码更新才走右上角手动刷新按钮。汇总下级对话数据的页面听外壳广播的 `chats`（对话归档、恢复、移动、改名、新建后才发，`web/shell.js` 的 `tellShape`）整份重取；`tree` 事件忙闲一变就发，不拿它重取。
+- 只有数据真变了才发事件：只读接口（连带的顺手检查也算）一律不发，否则页面收到就取、取了又发，成死循环；页面收到事件重画要排队，不同时画两遍。事件总线兜底：同一种 1 秒超过 10 次合成每秒一次，主服务日志记「事件风暴」。
+
+## 数据放哪
+
+三层划分见总规范「数据三层」。平台自己的落点：
+
+- **个人数据** `chats/.catbox/`（`core/personal.mjs`，随快照走）：对话清单 `roots.json`；用户自己选的设置（`SETTINGS`：皮肤和界面语言 `theme.json`、Agent 设置 `agents.json`、置顶 `pins.json`）；每段对话选的 Agent、模型强度、生图用哪家 `chat-models.json`；归档 `archived/`；已没了的对话的聊天记录 `history/`；备份统计 `backup-stats.json`。新加用户自己选的设置写进这里并登记进 `SETTINGS`。
+- **运行态** `~/CatBox/runtime/`：`chats.json`（会话编号等；里面另留一份选的模型只为退回旧版能用）、`devices.json`、`hidden-*.json`、`procs.json`、`seen.json`、`catbox.sqlite3`、`logs/`、`schedules/`、`handoffs/`、`uploads/`。
+- `platform/` 只放程序；猫窝自己的对话数据在 `chats/猫窝/`。
+- 搬数据的升级要能退回旧版再升回来不丢（老名字、老位置起来时自动搬，搬过留标记如 `settings-moved.json`，旧版那阵子改的并进来）；端口上已有一份主服务时不搬。试用版和测试的个人数据目录跟着 `CATBOX_HOME`。
+
+## 跨系统
+
+Mac / Linux / Windows 都要能用（`test/portable.test.mjs`、`test/os.test.mjs` 拦）。
+
+- 先找几边都能跑的同一套办法；实在没有才按系统分叉，分叉只写在兼容层，各系统的那几行放在一起。查系统信息的命令（进程表、端口）慢且会超时：拿空了当「不知道」不当「没有」，一轮里共用一份，别反复起。
+- 兼容层分两层：`lib/portable.mjs` 不依赖仓库里任何文件，管是不是 Windows（`IS_WIN`）、PATH 叫什么（`pathKey`）、找命令（`which`）、起命令（`command`：`npm` 这类 `.cmd` 经 `cmd.exe` 起，带 `& | < > ^ % "` 的参数直接报错）、起 Python（`python`、`venvPython`）；`lib/os.mjs` 在它之上管跑 shell 命令（Windows 用 Git bash）、补 PATH、收进程树、查端口、系统通知、软链目录、插电不睡。平台代码调 `lib/os.mjs`，别处不直接写 `/bin/zsh`、`lsof`、`ps`、`osascript`、`process.kill(-pid)`；桌面外壳自己的系统差别只在 `app/os-shell.mjs`。
+- 模板和技能要导成独立仓库，不能引用平台：用拷进自己目录的那份 `portable.mjs`（位置登记在 `lib/portable.json`，改了源头跑 `node platform/bin/portable-sync.mjs`；拷贝跟源头不一样、拷了没人 import 都会被测试拦）。新模板要用先加进清单再同步，不用了就从清单去掉并删拷贝。缺的系统差别先加进 `lib/portable.mjs` 再用，不在模板里另写一份。
+- 写代码和测试时：
+  - 拼路径用 `path.join`，比路径先统一分隔符；认真实路径用 `realpathSync.native` 或 `fs/promises` 的 `realpath`（不带 `native` 的不展开 Windows 的 8.3 短名；只有拿 `process.argv[1]` 判断入口的除外）。
+  - 文件内容比较不靠换行（Windows 的 Git 签出成 CRLF；测试建的仓库要比内容就设 `core.autocrlf=false`）；子进程输出按 UTF-8 读（Python 照 `test/python-utf8.test.mjs` 的写法）。
+  - `package.json` 的脚本不用 `$(…)`、管道接 `grep`、`rm -rf` 这类只有 Unix shell 认的写法（要挑文件写成 Node 小脚本）；`node --test` 都带 `--test-timeout`，也不只给目录（Node 22 不认）；只支持某些系统的包在 `package.json` 写 `os`。
+  - 测试缺工具（浏览器、Python 库、ffmpeg）要跳过并写明原因，不能卡住：起了本地服务再起浏览器失败时先关服务。
+- PowerShell 一律 UTF-8：起命令用 `psArgs(脚本)`，不拼 `-Command "…"`（外面再套一层 shell 会先把 `$变量` 展开掉）；落成 `.ps1` 用 `ps1File(脚本)`，`param(…)` 留在第一句；PowerShell 5.1 里不用 `>`、`*>` 写文件（写出来是 UTF-16），用 `Out-File -Encoding utf8`。
+- 只在 Windows 上才暴露的问题：在 `test/windows-only.test.mjs` 照原样造出那个场景，别的系统跳过；新加的先在实机上确认旧代码会挂、新代码能过。推送和导出自动在 Windows 实机上跑，中途要单独验跑 `node platform/bin/win-check.mjs <仓库目录...>`；GitHub 的 Windows CI 只跑一部分、没有浏览器，不能代替实机。
+
+## 测试
+
+- 测试不靠定时：只等条件（页面状态、接口回应、事件、文件出现），不等时间；定时器驱动的代码注入假时钟或可控调度；「确认某事没发生」要等一个确定的信号再断言。超时只做失败兜底，撞上超时就是 bug，当场修；测完自己开的服务、子进程、定时器、连接都要收掉（`test/no-fixed-sleep.test.mjs` 拦按毫秒数的等待（轮询把等待和条件写在同一行循环里的除外）、吞掉错误又没写 `timeout` 的点击和等待，以及有根收尾钩子的文件里写在第一条测试之后的顶层 `await`）。
+- 修 bug 要有测试覆盖：已有测试拦不住就补一个（界面行为用无头浏览器写，共用 `test/_browser.mjs`），确认撤掉修复时它会失败；实在没法自动测的，在提交说明里写清楚怎么手动验证的。
+- **测试分四类**，每类一个技能写怎么跑、出了问题怎么办（`skills/catbox-test-commit`、`catbox-test-push`、`catbox-test-optimize`、`catbox-test-user`；这几个和 `catbox-triage`、`catbox-restart` 不随公开版发布，没有就照本文件和 `docs/testing.md` 做）：
+  1. **提交**（`npm test`）：改完必跑，合回时 `worktree-done.mjs` 也会补跑没测过的。只测重要的，平台核心那批（`test/*.test.mjs`）两分钟以内；超过 130 秒就当场优化到 120 秒以下：把慢的改快，或把不重要的挪进 `*.push.test.mjs`，降档写进提交说明。改平台不跑模板的，改模板不跑平台的。
+  2. **推送**（`npm run test:push`）：提交档加全部 `*.push.test.mjs`、各模板的推送档和 Windows 实机，推私有总仓库前钩子自动跑，没过不让推；不设时长上限，不自动优化。
+  3. **优化**、4. **模拟**：用户叫起才跑的 Agent 活，不自动跑；不用拍板的确定问题当场修掉合回，只有要用户拍板或客观解决不了的才照 `skills/catbox-triage` 记待议。优化做完就停；模拟一直跑，到用户喊停或叫起时说的停止条件到了才停。
+
+  另有**导出**档：每次导出公开仓库就跑，全过才能上线，见 `docs/release.md`。
+
+## 开发、试用与上线
+
+正式版固定运行在 `~/CatBox/platform/`（`main` 分支，端口 4500/4501），严禁直接在正式版上试改：
+
+1. 在 `~/CatBox` 开工作树：`git worktree add .worktrees/<名> -b <名>`。
+2. 测试、调试一律在自动测试的临时目录或试用版里做，不在正式版里建、改、删对话或发消息；实在只能在正式版上测的，先说清会动什么，用完还原。从快到慢，前一步过了才做下一步：
+   - 跑这次改动相关的测试文件（`CATBOX_TEST=1 node --test <文件>`）。
+   - 在工作树 `platform/` 跑 `node bin/staging.mjs` 起一套试用版走一遍；改到界面、外壳（`web/`、`tabs/`、`lib/agent/chat.*`、`app/`、`android/`）或真实服务链路的，必须在这里后台静默 E2E 验过再合。对话、数据、端口全是临时的，放好各种状态的示例；Agent 默认是假的（`bin/fake-agent`，话里写「慢 / 问 / 错」演忙、等回答、出错），真要真 Agent 加 `--real-agent`（花额度）；只在真数据上才出现的问题用 `--copy <对话编号>` 复制进来查，只读原件；只换代码重启加 `--keep`。每个工作树各一套，端口从 4510 起找空的，`info` 给地址；记在起它的对话名下，对话闲 15 分钟平台自动收，用完 `stop`（连数据一起删）。要试 Mac 壳跑 `scripts/staging.sh shell`（默认无头，看窗口加 `CATBOX_HEADLESS=0`），不要自己起 Electron。
+   - 改到手机的，在模拟器或真手机上装「猫窝测试」（`scripts/build-android.sh --staging <设备号>`，连上面那套试用版，跟正式 App 并排，互不相碰；用完 `--staging-off` 卸掉）。
+   - 试用版的数据、对话落在正式版的 `runtime/`、`chats/` 里时两个服务都不让起（`lib/isolate.mjs`）。
+3. `npm test` 与 E2E 通过后提交，跑 `node ~/CatBox/platform/bin/worktree-done.mjs <名>`：合回 `main`（`main` 有新提交且无冲突时自动 `rebase`，不重跑已跑过的提交档；有冲突才停下解冲突重测）、停这份试用版连同外壳、收掉还在工作树里跑的进程、删工作树与分支。
+4. 合回后马上按改动范围让正式版生效（网页一合回就是新的，服务不重启就是新网页配旧服务；`worktree-done.mjs` 最后会写明要跑哪条）：
+   - `web/`、`tabs/` 前端：外壳右上角刷新钮亮起，点了换新。`lib/agent/chat.*`、`lib/term/` 前端：开着的对话页空下来（没在打字、没有正在发的、没在录音）自动换成新的，藏着的切过去时换。都不用重启。
+   - `server.mjs`、`core/`、`lib/`：`scripts/start.sh main`（不断对话）。
+   - `lib/agent/`、`lib/term/` 服务端、`chat-server.mjs` 和它直接间接引到的文件：`scripts/start.sh all --wait`（会收掉在线对话，等它们空下来；在对话里怎么选、怎么跑照 `skills/catbox-restart`）。
+   - `app/`、标志：`node scripts/build-app.mjs`，打包完请用户自己退出再打开（退出会停掉全部服务、断开所有对话；命令行里不在对话中时可用 `scripts/reopen-app.sh`，旧的没退出就报错）。Windows 外壳开着时文件被占、换不了（退出码 3），退出外壳再打。
 
 ## 目录速查
 
@@ -48,87 +138,10 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 |---|---|
 | `server.mjs` / `lib/server.mjs` | 主服务：本机 `127.0.0.1:4500`，外网配对设备 `https://<主机>:4502`（含 `/svc/<端口>/` 同源反代） |
 | `chat-server.mjs` | 独立对话服务（`4501`，仅本机），经主服务 `/term/` 转发 |
-| `lib/` | 平台无对话耦合层：`agent/`（驱动/会话/交接/换 Agent/额度/对话页）、`term/`、`devices.mjs`、`svc-proxy.mjs`、`tls.mjs` |
-| `core/` | `tree.mjs`（对话树与模板加载）、`chats.mjs`（会话）、`relay.mjs`（跨对话通信）、`activity.mjs`（后台忙与等待的单一事实来源）、`waiting.mjs`（后台等待与运行详情）、`hotplug.mjs`（MCP/技能热重载）、`ui-watch.mjs`（静态 UI 监测）、`tokens.mjs`（SQLite 用量库）、`schedules.mjs`、`button-jobs.mjs`（按钮任务）、`maintenance.mjs`（维护服务）、`agent-versions.mjs`（Agent 版本缓存）、`self-update.mjs`（猫窝自己的新版本）、`phone-notify.mjs`（手机通知的内容）、`locks.mjs`、`alerts.mjs`、`notices.mjs`（平台留痕）、`bg-resume.mjs`、`crash-guard.mjs`、`limits.mjs`（额度用完处理）、`sync.mjs` / `merge-text.mjs`（离线写作同步与三方合并）、`snapshot-plan.mjs`（快照范围与保留规则）、`recycle.mjs`（归档与恢复）、`connections.mjs` / `google-auth.mjs` / `gmail.mjs`（平台级连接与 Google/Gmail 授权）、`export-review.mjs`（导出审查）、`release.mjs`、`procs.mjs`（模板声明的按需服务）、`runs.mjs`（临时进程与没人认领的清扫）、`files.mjs`、`inventory.mjs`、`skills.mjs`、`drive.mjs`、`theme.mjs`、`dev.mjs` |
-| `web/` & `tabs/` | 外壳页（`shell.*`、`i18n.js`、`logo.svg`）与「系统」各页签（`settings/`、`context/`、`tokens/`、`inventory/`、`dev/`），以及归档（`trash/`）、等服务（`wait/`）、看文件（`file/`）、缺工具（`need/`）、离线写稿与合稿（`write/`） |
-| `app/` & `android/` | 桌面 Electron 外壳（Mac、Windows 共用 `app/main.mjs`，系统差别只在 `app/os-shell.mjs`；`scripts/build-app.mjs` 打本机版：Mac → `~/Applications/CatBox.app`，Windows → `%LOCALAPPDATA%\Programs\CatBox\CatBox.exe` 加开始菜单与桌面快捷方式；`scripts/build-release-app.mjs` 打零依赖自包含桌面发行版 `CatBox-macOS-arm64.dmg` 与 `CatBox-Windows-x64.zip`，内置导出平台代码并复用 `ELECTRON_RUN_AS_NODE=1`；`setup.mjs` 装完自动打并打开）与 Android 原生 WebView 外壳（`scripts/build-android.sh`）；桌面外壳只把 `app/` 打进 `app.asar`，里面的程序只能引 `app/` 里的文件、node 自带模块、`electron` 和 `app/package.json` 的 `dependencies`，要用平台里的代码就在 `app/` 里自带一份（`test/build-app.test.mjs` 拦） |
-| `bin/` | `catbox-run.mjs`（Agent 起后台进程的唯一入口）、`lock.mjs`（独占一个资源跑一条命令）、`worktree-done.mjs`（工作树收工）、`down.mjs`（猫窝收工：全部进程收掉）、`chat-migrate.mjs`（对话 `chat.json` 迁移）、`start.mjs`、`setup.mjs`、`snapshot.mjs`（快照备份与恢复）、`tools.mjs`（外部工具）、`test-log.mjs`（优化、模拟的进度记录）等命令行 |
-| `scripts/` | `start.sh`（Mac 命令行起停正式服务，补好 PATH 转给跨平台的 `bin/start.mjs`：`restart`（= `boot`，全部收掉再起）、`stop`、`main`、`all [--wait\|--force]`、`fresh`、`down`；起停前的判断在 `lib/start-plan.mjs`；Mac 上外壳开着时新服务由外壳起，`lib/start-desk.mjs` 递条子，辅助功能和屏幕录制权限才归 CatBox）、`staging.sh`（试用版的 Mac 入口，做法在 `bin/staging.mjs`；`shell` 起试用外壳、`stop` 连外壳一起停）、`reopen-app.sh`、`export-oss.sh`（导出前的拆分、隐私、许可、界面与新用户验收照 `skills/catbox-export`） |
-| `~/CatBox/runtime/` | 运行时数据：`chats.json`、`agents.json`、`devices.json`、`procs.json`、`seen.json`、`theme.json`、`catbox.sqlite3`、`logs/`、`schedules/`、`handoffs/`、`uploads/`（对话清单、归档的对话、已没了的对话的档案在 `chats/.catbox/`） |
-
-## 开发、试用与上线
-
-正式版固定运行在 `~/CatBox/platform/`（`main` 分支，端口 4500/4501），严禁直接在正式版上试改：
-
-1. 在 `~/CatBox` 开工作树：`git worktree add .worktrees/<名> -b <名>`。
-2. 测试、调试一律在自动测试的临时目录或试用版里做，不在正式版里建、改、删对话或发消息。从快到慢，前一步过了才做下一步：
-   - 跑这次改动相关的测试文件（`CATBOX_TEST=1 node --test <文件>`）。
-   - 在工作树 `platform/` 跑 `node bin/staging.mjs` 起一套试用版走一遍（Mac 也可 `scripts/staging.sh`）：对话、数据、端口全是临时的，放好在忙、没看、等回答、出错、有下级、长列表的示例；Agent 默认是假的（`bin/fake-agent`，话里写「慢 / 问 / 错」演忙、等回答、出错），真要真 Agent 加 `--real-agent`（花额度）；只在真数据上才出现的问题用 `--copy <对话编号>` 复制进来查，只读原件；只换代码重启加 `--keep`。每个工作树各一套，端口从 4510 起找空的，`info` 给地址；记在起它的对话名下，对话闲 15 分钟平台自动收，用完 `stop`（连数据一起删）。要试 Mac 壳跑 `scripts/staging.sh shell`（默认无头，看窗口加 `CATBOX_HEADLESS=0`），不要自己 `nohup` 起 Electron。
-   - 改到手机的，在模拟器或真手机上装「猫窝测试」（`scripts/build-android.sh --staging <设备号>`，连上面那套试用版，跟正式 App 并排，互不相碰；用完 `--staging-off` 卸掉）。
-   - 试用版的数据、对话落在正式版的 `runtime/`、`chats/` 里时两个服务都不让起（`lib/isolate.mjs`、`test/staging.test.mjs`）。实在只能在正式版上测的，先说清会动什么，用完还原。
-3. `npm test` 与 E2E 通过后提交，跑 `node ~/CatBox/platform/bin/worktree-done.mjs <名>`：合回 `main`（`main` 有新提交且无冲突时自动 `rebase` 直接合回，不重跑已跑过的提交档；有冲突才停下解冲突重测）、停这份试用版连同外壳、收掉还在工作树里跑的进程、删工作树与分支。
-4. 合回后马上按改动范围让正式版生效（网页一合回就是新的，服务不重启就是新网页配旧服务；`worktree-done.mjs` 最后会写明要跑哪条）：
-   - `web/`、`tabs/` 前端：外壳右上角刷新钮亮起，点了换新。`lib/agent/chat.*`、`lib/term/` 前端：开着的对话页空下来（没在打字、没有正在发的、没在录音）自动换成新的，藏着的切过去时换（`test/ui-chat-autoreload.push.test.mjs`）。都不用重启。
-   - `server.mjs`、`core/`、`lib/server.mjs`：`scripts/start.sh main`（不断对话）。
-   - `lib/agent/`、`lib/term/` 服务端、`chat-server.mjs`：`scripts/start.sh all`（会收掉在线对话：默认有对话在干活或在后台等着就不重启、退出码 1，`--wait` 等它们空下来（最多 10 分钟；在对话里发起的不等发起的那段自己），`--force` 直接重启；在对话里怎么选、怎么跑照 `skills/catbox-restart`）。
-   - 用户那边：退出桌面外壳（Mac 菜单、Windows 托盘右键）就收工（`scripts/start.sh down` → `bin/down.mjs`）：对话服务连同 Agent、主服务、按需服务（`procs.json` 的进程号加各模板 `services` 端口上在听的）、临时进程、试用版、没人认领的残留和无头模拟器全部停掉，手机、平板连着也照停，定时任务不跑。CatBox 在不在只看主服务；外壳是唯一的「退出」入口，主服务不因外壳不在自己收（崩了没收的，下次打开先收一遍）。退出前外壳问 `GET /api/procs/quit`：有对话在干活、或对话的 `busy` 地址说在忙（直播、导出），弹窗列出来问「退出 / 取消」，确认了照样全停；停的时候正在干活的对话记进对话服务运行目录的 `interrupted.json`，下次对话服务起来报给主服务（`POST /api/chat/resume`），主服务挨个在后台打开，打开时提示被打断过，被打断时排着没发的几句照发、没有就发「接着做。」（这次停服务就是它在对话里发起的，改发「已经重启好了，不要再重启」，`run/restart-by.json` 记是哪段发起的），起停脚本起的服务不带调用方对话的变量，一天以上的不接；这一轮已经说完、只在后台等着的对话（后台命令、Monitor、工作流、后台子 Agent、定好的回来时间）由主服务另外接上（`core/bg-resume.mjs`）：每 30 秒把各对话在后台等什么连同当时的对话服务（`term.json` 的 `boot`，兼容旧版 `token`）记进 `runtime/bg-waiting.json`，发现对话服务换了，就给记录里的对话发一句写明停了什么、让它查做到哪接着做完（只重启主服务不发，发不出去下一圈再发，一天以上的不接）；同时 `pendingWakes` 兜底检查 Antigravity（`agy acp`）后台任务或子 Agent 完成写入通知但满 15 秒仍空闲未自动续跑的会话，自动发句唤醒并按时间戳去重（`test/bg-resume.test.mjs`）；试用版和无头外壳退出不收正式版。打开外壳先收一遍再全新起两个（`bin/start.mjs boot`，窗口停在「正在启动」等它起好），所以出了问题退出重开就好。菜单「显示 › 重启服务（等对话空下来）」不退出也能换新代码；输出记在外壳数据目录的 `restart.log`。
-   - `app/`、标志：`node scripts/build-app.mjs` ，打包完请用户自己退出再打开（退出会停掉全部服务、断开所有对话，有对话在干活时外壳会弹窗问；命令行里不在对话中时可用 `scripts/reopen-app.sh`，旧的没退出就报错）。Windows 外壳开着时文件被占、换不了（退出码 3），退出外壳再打。
-
-## 对话树与 `template.json` 契约
-
-- 三个概念：**模板（Template）**、**对话（Chat）**、**页面（Tab）**。一段对话 = 一个目录，只来自一个模板（不拼多个模板），页面固定；不选模板就是空对话。
-- 靠 `.catbox/chat.json`（`{ id, template?, name?, icon?, backup?, tabs? }`，`icon` 是这段对话自己的图标（相对对话目录，盖过模板的），`tabs` 是这段对话在模板之外自己加的页，手改后调 `POST /api/ui/reload` 带 `{ id }`，外壳重画左栏和右栏页签）认对话：直接子目录或上级 `childrenIn` 子目录里带它的自动挂上，普通文件夹不深翻；层数不限（从最上层往下最多 8 级），编号是一路 `id` 用点连起来，文件夹改名不变。左栏支持拖拽上下排序与跨层级改变从属关系（`POST /api/tree/move`、`core/tree.mjs` 的 `move()`，严格校验层数上限、自身/后代与模板 `requires`/`limit`，跨级先查清楚再动、中途出错全部还原；编号变了，凡是按编号记着的（会话、临时进程、待办、定时、用量、置顶、已读、额度）由 `server.mjs` 的 `remapIds` 一起改，新加按编号存的数据要接进去，设备上存的照 `/api/tree` 的 `renamed` 搬（`web/shell.js` 的 `adoptRenamed`）；正在干活或后台还在等的不能移；移入无痕对话连下级一起变无痕，再移出来也还是无痕，`test/tree-move.test.mjs`、`test/tree-move-data.test.mjs`）。现有对话迁移用 `bin/chat-migrate.mjs`（默认空跑，`--write` 真写、`--undo` 回退）。左栏通过「归档」移出对话，需要时在归档区恢复；清聊天在对话里打 `/clear`。顶层记在 `chats/.catbox/roots.json`（支持相对 `~/CatBox` 路径），「猫窝」固定置顶、不能改名删除；它的对话目录是 `chats/猫窝/`（`.catbox` 个人数据、Agent 干活的地方、下级对话都在这，不进库），清单 `catbox.json` 和系统页跟着平台代码走，`platform/` 只放程序。
-- `templates/<名>/template.json` 常用字段：`name`、`description`、`welcome`（对话列表接口的欢迎说明，英文写在 `en.welcome`，没写用 `description`）、`icon`、`iconMotion`（左栏图标动法）、`tabs`（`[{ id, name, description, url|file, empty?, keep?, mobile? }]`，`description` 一句话写这页干什么、显示在「简介」里，英文写在 `en`（`{ name, description, tabs: { <页编号>: { name, description } } }`，界面切英文时模板名、页面名和说明跟着换，`npm test` 拦下缺英文的），`file` 型必须带 `empty` 默认空白页）、`services`（`[{ name, command?, cwd?, port, idle?, auto? }]`，有 `command` 与 `port` 默认按需起停、闲 `idle` 分钟睡；服务里找平台地址按 `CATBOX_API`、`CATBOX_PORT`、4500 的顺序）、`requires`（需要的上级模板：一个编号，或几种上级都行时写一组）、`requiresTemplates`（代码里要用到的别的模板：引用了别的模板的程序就必须写，没装齐建不了对话，导出清单也要带上）、`suggests`（推荐的下级模板，在「+ 新对话」里排在空白对话后面；上级有 `childrenIn` 时只有推荐的建进那个子目录）、`childrenIn`（下级对话子目录，如 `items`）、`limit`（同一上级下最多几份，`1` = 只能一份，满了显示「打开」）、`dirs`（新建时自动建的子目录）、`connections`、`requiresSkills`、`backup`（`{ keep: [...] }`，`.local/` 里不可再生的，见「备份与换电脑」）、`requiresTools`（要的外部工具，编号在 `platform/tools.json`；`["ffmpeg", { "id": "chrome", "optional": true }]`，必须的没装时外壳先把这段对话的页换成「需要工具」页）、`test`（`{ command, push?, cwd }`，提交档和推送档的命令）、`busy`（本机地址，返回 `{ live: true }` 或 `{ busy: true }` 就算在忙：不停服务，退出前先问）、`app`（桌面外壳进程里挂的程序，导出 `setup(ctx)`，`ctx` 见 `app/main.mjs`）、`list`（列下级的命令，输出 JSON，可带分组）、`groups`（分组的先后）、`inventory`（列文件清单的命令，输出 JSON）、`offline`（见离线写作那条）；页里写 `mobile: false` 的手机上不显示。
-- **欢迎区**：猫窝首页和有公开版的模板在空对话中显示欢迎区，本地版和公开版共用 `web/chat-welcome.json`，显示介绍和快捷操作，有标志、详情、仓库地址的也显示；聊过一句就收起，读的时候转圈、没读到下次连上再读；快捷操作带 `template` 的直接新建对话，没装这个模板时把安装的话填进输入框，其余只把文字填进输入框、不替用户发（`test/ui-chat-welcome.push.test.mjs`），英文文案在 `web/i18n.js`。推荐项可用 `project` 引用另一组欢迎区配置的标志和仓库地址，推荐用的缩略图随平台提供，装了模板的对话优先显示左栏用的图标。对话可在 `.catbox/chat.json` 中用 `welcomeKey` 选择共用文案。没有匹配文案的对话直接显示输入框。
-- **左栏图标**：每一层对话名字左边都显示模板图标（各层一样大；没模板、自己也没写 `icon` 的是空纸箱 `web/cat-default.svg`）；分组草稿、定时、发布中、已发布在图标右下角挂角标（铅笔 / 钟 / 上箭头 / 对勾，`web/shell.js` 的 `GROUP_BADGES`），别的分组是这一行最右边的小字。模板图标画模板本身是什么（旅游就画旅行箱），不用盒子；可以带一点猫的元素点题（旅行箱上冒出两只猫耳朵），主体仍是模板本身，各模板同一套画风。图标素材只放一份：模板页面、服务、App 图标要显示这段对话的图标，引用 `/api/chat/icon?id=<对话>`（跳到左栏用的那份）或直接读模板的 `icon.svg`（软链也行），不另拷一份。
-- **前台 / 后台状态条与运行详情**：所有后台忙与等待统一由 `core/activity.mjs` 作为单一事实来源汇总（合并进程树、实时测试、独享锁排队及 `claim/release` 主动登记的按钮任务等平台后台长任务，供左栏闪烁、对话页底条、详情窗、防误报卡住、手机通知与重启等待共用，`test/activity.test.mjs`）。左栏两种忙各在各的地方：前台在干活（`phase: run`）底色流光；后台有活（`/api/tree` 节点带 `bg`）名字一直是黄色、只轻轻起伏；两样都有就两样都显示（`test/ui-bg-busy.test.mjs`）。对话页输入框上方统一采用 `.runbar` 风格与旋转环动画并排两类单行状态条：上面是**前台**条（暖金旋转环 + 「前台」+ 当前步骤/思考/回复状态 + 计时 + `›`），下面是**后台**条（柔和灰旋转环 + 「后台」或「后台 · 测试中」+ 各项后台任务 + `›`，来自 `GET /api/chat/waiting?id=`，打开、重连、切回、测试状态变动和每一轮干完时取，还有在等的隔 10 秒再看）。两条均可点击弹出统一的全局运行详情窗（`tabs/dev/waiting.html`，数据来自 `GET /api/chat/waiting/detail?id=`），展示前台本轮步数与每步动作、后台任务步数、测试进展与命令实时输出（`test/waiting.test.mjs`）。
-- **图标动法（`iconMotion`，平台规矩）**：左栏只有一级对话的图标会动（下级的一直不动）：平时不动；悬停整行时抖一下（`perk`）；点中时按 `iconMotion` 动一遍。不写 = `wobble`；可写预设 `wobble` / `bounce` / `tilt` / `none` 或分层 `{ layers: [...] }`（每层单独的动法另可写 `shake`；例：`templates/media/template.json` 的 `iconMotion`，没装时看 github.com/guigulaoshi/cupcat 的同一路径，分层图由 `scripts/icon-layers.py` 切）。`iconMotion` 跟着 `icon` 走，新做模板图标时一并定好动法。
-- **跨系统（Mac / Linux / Windows）**：系统差别只写在兼容层，别处不直接判断 `win32`、不直接起 `npm` 和 Python（`test/portable.test.mjs` 拦）。
-  - 只在 Windows 上才暴露的问题：修的时候在 `test/windows-only.test.mjs` 照原样造出那个场景（文件被占用、日志被覆盖、链接解析不了、参数里的中文），别的系统跳过；推送前 `bin/win-check.mjs` 在 Windows 实机上跑，新加的先在实机上确认旧代码会挂、新代码能过。
-  - 先找两边都能跑的同一套办法（Node 自带的 `fs`、`path`、`net`、`process.kill`，Git 与 Git Bash，Playwright 这类本身跨系统的工具），一份代码两边走；实在没有才按系统分叉，分叉只写在兼容层，各系统的那几行放在一起。查系统信息的命令（进程表、端口）慢且会超时：拿空了当「不知道」不当「没有」，一轮里共用一份，别反复起。
-  - 兼容层分两层：`lib/portable.mjs` 不依赖仓库里任何文件，管是不是 Windows（`IS_WIN`）、PATH 叫什么（`pathKey`）、找命令（`which`，认 PATHEXT 和 winget 的重解析点）、起命令（`command`：`npm` 这类 `.cmd` 换成经 `cmd.exe` 起，带 `& | < > ^ % "` 的参数直接报错）、起 Python（`python`：Windows 上用 `py -3` 或 `python`，没有 `python3`）、虚拟环境里的 python（`venvPython`：Windows 在 `Scripts\python.exe`）；`lib/os.mjs` 在它之上管跑 shell 命令（Windows 用 Git bash）、补 PATH、收进程树、查端口、系统通知、软链目录、插电不睡；别处不直接写 `/bin/zsh`、`lsof`、`ps`、`osascript`、`process.kill(-pid)`（`test/os.test.mjs` 拦）。平台代码调 `lib/os.mjs`；桌面外壳打包后独立跑，自己的系统差别只在 `app/os-shell.mjs`。
-  - 外面来的路径（请求参数、消息里的图和链接、命令输出里写的文件）碰文件系统之前先过 `strayNetPath`（`stat`、`realpath` 也算碰）：Windows 上看一眼 `\\主机\共享` 就会去连那台主机、可能交出登录凭据。先查权限再碰文件挡不住，因为查权限要先 `realpath`；用户登记过的目录作 `roots` 传进去，在里面的放行（`test/net-path.test.mjs`）。
-  - 模板和技能要导成独立仓库，不能引用平台：用拷进自己目录的那份 `portable.mjs`（拷贝位置登记在 `lib/portable.json`，改了源头跑 `node platform/bin/portable-sync.mjs`，拷贝跟源头不一样、拷了没人 import 都会被测试拦）。新模板要用就先把位置加进清单再同步，不用了就从清单去掉并删拷贝。兼容层缺的系统差别先加进 `lib/portable.mjs` 再用，不在模板里另写一份。
-  - 写代码和测试时照这几条：拼路径用 `path.join`，比路径先统一分隔符（测试里断言路径用 `replace(/\\/g, '/')` 后再比）；认真实路径用 `realpathSync.native` 或 `fs/promises` 的 `realpath`，不用不带 `native` 的 `realpathSync`（不展开 Windows 的 8.3 短名，跟前两个对不上；只有拿 `process.argv[1]` 判断入口的除外，`test/repo-rules.test.mjs` 拦）；文件内容比较不靠换行（Windows 的 Git 签出成 CRLF；测试建的仓库要比内容就设 `core.autocrlf=false`）；子进程输出按 UTF-8 读（Python 照 `test/python-utf8.test.mjs` 的写法）；`package.json` 的脚本不用 `$(…)`、管道接 `grep`、`rm -rf` 这类只有 Unix shell 认的写法（要挑文件写成 Node 小脚本），`node --test` 都带 `--test-timeout`，也不只给目录（Node 22 不认）；只支持某些系统的包在 `package.json` 写 `os`（导出自测和守护测试照它跳过）；测试缺工具（浏览器、Python 库、ffmpeg）要跳过并写明原因，不能卡住：起了本地服务再起浏览器失败时先关服务。
-  - 收进程：一律用 `killTree` 整棵收（Windows 上 Git Bash 外层只是启动器，只杀它，真跑命令的子进程会留着空转；测试收尾同样，`test/os.test.mjs` 拦经 `runs.start` 起了进程却没用 `killTree` 的）；按存下来的进程号收之前先核对是不是当初那个（`core/proc-id.mjs` 的 `sameProc`，存号时一并存真时钟的起始时间），进程号会被系统复用，只看 `alive` 会收错别的程序。
-  - PowerShell 一律 UTF-8：起命令用兼容层的 `psArgs(脚本)`（经 `-EncodedCommand` 传，开头设好 UTF-8 输出；不拼 `-Command "…"`，外面再套一层 shell 会先把 `$变量` 展开掉，`test/portable.test.mjs` 拦）；落成 `.ps1` 文件用 `ps1File(脚本)`（UTF-8 带 BOM、CRLF，`param(…)` 留在第一句）；PowerShell 5.1 里不用 `>`、`*>` 写文件（写出来是 UTF-16），用 `Out-File -Encoding utf8`。
-  - 验证：推送档和导出都自动在 Windows 实机上跑（`runtime/release/windows.json` 配的电脑）；改动中途要单独验就跑 `node platform/bin/win-check.mjs <仓库目录...>`。GitHub 的 Windows CI 只跑一部分、没有浏览器，不能代替实机。
-- **不许别的网站嵌**：平台发的回应默认都带 `frame-ancestors`（`lib/csp.mjs`，在 `lib/server.mjs` 入口统一加）；接口自己写 `Content-Security-Policy` 时会盖掉默认的，要把 `frame-ancestors` 一起写上。模板的服务在 CatBox 里跑（环境里有 `CATBOX_CODE`）也一样加。
-- **兼容代码单独放**：在 CatBox 以外的 Agent App 里用的代码和说明一律放进模板自己的 `compat/`：`compat.json` 记各家状态，README 表由 `node bin/compat-sync.mjs` 生成（`npm test` 拦下没同步的），`open-ui.mjs` 一条命令起好界面并打印各家打开方法；往外兼容记在 `platform/lib/agent/drivers/compat.json`。
-- **模板一律打开自己的界面**：每个带 `SKILL.md` 的模板第一个 `##` 小节必须是「第一步：打开「<页签>」页（每次都做）」，分 CatBox / 别的 Agent App（跑 `compat/open-ui.mjs`）写；`platform/test/template-ui-first.test.mjs` 拦下没写的。
-- URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template}`（模板目录）、`{data}`（`<对话>/.catbox/tabs/<页编号>`）。
-- 每个对话右栏末尾都有「系统」页签（设置（只有猫窝有）、任务（三栏：进行中；待办 / 待议，里面按待办、待议、等别人处理（`status: "waiting"`，已处理过、等对方回复，「执行」不派；有期限，默认 7 天，记的时候可用 `waitDays` 另定，到期平台自动转成待议，让用户选现在解决、丢弃，或只延一次，`test/todo-waiting.test.mjs`）、已完成分组；定时）、Token、开发（代码、后台——在跑的 Agent、服务和临时进程、资源——独享资源和共用服务、数据库、日志、依赖——外部工具与技能）、文档（子页「简介」：有 GitHub 同款 README 的按 README 排版渲染并随深浅色切换配图，下面接页面、专属下级模板、本级文档；子页「规范」按继承顺序列出这段对话生效的规范（各级 `AGENTS.md`、模板 `SKILL.md`、规范里点名的共享技能，`GET /api/context/rules`，`test/ui-context-rules.test.mjs`），子页「文件」是文件视图））。每个对话 `.catbox/` 存 `chat.json`、`docs/`、`tabs/`、`schedules.json`、`todos.json`、`history/`（聊天记录）、`keep/`（快照前拷进来的不可再生数据）。新建对话可勾选「无痕模式」（`chat.json` 写 `hidden: true`，目录根写 `.catbox-nobackup`，下级对话自动继承）：不进快照备份与本地备份统计、不进归档回收站，点「彻底删除」立刻永久抹除目录（在对话总目录外面或跟别的对话共用的只摘出列表）、会话、定时结果、上传附件与本地缓存，用量只留总数；各家 Agent 自己存的会话记录按这段用过的编号一起删，别的对话（含归档的）还在用的编号不删，试用版和另起的实例不碰（`test/purge-files.test.mjs`）；下面有无痕对话的普通对话不能归档，先删掉或移走；左栏底部与 `⌘⇧H` 支持一键显隐无痕对话（`test/hidden-mode.test.mjs`）。
-
-## 定时任务、跨对话与共享工具
-
-- **Agent 额度**（`lib/agent/usage.mjs`）：平台将各家额度统一成剩余比例和恢复时间。Antigravity 读取本机帮助，按支持的入口取数，CLI 升级或降级后重新识别；探测命令超时按读取失败处理（`test/features-usage.test.mjs`）。
-- **临时进程（`core/runs.mjs`）**：对话要在后台一直跑的东西（开发服务、试用版外壳、模拟器、验收用的整套）一律经 `bin/catbox-run.mjs` 起或 `--adopt` 认领（`POST /api/runs`、`/api/runs/adopt`、`/api/runs/stop`），记在对话名下（`CATBOX_EDIT_ID`）；起它的对话闲了 `idle` 分钟（默认 15，`0` 不按闲收）、对话没了、工作目录没了就收。主服务每分钟兜底扫一遍「没人认领」的（父进程已是 1、目录或脚本在 CatBox 根目录或临时目录下、不是平台自己的服务、不是 adb / ollama 这类共用工具）：脚本没了、工作目录或命令里指着的工作树 / 临时目录没了、起它的 Agent 已经没了（Agent 套在后台命令外面那层 shell 成了孤儿，连同一进程组）的直接收；模板按需起的常驻帮手在 `template.json` 的 `services` 里声明端口（不写 `command` 就不由平台起），平台认得是谁的；无头模拟器没有对话在忙满 3 分钟就收；其余列在猫窝「开发 › 后台」，用户点了才停。
-- **按钮任务**：推送远端和 Agent 更新由平台后台执行，进度和结果作为系统记录写进发起的对话，完整输出留在「开发 › 后台」的运行日志。失败时经 `alerts.report` 发通知并记进「任务」页，开启出错自动排查时才交 Agent 诊断；用户取消的不上报。试用版和测试实例不执行实际推送或更新。更新沿已有安装渠道，等同一 Agent 的会话空下来再运行；成功后刷新模型清单并热重载相关会话。同类任务同时只跑一个，再点回「已有同类任务在运行」；更新最多等 10 分钟，等不到空闲算失败。正在跑的记在 `button-jobs.json`，主服务中途重启后接回来：照样拦重复，跑完补上结果（`test/button-jobs.test.mjs`）。
-- **按需服务（`core/procs.mjs`）**：服务开机不起。模板 `services` 的 `command` 一律前台跑、不自己脱离（不用 `nohup`、`&!`、`disown`、`setsid`，`test/quit-all.test.mjs` 拦），平台单独一组起它、`procs.json` 记进程号和端口，退出 CatBox 整组收掉；一个脚本管几个服务的，按参数一次只起一个。重启托管服务一律用 `node platform/bin/svc-restart.mjs <端口|服务名>`（或 `POST /api/procs/restart`，`busy` 时默认拒绝，按监听端口精确启停），严禁手写 `lsof -ti tcp:<端口>` 直接 `kill`（漏 `-sTCP:LISTEN` 会误杀连着该端口的 CatBox 外壳网络进程）。外壳打开服务型页面先调 `POST /api/procs/wake`（`{ url|port, wait }`，没登记的服务只报在不在跑），开着的页每分钟 `POST /api/procs/seen { ports }` 报一次；`/svc/<端口>/` 反代每次转发也算在用。主服务每 30 秒看一遍：有对话在忙就叫醒；在跑的只要有对话在忙、90 秒内有人报过、有别的程序或外面设备连着它、或对话的 `busy` 地址说忙，就算在用，否则闲满 `idle` 分钟停掉（「开发 › 后台」显示「睡着」，用户手动停的不再自动叫醒）。试用版不跑这一圈，要测时起试用版前设 `CATBOX_PROCS=1`。
-- **更新猫窝自己（`core/self-update.mjs`、`bin/self-update.mjs`）**：每 6 小时用 `git ls-remote` 比对公开仓库的版本标签（认指向公开仓库的远端，叫 `origin` 还是 `upstream` 都行；没有的是开发版，不查也不更新），「设置 › 通用 › 版本」只读缓存，有新版显示提醒和「更新」。更新分两段：`apply` 是按钮任务，猫窝和装过的官方模板、技能先全部查一遍，有本地改动、有冲突或连不上的一个都不动，都行才合进来（用户自己的仓库不碰）；`finish` 用 `lib/os.mjs` 的 `spawnAway` 脱开主服务跑，等对话空下来重启两个服务、把更新过的模板正在跑的服务换新、外壳代码变了重新打包重开（只动装着的、指向这一套的外壳，在直播、导出时不动）。做到哪记在 `self-update-run.json`，没做完的报进猫窝。升级要多做的步骤加在 `finish` 里，跑的是新版代码（`test/self-update.test.mjs`）。
-- **安卓 App 无线原地更新（`core/android-update.mjs`、`android/src/local/catbox/workbench/Updater.java`）**：电脑本地在安卓源码变化后（`worktree-done.mjs` 合回 `main`、主服务启动或手动 `build-android.sh`）用正式签名 `signing/android.keystore` 生成 `runtime/CatBox.apk` 与 `CatBox.apk.json`（含 `srcStamp`，源码未变直接复用现成包、不重复打包也不涨 `versionCode`）。已配对安卓手机在「设置 › 通用 › 手机应用」只读检查现成正式包（`GET /api/android/update`），只在现成包版本高于手机时提示「有新版本」与「更新」（客户端不触发打包）；点更新后经配对认证的 `GET /api/android/apk` 原生下载、校验 SHA-256 与包名一致并走 `PackageInstaller` 系统确认原地升级，保留配对、数据与设置；缺安装权限时不常驻提示，仅在点更新时引导系统设置；旧版安卓壳提供「下载安装包」入口（`test/android-update.test.mjs`）。
-- **维护服务**：正式版主服务集中调度 Agent 版本检查、猫窝版本检查、临时附件清理、临时进程清扫和按需服务管理。「开发 › 资源 › 共用服务」展示上次和下次运行时间；「设置 › Agent」只读版本缓存。每 12 小时从各自安装渠道检查版本，Claude 的模型名由本机 CLI 的初始化清单提供。手动更新成功后只刷新本机版本与模型名。临时附件 6 小时清一次、临时进程 1 分钟、按需服务 30 秒（`test/agent-maintenance.test.mjs`）；试用版不运行周期维护，设了 `CATBOX_PROCS=1` 时只跑按需服务这一项。
-- **定时任务**：统一写在对话的 `.catbox/schedules.json`（不用各家 Agent 自带定时/cron/launchd）。支持 `when`（5 段 cron、`"YYYY-MM-DD HH:mm"`，或 `"nightly"` 纳入平台每天凌晨 03:00 的串行队列按 `order` 从小到大依次执行、避免撞车抢浏览器和额度）、`order`（可选，默认 100）、`until`、`off`，以及 `prompt`（直接发进这段对话，需提醒时首行以 `⚠️` 开头）或 `command`。试用版不自动定时触发。电脑睡着或关着错过的，12 小时内补跑一次，更久的不补。命令最多跑 90 分钟，超过就收掉、算出错；交给对话的等满 90 分钟就不再等，不停对话、不算出错。按时跑的出错了（命令退出码不是 0、跑太久被收掉、发不进对话）：平台把结论、日志路径和命令记进这段对话的「任务」页，左栏亮黄点，用户点了才让 Agent 查（开了出错自动排查的直接发进对话）；这段对话记不了就记进猫窝；同时发系统通知。手动点「运行」的出错不发（`test/schedule-report.test.mjs`）。命令跑成了、输出第一行以 `⚠️` 开头的（有事要用户看）：发系统通知，并在这段对话里写一行（结论加日志路径）、左栏亮黄点，不叫 Agent；没有 `⚠️` 的不打扰。要 Agent 接着处理的写成 `prompt`，不用 `command`。
-- **平台不替用户叫 Agent**：没人点的时候，平台发现的问题（崩溃、起不来、后台出错、授权失效）一律不发给 Agent，只发通知、记进「任务」页，由用户点「让 Agent 排查」；「设置 › Agent › 出错自动排查」（`agents.json` 的 `autoCheck`，默认关，只认 `true`）打开了才自动发。新加的自动检查、自动修复照此接 `alerts.report`，不自己调 `agent/send`（`test/problem-items.test.mjs`、`test/alerts.test.mjs`）。用户自己交代过的事不算：定时任务、额度恢复后接着做、重启后接上被打断的活。
-- **崩溃自愈与熔断（`core/crash-guard.mjs`、`app/crash-watch.mjs`、`bin/app-watchdog.mjs`）**：桌面外壳主进程由轻量独立看门狗 `bin/app-watchdog.mjs` 守护（用户主动退出写了 `clean-exit.json` 后看门狗安静退出、不留常驻进程；非正常崩溃或被强杀时自动重新拉起）；主服务（4500）、对话服务（4501）、渲染进程和模板按需服务异常退出时自动拉起，10 分钟内最多 3 次。外壳管的那几样第 4 次起停手就一直停着，真的又起来过才从头数。打开应用时本机服务 30 秒里叫三次还没起来，窗口停在 `app/start-fail.html`：写明报错、日志在哪，重试、找日志、复制报错都由用户点。异常经 `POST /api/system/crash` + `alerts` 告诉用户（带日志路径，模板服务记进对应对话，别的记进猫窝）；同类 30 分钟内去重，停手时必报。`test/crash-guard.test.mjs`、`test/app-shell.push.test.mjs` 覆盖。
-- **独享资源（`core/locks.mjs`）**：整台电脑只有一份、一次只能一段对话用的东西（电脑屏幕 `screen`、本机主浏览器 `chrome`、Windows 实机 `windows`、USB 手机和模拟器 `adb:<序列号>`）先拿锁再用。持有 `screen` 锁时，桌面外壳（`app/screen-overlay.mjs`）自动在主屏右上角显示不抢焦点、鼠标穿透、始终置顶的「请勿操作键鼠」提示浮窗（显示占用对话与正在做什么），锁释放后自动收起；`mac-computer-use` 前台脚本 `human` 自动续占 `screen` 锁。手机和模拟器按对话占：对话里敲 `adb` 先走平台的 `bin/agent-path/adb`（`bin/adb-lock.mjs`），碰设备的命令自动替这段对话占住，接着用不用再拿，它自己的脚本照常能用；说完话一分钟没用、或忙着但 10 分钟没用就放，早用完了跑 `bin/lock.mjs --release adb:<序列号>`；别的对话占着时等 60 秒，等不到退出码 75 并写明谁在用，先做别的，不绕开；用登录 shell 跑命令的 Agent 会把 PATH 重排，`which adb` 不是 `agent-path/adb` 时改用 `node platform/bin/adb-lock.mjs <同样的参数>`；试用版里的对话也去正式版拿这把锁。别的资源：命令行 `bin/lock.mjs <资源名…> [--what 在干什么] -- <命令…>`，脚本里 `lib/lock-client.mjs` 的 `withLock`；改动装机、重启那一步由脚本自己拿（`win-check`、`win-deploy`、安卓装机已接），不靠 Agent 记。需要多个资源时必须一次性全部申请（原子全拿或全不拿，申请不到一个都不锁，并拒绝持锁再申防死锁）；有人占着就排队、先来先轮，拿锁的进程没了自动放；能隔开的（各用各的目录、端口）先隔开，隔不开的才锁。在排队的对话算后台忙，「任务 › 进行中」列在等谁；「开发 › 资源」列独享资源谁在用、谁在等（能强制放开）和共用的服务。锁只在内存，主服务重启全清（`test/locks.test.mjs`、`test/screen-overlay.test.mjs`、`test/ui-resources.push.test.mjs`）。
-- **后台出错不许静悄悄（`core/alerts.mjs`）**：没人在旁边看着时出的问题一律经 `alerts.report` 告诉用户（系统通知，加相关对话「任务」页的一条待议，左栏亮黄点；那段记不了记进猫窝；开了出错自动排查的才直接发进对话；同一件没处理的只留一条；带同一个 `key` 的 12 小时只报一次，记在 `runtime/alerts.json`），新加的后台活照此接上。隔一会儿跑一次的用 `alerts.streak`，连着三次不成才报，成一次重新数。没记上、没送进去的存进 `runtime/alerts-pending.json`，隔一分钟再送，三天还送不进才作罢。断网这类过会儿自己会好的、平台或用户主动收掉的不算出错。脚本出错要让退出码不是 0，别只写日志照样算成功（`test/alerts.test.mjs`）。
-- **平台写给用户看的留痕（`core/notices.mjs`）**：不叫 Agent 又要用户看见的，用 `notices.post` 在那段对话里写一行，或用 `notices.mark` 只亮左栏黄点；手机通知栏一起列出来，点开那段就算看过。对话服务没起来时存着补写（`test/notices.test.mjs`）。
-- **跨对话协作（`core/relay.mjs`）**：无痕对话不列出、按名字也找不到，只有写准确编号才能读、能发。`GET /api/chat/list`、`GET /api/chat/read?id=<id>&limit=8`、`POST /api/chat/send`（带 `X-Catbox: 1`，兼容旧 `/api/talk/*`）。任务一律异步派发，成功后发起方结束本轮或继续自己的工作。执行状态归接收方，发起方不轮询、不挂后台等待，平台独立回传结果：发起方一时接不了的留在 `runtime/relays-open.json`，隔一会儿再送、重启接着送，一天送不进才作罢并通知；等太久也回一句「还没做完」。仅需当场拿到结果的短查询可传 `wait: true`。
-- **平台级连接（`core/connections.mjs`、`core/google-auth.mjs`、`app/web-logins.mjs`）**：Google（Drive / Photos / YouTube / Health / Gmail 授权，钥匙在 `runtime/connections/google/`）与各平台网页登录（B站、抖音、视频号、小红书、YouTube 后台、TikTok，登录态在桌面外壳共享登录空间 `persist:logins`，外壳经 `/api/connections/shell` 报到）统一归平台管，所有对话都能用（用法见 `skills/catbox-connections`）。模板在 `template.json` 用 `connections`（`["google:photos", { id, scopes }, "bilibili"]`）声明，平台据此算「谁在用」；没人用的连接标「闲置」，用户在「设置 › 连接」确认后才删除（网页登录清 Cookie；Google 按用途分行，各算使用方与闲置；Health 和 Gmail 分别单独授权；删其中一项＝吊销含它的那把钥匙，按那把里剩下的范围重新授权一次，别的钥匙不动）。令牌与代发请求要带本机请求标记。代码仓库（GitHub）与数据备份目标是平台基础设置，在「设置 › 连接」的「备份与仓库」一组，不算账号连接；备份往 Drive 传时用 Google 连接的 Drive 授权（备份选的是 Drive 或没选过时，Drive 的使用方显示「平台备份」）。
-- **Gmail 连接（`core/gmail.mjs`）**：Agent 用带本机请求标记的 `POST /api/connections/gmail` 查未读、搜邮件、读正文与附件、按消息编号标已读。平台核对目标邮箱并保管凭证；接口见 `skills/catbox-connections`（本机装有 `skills/check-inbox` 时可照它核对收件箱）。
-- **工具清单（`platform/tools.json`，`core/tools.mjs`，`bin/tools.mjs`）**：平台和模板要用的外部工具都登记在清单里：名字、中英文用途、大概多大、怎么判断装好了（PATH 里的命令、路径，`*` 结尾按前缀）、Mac / Windows / Linux 各怎么装（`run` 平台直接跑，`needs` 要先有 brew / winget / npm；`user` 要密码或手动下载，只给用户看）；`managed` 的装在 `tools/<编号>/`、装好写 `tool.json`，能在「开发 › 依赖」删。按需装：模板用 `requiresTools` 声明，必须的没装时外壳打开模板页先换成 `tabs/need/`（缺什么、多大、一键装或给命令），装好经等待页换回；可选的由用到它的功能跑 `node platform/bin/tools.mjs ensure <编号>`（几百兆以上退出码 3 先问用户，同意了加 `--yes`；要用户自己装的退出码 2 并打印命令）。「开发 › 依赖」把工具与技能合在一页：猫窝列全部工具与共享技能（装没装、多大、谁在用，没人用的标「闲置」），其余对话只列本模板的工具依赖与本对话用到的技能。装好、删掉发 `tools` 事件（`test/tools.test.mjs`、`test/ui-tools.push.test.mjs`）。新加要用的外部工具先登记进清单，不在技能或安装说明里另写装法。
-- **共享免弹窗浏览器（`~/CatBox/tools/browser-mcp/`）**：统一注册给三家 Agent：`browser`（无头 `chrome-headless-shell`、独立隔离，不弹任何窗口，公开网页查资料、测试与无人值守巡检都用它）与 `browser-chrome`（经官方扩展复用主 Chrome 登录态，配置 `runtime/browser-extension-token` 后免弹窗）。什么网页用哪个见总规范「网页与桌面操控」；那条由 `core/chats.mjs` 下发给每段对话并写入导出版根目录 `AGENTS.md`，技能里写到时照同一说法（`test/repo-rules.test.mjs`）。
-- **swarm it!（`core/dev.mjs` 的 `swarmTodos`、`tabs/dev/swarm.html`）**：「任务」页「执行」旁的下拉里，把选中的待办平均分给几段新开的子对话同时做。段数由用户拉杆选，不超过选中的条数和这台机器扛得住的段数（`swarmMax`：CPU 核数与内存每 2 GB 一段取小的，至少 1）；子对话叫「并行 k」，跟父对话用同一个 Agent、模型和强度；选中的都指向同一段对话就开在那段下面，否则开在当前「任务」页那段下面（`test/todo-swarm.test.mjs`、`test/ui-todo-swarm.test.mjs`）。
-- **额度用完时（`core/limits.mjs`）**：「设置 › Agent › 额度用完时」三选一：停下不动；等恢复（默认），到了恢复时间再过一分钟自动接着做，不知道几点恢复的先等半小时试一次，还没恢复就间隔翻倍、最长 8 小时；换备用模型，按用户勾的顺序找还有额度的接着做，都没有就退回等恢复。没勾的模型绝不自动用。到点了发不进对话的，1 分钟后再试、间隔翻倍、最长半小时，连着三次不成就报。处理到哪记在 `runtime/limit-waits.json`，服务重启照样接着等（`test/limits.test.mjs`、`test/limits-e2e.test.mjs`）。
-- **无感热插拔（`core/hotplug.mjs`）**：自动监测三家 MCP 配置与技能目录变化，空闲对话静默重载续接原会话，忙碌对话待本轮结束后重载。
-- **后台在等与运行中的对话不打断**：没人看着、闲着的对话进程最多留 3 个热着（`lib/agent/host.mjs` `MAX_IDLE = 3`），闲满 10 分钟收掉（`lib/term/service.mjs` `IDLE_MS = 10 * 60000`）。收掉对话底下的 Agent 进程，它在后台起的命令、Monitor 会被它自己一起收掉。所以平台自己发起的收和重起（热重载、闲置回收、换模型强度和额度用完自动换、换 Agent 和设置里批量换的收掉重开、`start.sh all` 重启对话服务）一律先问 `GET /api/chat/waiting`（会话的 `bgBusy`、宿主的 `stillWaiting`、`/api/close` 带 `whenFree`、`bin/start.mjs` 的 `busySessions`），这段还在后台等着就先不动，隔 30 秒再看，等完了再做；换模型与换 Agent 始终带 `whenIdle`，前台正在干活也不终止当前对话，跨 Agent 等本轮结束后再读完整记录写交接稿并切过去，等待/切换期间对话页输入框上方显示 `#switching` 提示条；若上一次是因额度/流量用完而停止的，手动换模型（同 Agent 换模型或跨 Agent）后立刻取消恢复定时器并自动发送继续执行。只等别的对话回话的不算后台忙。用户明确要结束的（归档、`/clear`、点「重开」、`--force` 重启）照做。要跨过对话收掉还活着的长任务，用 `bin/catbox-run.mjs` 起（记在对话名下，不跟 Agent 进程走）。`test/bg-hold.test.mjs`、`test/switch-resume.test.mjs`、`test/host-sweep.test.mjs` 覆盖。
-
-## 备份与换电脑
-
-- **备份存到哪（`core/backup-target.mjs`）**：用户在「设置 › 连接 › 备份与仓库」选一种，记在个人数据目录的 `backup.json`：Google Drive、本机或外置盘的文件夹（快照仓库建在它下面的 `catbox-snapshots/`，不能选 CatBox 里面的）、整机备份（Time Machine 等，用户说有就信，平台不拍快照）。没选过时 Drive 授权了算 Drive，否则那一行标红；不主动弹出来问。选 Drive / 文件夹时平台在猫窝挂上快照的三条定时（编号 `hourly-snapshot`、`daily-snapshot-prune`、`monthly-restore-drill`，已有的时间和命令不动）并顺手装 restic（Drive 另加 rclone），改选整机备份就把这三条关掉（`test/backup-target.test.mjs`、`test/ui-settings.test.mjs`）。代码仓库不算备份：「更改」交给猫窝的 Agent，引导把自己的私有仓库设成 `origin`、公开版改成 `upstream`。
-- **每小时快照（`bin/snapshot.mjs`，`core/snapshot-plan.mjs`）**：restic 存到选的地方；选 Drive 时经 rclone 用平台的 Google 授权（只放进进程环境变量）存到 Drive `CatBox/snapshots/`。密码固定 `catbox`（防硬盘坏、误删、丢电脑，不防存放处本身；换电脑只要能进存放处就能恢复）。备份地方没选或选的是整机备份时退出码 2。默认整个根目录都备（新数据不用声明），排除能再生的：`tools/`、`runtime/`、`.worktrees/`、依赖缓存、各对话的 `.local/`、所有视频文件（按扩展名认，见 `VIDEO_EXTS`；成片和 `backup.keep` 里的视频也不进，要留的另存到相册、网盘或外置盘）和放了 `.catbox-nobackup` 的目录；`.local/` 里不可再生的由模板 `template.json`（或对话 `chat.json`）的 `backup.keep` 声明（相对对话目录，可用 `*`），每张快照前拷进对话的 `.catbox/keep/`（路径里的 `.local` 写成 `local`，恢复时拷回原处），SQLite 用 `VACUUM INTO` 拍一致的一份（声明的目录里的也算）；哪个文件拷不了、读不了只跳过它，快照照拍，结论第一行以 ⚠️ 开头并在「设置 › 备份」列出是哪几项（同样的问题 12 小时只提醒一次）；另带三家 Agent 的设置和记忆，不带登录钥匙和会话记录。自包含发行版的根目录是应用包，对话总目录（`CATBOX_CHATS`）另外整个带上，个人数据目录跟钥匙同在一处，只带 `core/personal.mjs` 的 `BACKED_UP` 那几样。`backup` 每小时、`prune` 每天（两天内每小时、一个月内每天、三个月内每周、再往前每月一张永久保留）、`drill` 每月恢复演练（抽查数据块并恢复一个目录核对），都由猫窝的定时任务跑，出错照定时任务报进猫窝（同一条 12 小时只报一次）；结果记在 `runtime/snapshot-status.json`；每次拍完、清理完顺手算一份统计（仓库多大、留着的每张快照多少文件多大新传多少、占用随时间的点，一周前的每天留一笔）写进个人数据目录的 `backup-stats.json`（`snapshot.mjs stats` 现场重算），「设置 › 备份」页签据此画存在哪、最近几次结果、云端占用、本地要备多少、增长、保留的快照和本地个人数据各多大（`GET/POST /api/dev/backup-stats`、`GET /api/dev/backup-local`）。恢复：`snapshot.mjs restore <目标目录> [--at "YYYY-MM-DD HH:mm"] [路径…]`；按路径取回一个目录（找最近一张有它的）：`snapshot.mjs pull <目标目录> <候选路径…>`；钥匙这类不该进快照的误带上去了，`snapshot.mjs find <模式>…` 查出在哪几张里，`snapshot.mjs scrub <模式>…` 从所有快照里剔掉（删了就恢复不回来）（`test/snapshot.push.test.mjs`）。
-- **对话档案（`lib/agent/archive.mjs`）**：平台自己记对话，不靠各家 Agent 的记录（哪家都一样，含本地模型）：对话服务每次存条目时追加进对话自己目录的 `.catbox/history/<YYYY-MM>/talk.jsonl`（跟着对话走：挪、归档都带着；统一格式，没变的不重写；对话已经没了的留在 `chats/.catbox/history/<对话>/`），对话里贴的图和文件拷进同月 `files/`；随对话目录进快照。旧记录转换用 `bin/archive-import.mjs`。
-- **归档（`core/recycle.mjs`）**：归档、恢复中途出错就回到原样能再试；过期的一条删不掉不挡后面的，报进猫窝。左栏右键「归档」对话（连同下级对话）不真删，目录挪进 `chats/.catbox/archived/<编号>/`，`index.json` 记着原来在哪、清单里那一条、`chats.json` 里的会话记录；左栏最底下的「归档」打开（`tabs/trash/`），能恢复到原处或马上从本地删除，放 30 天后从本地清掉、清单里留一条「只在备份里有」的记录（`chats/.catbox/archived/index.json`），快照里一直留着，点「从备份取回」（`snapshot.mjs pull`）取回归档再恢复。目录位置只认 `<归档目录>/<编号>/<目录名>`，不认记下的绝对路径。对话总目录之外的最上层对话只从 `roots.json` 摘除，原目录留在用户指定的位置。
-- 平台的个人数据（最上面一层的对话清单 `roots.json`、归档的对话 `archived/`、已没了的对话的聊天记录 `history/`、备份统计 `backup-stats.json`）在 `chats/.catbox/`（`core/personal.mjs`，老名字 `trash/`、`archive/` 起来时自动搬；试用版和测试跟着 `CATBOX_HOME`）。
-- 换电脑：拉取总仓库，`snapshot.mjs restore` 恢复 `chats/` 和 Agent 设置，照 `node platform/bin/tools.mjs` 把要用的工具装回来，运行 `scripts/start.sh`；钥匙和登录在「设置 › 连接」重新授权。
+| `lib/` | 平台无对话耦合层：`agent/`（驱动、会话、交接、换 Agent、额度、对话页）、`term/`、跨系统兼容层、外网口、配对、反代 |
+| `core/` | 平台功能，一个文件管一件事，用途写在各文件头一行。常用的：`tree.mjs`（对话树与模板加载）、`chats.mjs`（会话）、`relay.mjs`（跨对话）、`activity.mjs`（忙与等待的唯一来源）、`waiting.mjs`（后台等待）、`events.mjs`、`schedules.mjs`、`procs.mjs`（按需服务）、`runs.mjs`（临时进程）、`alerts.mjs`、`notices.mjs`、`locks.mjs`、`personal.mjs`、`tokens.mjs`（SQLite 用量库）、`ui-watch.mjs`（静态页监测）、`dev.mjs`（「任务」「开发」页的数据） |
+| `web/` & `tabs/` | 外壳页（`shell.*`、`i18n.js`、`logo.svg`）与「系统」各页签（`settings/`、`context/`、`tokens/`、`inventory/`、`dev/`），以及归档（`trash/`）、等服务（`wait/`）、看文件（`file/`）、缺工具（`need/`）、反馈问题（`feedback/`）、离线写稿与合稿（`write/`） |
+| `app/` & `android/` | 桌面 Electron 外壳（Mac、Windows 共用）与 Android 原生 WebView 外壳（`scripts/build-android.sh`） |
+| `bin/` | 命令行：`catbox-run.mjs`（起后台进程的唯一入口）、`lock.mjs`（独占一个资源跑一条命令）、`staging.mjs`（试用版）、`worktree-done.mjs`（工作树收工）、`start.mjs` / `down.mjs`（起停）、`setup.mjs`、`snapshot.mjs`（快照与恢复）、`tools.mjs`（外部工具）、`test-log.mjs`（优化、模拟的进度记录）等 |
+| `scripts/` | `start.sh`、`staging.sh`（Mac 入口）、`reopen-app.sh`、`build-app.mjs`、`build-android.sh`、`export-oss.sh` |
+| `docs/` | 按需读的细则，见上表 |

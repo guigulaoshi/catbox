@@ -1,4 +1,5 @@
 // 设置页四个 Tab：通用（皮肤/语言）、Agent（对话模型勾选 + 生图模型选择）、连接（设备、网页版、备份与仓库、各平台账号）、备份（存在哪、占多大、怎么涨、本地要备的数据各多大；页签编号仍是 data）。
+import { queued } from '../../web/queued.js';
 import { drawDevices } from './devices.js';
 import { drawWebAccess } from './web-access.js';
 import { drawHosts } from './hosts.js';
@@ -23,6 +24,12 @@ if (activeTab === 'devices') activeTab = 'conn';
 if (['general', 'agent', 'conn', 'data'].includes(location.hash.slice(1))) activeTab = location.hash.slice(1);
 if (!['general', 'agent', 'conn', 'data'].includes(activeTab)) activeTab = 'general';
 
+// 点了要等服务的控件：等的时候转圈，再点不重复发；做完或失败了才放开
+async function waiting(c, fn) {
+  if (c.getAttribute('aria-busy')) return;
+  c.setAttribute('aria-busy', 'true');
+  try { await fn(); } finally { c.removeAttribute('aria-busy'); }
+}
 let mode = '', lang = window.catboxLang || 'zh';
 let chatModels = [];
 let hiddenSet = new Set();
@@ -99,11 +106,11 @@ function drawPrefs() {
     const b = el('button', 'pill'); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === m.key));
     const sw = el('span', 'swatch'); sw.style.background = m.color;
     b.append(sw, el('span', '', m.name));
-    b.onclick = async () => {
+    b.onclick = () => waiting(b, async () => {
       const r = await post('/api/theme', { mode: m.key }).catch(() => null);
       if (!r || r.error) { sayFail(r?.error); return; }   // 没存上：留着原来的，能再点
       mode = m.key; $('theme').href = `/theme.css?t=${Date.now()}`; wire.postMessage('changed'); drawPrefs();
-    };
+    });
     return b;
   }));
   $('langs').replaceChildren(...LANGS.map(l => {
@@ -111,10 +118,10 @@ function drawPrefs() {
     const t = el('span', '', l.name); t.translate = false;
     b.append(t);
     b.onclick = async () => {
-      if (lang === l.key || b.dataset.wait) return;
-      b.dataset.wait = '1';
+      if (lang === l.key || b.getAttribute('aria-busy')) return;
+      b.setAttribute('aria-busy', 'true');   // 存上了整页重载，转圈一直到换掉
       const r = await post('/api/theme', { lang: l.key }).catch(() => null);
-      if (!r || r.error) { delete b.dataset.wait; sayFail(r?.error); return; }   // 没存上：按钮放开、语言不变，能再点
+      if (!r || r.error) { b.removeAttribute('aria-busy'); sayFail(r?.error); return; }   // 没存上：按钮放开、语言不变，能再点
       lang = l.key; wire.postMessage('lang'); if (window.top === window) location.reload();
     };
     return b;
@@ -139,7 +146,7 @@ function drawWindows() {
   box.value = String(posOf(shown)); out.textContent = winName(winAt(box.value));
   const paint = () => box.style.setProperty('--fill', `${((box.value - box.min) / (box.max - box.min)) * 100}%`);
   paint();
-  auto.onchange = () => saveWindow(auto.checked ? 0 : winAt(box.value));
+  auto.onchange = () => { auto.disabled = true; void waiting(auto, () => saveWindow(auto.checked ? 0 : winAt(box.value))).finally(() => { auto.disabled = false; }); };
   box.oninput = () => { out.textContent = winName(winAt(box.value)); paint(); };
   box.onchange = () => saveWindow(winAt(box.value));
 }
@@ -157,7 +164,7 @@ function drawLimit() {
   const { mode, fallbacks } = limitOf();
   $('limit-modes').replaceChildren(...LIMIT_MODES.map(m => {
     const b = el('button', 'pill', m.name); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(mode === m.key));
-    b.onclick = () => { if (mode !== m.key) void saveLimit({ mode: m.key }); };
+    b.onclick = () => { if (mode !== m.key) void waiting(b, () => saveLimit({ mode: m.key })); };
     return b;
   }));
   $('limit-backups').hidden = mode !== 'switch';
@@ -419,11 +426,13 @@ function drawImageModels() {
       chip.setAttribute('aria-pressed', String(active));
       const nm = el('span', '', c.label); nm.translate = false;
       chip.append(el('i'), nm);
-      chip.onclick = async () => {
+      chip.onclick = () => {
         if (active) return;
-        const saved = await post('/api/agents', { imageTune: { [ag]: { model: c.model, effort: c.effort } } }).catch(() => null);
-        if (!saved || saved.error) sayFail(saved?.error); else agentInfo = saved;
-        drawImageModels();
+        void waiting(chip, async () => {
+          const saved = await post('/api/agents', { imageTune: { [ag]: { model: c.model, effort: c.effort } } }).catch(() => null);
+          if (!saved || saved.error) sayFail(saved?.error); else agentInfo = saved;
+          drawImageModels();
+        });
       };
       wrap.append(chip);
     }
@@ -545,8 +554,35 @@ function connState(c) {
   if (c.idle) return ['', '闲置'];
   return ['on', '已连接'];
 }
+// 粘贴钥匙的那一行（kind: key）：点开写在这一行下面；重画时打到一半的留着
+let keyFor = '', keyDraft = '', keyErr = '', keyBusy = false;
+function keyBox(c) {
+  const box = el('div', 'int-pick'), line = el('div', 'int-folder');
+  const tip = el('p', 'set-note'), link = el('a', '', '打开 Meta 开发者后台');
+  link.href = 'https://developers.facebook.com/apps/'; link.target = '_blank'; link.rel = 'noopener';
+  tip.append(el('span', '', '在自己的 Meta 应用里加上 Instagram 专业号，生成钥匙后整段粘贴。到期前会自动续。'), ' ', link);
+  const input = el('input'); input.type = 'password'; input.autocomplete = 'off'; input.spellcheck = false; input.value = keyDraft; input.disabled = keyBusy;
+  input.setAttribute('aria-label', '钥匙');
+  const save = el('button', 'int-btn main', keyBusy ? '正在连接…' : '保存'); save.type = 'button'; save.disabled = keyBusy || !keyDraft.trim();
+  input.oninput = () => { keyDraft = input.value; save.disabled = !keyDraft.trim(); };
+  input.onkeydown = e => { if (e.key === 'Enter' && !(e.isComposing || e.keyCode === 229)) save.click(); };
+  save.onclick = async () => {
+    if (keyBusy) return;
+    keyBusy = true; keyErr = ''; drawConnections();
+    const res = await post('/api/connections/key', { id: c.id, key: keyDraft.trim() }).catch(() => null);
+    keyBusy = false;
+    if (res?.ok) { keyFor = ''; keyDraft = ''; await loadConns(); } else keyErr = res?.error || '没连上，稍后再试';
+    drawConnections();
+    if (keyErr) $('connections').querySelector('input[type=password]')?.focus();
+  };
+  line.append(input, save);
+  box.append(tip, line);
+  if (keyErr) box.append(el('div', 'int-err', keyErr));
+  return box;
+}
 function drawConnections() {
   const box = $('connections');
+  const typing = !!box?.contains(document.activeElement) && document.activeElement.type === 'password';
   if (connsFailed && !conns.length) { box.replaceChildren(failBox()); return; }
   if (!box) return;
   box.textContent = '';
@@ -564,6 +600,8 @@ function drawConnections() {
     const name = el('b', '', c.name); name.translate = false;
     top.append(el('span', `int-dot${dot ? ` ${dot}` : ''}`), name, el('span', 'int-status', text));
     info.append(top);
+    if (c.account) { const acc = el('div', 'int-val', `@${c.account}`); acc.translate = false; info.append(acc); }
+    if (c.kind === 'key' && c.error) info.append(el('div', 'int-err', c.error));
     const who = [...new Set(c.users.map(u => u.byName))];
     if (who.length) {
       const tags = el('div', 'int-users');
@@ -579,6 +617,7 @@ function drawConnections() {
       if (res?.url) window.open(res.url, '_blank');
       else failed(info, res);
     });
+    if (c.kind === 'key' && !c.connected) button('粘贴钥匙', () => { keyFor = keyFor === c.id ? '' : c.id; keyErr = ''; if (!keyFor) keyDraft = ''; drawConnections(); box.querySelector('input[type=password]')?.focus(); }).setAttribute('aria-expanded', String(keyFor === c.id));
     if (c.kind === 'web' && !c.unknown && !c.connected) button('登录', async btn => {
       btn.disabled = true;
       const res = await post('/api/connections/login', { id: c.id }).catch(() => null);
@@ -598,19 +637,23 @@ function drawConnections() {
     });
     row.append(info, acts);
     box.append(row);
+    if (c.kind === 'key' && keyFor === c.id && !c.connected) box.append(keyBox(c));
   }
+  if (typing) box.querySelector('input[type=password]')?.focus();
 }
-const onConnEvent = async () => { const [, ig] = await Promise.all([loadConns(), read('/api/dev/integrations')]); if (ig) integrations = ig; drawConnections(); drawIntegrations(); };
+const onConnEvent = queued(async () => { const [, ig] = await Promise.all([loadConns(), read('/api/dev/integrations')]); if (ig) integrations = ig; drawConnections(); drawIntegrations(); });
 const onDevices = () => { if (activeTab === 'conn') { void drawWebAccess(); void drawDevices(); } };
 // 存储：通用里一个按钮，点开在整个 App 上弹出
-// 存储旁边先写 CatBox 一共占了多大（和弹窗里「下面这些占」同一个数），算不出来就不写
+// 存储旁边先写 CatBox 一共占了多大（和弹窗里「CatBox 占」同一个数，别处装的不算），算不出来就不写
 const bytes = n => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 // 重新扫描完（inventory 事件）再取一次，数字跟着变
-const loadStorage = () => fetch('/api/inventory?id=catbox').then(r => (r.ok ? r.json() : null)).then(j => { const t = (j?.sections || []).reduce((s, p) => s + (p.size || 0), 0); if (t > 0) $('storage-size').textContent = bytes(t); }).catch(() => {}).finally(() => { delete $('storage-size').dataset.wait; });
+// 头一回还在数（scanning 且没有数）：接着转圈，数完的事件会再来取
+const loadStorage = () => fetch('/api/inventory?id=catbox').then(r => (r.ok ? r.json() : null)).then(j => { const t = (j?.sections || []).reduce((s, p) => s + (p.size || 0), 0); if (t > 0) $('storage-size').textContent = bytes(t); return !t && !!j?.scanning; }).catch(() => false).then(counting => { if (!counting) delete $('storage-size').dataset.wait; });
 $('storage-size').dataset.wait = '1';
 void loadStorage();
 $('storage-open').onclick = () => window.parent.postMessage({ catbox: 'popup', title: window.catboxT ? window.catboxT('存储') : '存储', url: '/raw/catbox/tabs/inventory/storage.html?id=catbox' }, '*');
-const onTopic = topic => { if (topic === 'connections') void onConnEvent(); else if (topic === 'devices') onDevices(); else if (topic === 'inventory') void loadStorage(); };
+// 对话归档、改名、移动了（chats）：「谁在用」里的对话名跟着换
+const onTopic = topic => { if (topic === 'connections' || topic === 'chats') void onConnEvent(); else if (topic === 'devices') onDevices(); else if (topic === 'inventory') void loadStorage(); };
 if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => onTopic(e.data?.topic));
 else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); for (const t of ['connections', 'devices', 'inventory']) es.addEventListener(t, () => onTopic(t)); }
 
@@ -653,6 +696,7 @@ function drawNotify() {
     b.onclick = () => nativeSync('notify.setMode', { mode: m.key });   // 存好了 App 发 catbox-notify，照它存下的重画
     return b;
   }));
+  $('notify-swipe').hidden = now.mode !== 'always';
   $('notify-off').hidden = now.allowed || now.mode === 'off';
   $('notify-allow').onclick = () => nativeSync('notify.allow');
 }
@@ -780,6 +824,14 @@ drawNotify();
 drawWebDebug();
 void loadAppUpdate();
 void loadSelf();
+// 由外壳确认并执行重启。不用等任何数据，放在下面那几个 await 前面，接口慢时按钮也马上在
+try {
+  if (window.parent !== window && typeof window.parent.catboxRelaunch === 'function') {
+    $('relaunch').onclick = () => void window.parent.catboxRelaunch('app');
+    $('relaunch-svc').onclick = () => void window.parent.catboxRelaunch('services');
+    $('sec-relaunch').hidden = false;
+  }
+} catch { /* 跨域框读不到外壳 */ }
 await loadTheme();
 drawPrefs();
 await load();
@@ -793,20 +845,23 @@ function drawAskAct() {
     if (!cb) continue;
     cb.checked = !!agentInfo?.[key];
     cb.onchange = async () => {
-      const saved = await post('/api/agents', { [key]: cb.checked }).catch(() => null);
-      if (!saved || saved.error) sayFail(saved?.error); else agentInfo = { ...agentInfo, ...saved };
-      cb.checked = !!agentInfo?.[key];
+      cb.disabled = true;
+      await waiting(cb, async () => {
+        const saved = await post('/api/agents', { [key]: cb.checked }).catch(() => null);
+        if (!saved || saved.error) sayFail(saved?.error); else agentInfo = { ...agentInfo, ...saved };
+        cb.checked = !!agentInfo?.[key];
+      });
+      cb.disabled = false;
     };
   }
 }
 drawAgentPane();
 void loadUpdates();
 
-// 由外壳确认并执行重启。
-try {
-  if (window.parent !== window && typeof window.parent.catboxRelaunch === 'function') {
-    $('relaunch').onclick = () => void window.parent.catboxRelaunch('app');
-    $('relaunch-svc').onclick = () => void window.parent.catboxRelaunch('services');
-    $('sec-relaunch').hidden = false;
-  }
-} catch { /* 跨域框读不到外壳 */ }
+// 反馈问题：同一个预览页，内容自己填
+$('feedback-open').onclick = () => {
+  const url = '/raw/catbox/tabs/feedback/index.html';
+  if (window.parent !== window) window.parent.postMessage({ catbox: 'popup', title: T('反馈问题'), url }, '*');
+  else window.open(url, '_blank', 'noopener');
+};
+

@@ -1,3 +1,5 @@
+import { queued } from '../../web/queued.js';
+
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
@@ -101,7 +103,11 @@ function donutChart(title, slices, centerTotal) {
 }
 
 const readOk = r => { if (!r.ok) throw new Error('没读到'); return r.json(); };
-async function load(force = false) {
+// 事件（chats）和点刷新可能挤在一起：排队画；排队期间点过刷新，下一遍就按强制的取
+let forceNext = false;
+const queuedLoad = queued(async () => { const force = forceNext; forceNext = false; await loadOnce(force); });
+function load(force = false) { forceNext ||= force; return queuedLoad(); }
+async function loadOnce(force) {
   const btn = $('refresh');
   btn.disabled = true;
   try {
@@ -128,7 +134,7 @@ async function load(force = false) {
 
 // 藏起无痕对话时，分布图里不列它们
 const hideOn = () => { try { return JSON.parse(localStorage.getItem('catbox.showHidden')) === false; } catch { return false; } };
-if ('BroadcastChannel' in window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (e.data?.topic === 'hidden' && lastTok) render(lastTok, lastNodes); });
+if ('BroadcastChannel' in window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (e.data?.topic === 'hidden' && lastTok) render(lastTok, lastNodes); else if (e.data?.topic === 'chats') void load(); });
 function render(tok, nodes) {
   const hid = hideOn() ? new Set(nodes.filter(n => n.hidden).map(n => n.id)) : new Set();
   const isAll = scopeId === 'catbox';

@@ -38,6 +38,6 @@ test('外壳收消息看来源：直接嵌的框能开弹窗，框里再嵌的�
   } finally {
     await page.close();
     await new Promise(r => box.server.close(r));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

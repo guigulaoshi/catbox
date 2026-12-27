@@ -40,6 +40,6 @@ test('改名：左栏和开着的右栏空白页显示新名字', { skip }, asyn
   } finally {
     await page.close();
     await new Promise(r => box.server.close(r)); await box.stop?.();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

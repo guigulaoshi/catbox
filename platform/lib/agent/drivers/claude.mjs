@@ -1,13 +1,14 @@
 // Claude Code 驱动：用本机装好、用户自己登录好的 claude，以打印模式加 stream-json 双向说话（官方 Agent SDK 也是这么起它的）。
 // 不经手登录、不碰令牌。提问（AskUserQuestion）、批计划（ExitPlanMode）、要不要允许某个工具都经 --permission-prompt-tool=stdio 交给我们回答。
-// 历史从 Claude 自己存的对话记录（~/.claude/projects/…/<会话>.jsonl）尾部读。
+// 历史从 Claude 自己存的对话记录（配置目录下 projects/…/<会话>.jsonl）尾部读。
+import { loginEnv } from '../../login-env.mjs';
 import { mkdir, readdir, realpath, stat, symlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { splitCommand, tuneFlags } from '../agents.mjs';
 import { logDirName, parseLog, readTail, toolLabel } from '../transcript.mjs';
 import { exitLine, spawnLines } from '../proc.mjs';
 import { strangeAsk } from '../plain.mjs';
+import { claudeDir } from '../dirs.mjs';
 
 const QUIET = /^(TodoWrite|ToolSearch|AskUserQuestion|ExitPlanMode|mcp__ccd_turn__|mcp__ccd_session__mark_chapter)/;
 const HISTORY_BYTES = 1.5e6;
@@ -15,7 +16,7 @@ const HISTORY_BYTES = 1.5e6;
 const SKIP = new Set(['user', 'stream_event', 'keep_alive', 'tool_progress', 'auth_status']);
 
 // 这段对话的记录文件：按目录找，找不到就在各目录里找同名的
-export async function claudeLog(id, cwd, root = path.join(homedir(), '.claude/projects')) {
+export async function claudeLog(id, cwd, root = path.join(claudeDir(), 'projects')) {
   if (!/^[\w-]{8,80}$/.test(String(id || ''))) return '';
   const tryFile = async f => ((await stat(f).catch(() => null))?.isFile() ? f : '');
   try { const f = await tryFile(path.join(root, logDirName(await realpath(cwd)), `${id}.jsonl`)); if (f) return f; } catch { /* 目录没了 */ }
@@ -25,7 +26,7 @@ export async function claudeLog(id, cwd, root = path.join(homedir(), '.claude/pr
 
 // 项目目录搬家后按新 cwd 续接 Claude 会话：若新目录对应的 ~/.claude/projects/<dir>/<id>.jsonl 不存在，
 // 但旧目录里还存着同名记录文件，就软链过来让 claude --resume 无缝接上。
-export async function ensureClaudeResume(id, cwd, root = path.join(homedir(), '.claude/projects')) {
+export async function ensureClaudeResume(id, cwd, root = path.join(claudeDir(), 'projects')) {
   if (!/^[\w-]{8,80}$/.test(String(id || '')) || !cwd) return '';
   let realCwd;
   try { realCwd = await realpath(cwd); } catch { return ''; }
@@ -66,7 +67,7 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
   const asks = new Map(), unknown = new Set();
   let proc = null, nativeId = resume || sessionId, ready = null, initId = 0;
   // limited：这一轮里它明说过额度用满（rate_limit_event rejected、回话带 error: 'rate_limit'），这一轮完了清掉
-  let limited = false;
+  let limited = false, authFailed = false;
   // inTurn：这一轮开着（发了话、还没等到 result）。没开着却来了它的回话或工具动作：后台命令、Monitor、子 Agent 跑完把它叫醒，自己开了一轮，
   // 也标「在干」（左栏、中栏显示忙，平台不当它闲着去收它起的东西），等这一轮的 result 再标做完
   let inTurn = false;
@@ -74,15 +75,17 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
   function onMessage(m) {
     if (m.type === 'system' && m.subtype === 'init') { if (m.session_id && m.session_id !== nativeId) { nativeId = m.session_id; emit({ t: 'id', id: nativeId }); } return; }
     if (m.type === 'control_response') { if (m.response?.request_id === initId) ready?.resolve(); return; }
-    if (m.type === 'control_cancel_request') { if (asks.delete(m.request_id)) emit({ t: 'asked', id: m.request_id }); return; }
+    if (m.type === 'control_cancel_request') { if (asks.delete(m.request_id)) emit({ t: 'asked', id: m.request_id, skipped: true }); return; }
     if (m.type === 'control_request') return onRequest(m);
     if (!inTurn && (m.type === 'assistant' || m.type === 'user' || m.type === 'stream_event')) { inTurn = true; emit({ t: 'turn', phase: 'run' }); }
     // 额度用满的回话它自己带着记号（error: 'rate_limit'），不靠看它那句话怎么写
     if (m.type === 'assistant' && m.error === 'rate_limit') limited = true;
+    if (m.type === 'assistant' && m.error === 'authentication_failed') authFailed = true;
     if (m.type === 'assistant' && !m.parent_tool_use_id) {
       // 这条回话被额度拦下了：正文是它的英文报错原话（如「You've hit your 5-hour limit…」），不是给用户的回复。
       // 不当正常气泡发出去，额度用完由 result 那一步转成一句中文（「额度用完了，今天 12:30 恢复」）。
-      const blocked = m.error === 'rate_limit';
+      // 没登录、登录失效时的正文同样是英文报错（让跑 /login，这里跑不了）：不当回复发，result 那一步说成中文并给登录钮
+      const blocked = m.error === 'rate_limit' || m.error === 'authentication_failed';
       for (const b of m.message?.content || []) {
         if (b.type === 'text' && String(b.text || '').trim()) { if (!blocked) emit({ t: 'ai', text: String(b.text).trim() }); }
         else if (b.type === 'tool_use') {
@@ -106,11 +109,12 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
     if (m.type === 'system' && /retry/i.test(m.subtype || '')) { emit({ t: 'retry', text: String(m.error || m.error_status || m.subtype) }); return; }
     if (m.type === 'result') {
       inTurn = false;
-      for (const id of [...asks.keys()]) { asks.delete(id); emit({ t: 'asked', id }); }
+      for (const id of [...asks.keys()]) { asks.delete(id); emit({ t: 'asked', id, skipped: true }); }
       // 额度用完、接口出错时它报的是 subtype success 加 is_error，也算出错
       // 这一轮出错、又有它明说的额度记号：标成 kind: 'limit'，上面照这个认，不看原话
-      const kind = limited ? 'limit' : '';
+      const kind = limited ? 'limit' : authFailed ? 'auth' : '';
       limited = false;
+      authFailed = false;
       emit(m.is_error ? { t: 'turn', phase: 'error', error: String(m.result || m.subtype || '出错了').slice(0, 1000), ...(kind && { kind }) } : { t: 'turn', phase: 'done' });
       return;
     }
@@ -163,7 +167,7 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
       if (resume) await ensureClaudeResume(resume, cwd, logRoot);
       ready = Promise.withResolvers();
       proc = spawnLines(bin, args, {
-        cwd, env, onMessage,
+        cwd, env: env && loginEnv(env), onMessage,
         onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }),
         onExit: info => {
           emit({ t: 'log', text: exitLine(info) });
@@ -221,7 +225,7 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
       for (const [id, { strange }] of [...asks]) {
         asks.delete(id);
         proc?.write({ type: 'control_response', response: strange ? { subtype: 'error', request_id: id, error: '用户打断了' } : { subtype: 'success', request_id: id, response: { behavior: 'deny', message: '用户打断了', interrupt: true } } });
-        emit({ t: 'asked', id });
+        emit({ t: 'asked', id, skipped: true });
       }
       proc?.write({ type: 'control_request', request_id: `stop-${Date.now()}`, request: { subtype: 'interrupt' } });
     },

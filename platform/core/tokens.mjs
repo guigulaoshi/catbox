@@ -8,6 +8,7 @@ import { mkdir, open, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
+import { claudeDir, codexDir } from '../lib/agent/dirs.mjs';
 
 const ID_RE = /^[\w-]{6,120}$/;
 const CODEX_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -205,8 +206,8 @@ export function createTokens({
   tree,
   talks,
   dbFile = path.join(home, 'catbox.sqlite3'),
-  claudeRoot = inTest() ? '' : path.join(homedir(), '.claude', 'projects'),
-  codexRoot = inTest() ? '' : path.join(homedir(), '.codex', 'sessions'),
+  claudeRoot = inTest() ? '' : path.join(claudeDir(), 'projects'),
+  codexRoot = inTest() ? '' : path.join(codexDir(), 'sessions'),
   agyRoot = inTest() ? '' : path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'),
   codebuddyRoot = inTest() ? '' : path.join(homedir(), '.codebuddy', 'projects'),
   gooseDb = defaultGooseDb(),
@@ -227,7 +228,9 @@ export function createTokens({
     // 库所在的目录没有就建（新装、或运行目录被清过）
     mkdirSync(path.dirname(dbFile), { recursive: true });
     // journal_size_limit：日志写回库后把 -wal 截到 4MB 以内（不设的话会一直停在最大那次的大小，全量回填后能有几十 MB）
-    const prep = () => { db = new DatabaseSync(dbFile); db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA journal_size_limit = 4194304;'); db.prepare('SELECT count(*) FROM sqlite_master').get(); };
+    const prep = () => { db = new DatabaseSync(dbFile); db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA journal_size_limit = 4194304;'); db.prepare('SELECT count(*) FROM sqlite_master').get();
+      // 只有数据页坏了时目录照样读得出，以后每次扫描都报错：打开时查一遍，走同一条挪走重建
+      if (db.prepare('PRAGMA quick_check(1)').get()?.quick_check !== 'ok') throw new Error('database disk image is malformed'); };
     try { prep(); } catch (e) {
       // 任何初始化失败都必须关掉半开的句柄，避免下次 openDb() 复用坏对象
       try { db?.close(); } catch { /* 本来就没开成 */ }
@@ -336,7 +339,18 @@ export function createTokens({
 
   async function scanOne(conn, talkId, agent, native, fileHint, existingMap, touchedClaudeTalks) {
     const key = `${talkId}|${agent}|${native}`;
-    const row = existingMap.get(key) || null;
+    let row = existingMap.get(key) || null;
+    // 同一段会话换了归属（扫的时候还没记下是哪段对话的，先记进了「其他」）：把那一行改到现在这段名下接着数，不当新的整份再数一遍。
+    // 按天统计里以前那部分留在原处；Claude 按消息编号去重、整段重建，不走这里
+    if (!row && agent !== 'claude') {
+      const old = [...existingMap.values()].find(r => r.agent === agent && r.native_id === native);
+      if (old) {
+        conn.prepare('UPDATE token_sources SET source_key = ?, talk_id = ? WHERE source_key = ?').run(key, talkId, old.source_key);
+        existingMap.delete(old.source_key);
+        row = { ...old, source_key: key, talk_id: talkId };
+        existingMap.set(key, row);
+      }
+    }
     let file = fileHint || '';
     if (!file) {
       if (row?.file_path && await stat(row.file_path).then(s => s.isFile(), () => false)) file = row.file_path;

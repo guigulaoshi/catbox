@@ -49,7 +49,7 @@ before(async () => {
   await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
   base = `http://127.0.0.1:${srv.address().port}`;
 });
-after(async () => { srv?.closeAllConnections(); srv?.close(); if (dir) await rm(dir, { recursive: true, force: true }); });
+after(async () => { srv?.closeAllConnections(); srv?.close(); if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
 const save = async (...urls) => {
   const p = spawn(path.join(jdkBin, exe('java')), ['-cp', path.join(dir, 'out'), 'local.catbox.workbench.Run', ...urls], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -109,5 +109,5 @@ test('对话图片和看文件的原文接口在响应头里给出真文件名',
     assert.equal(r.headers.get('content-disposition'), want);
     const i = await fetch(`http://127.0.0.1:${imgs.address().port}/api/agent/image?id=aa&path=${encodeURIComponent(pic)}`); await i.text();
     assert.equal(i.headers.get('content-disposition'), want);
-  } finally { imgs.closeAllConnections(); imgs.close(); box.server.closeAllConnections(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { imgs.closeAllConnections(); imgs.close(); box.server.closeAllConnections(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

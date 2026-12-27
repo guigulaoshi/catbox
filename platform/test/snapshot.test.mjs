@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chatDirs, excludeArgs, isHiddenDir, keepCopies, resticLiteral, sizeOf, unbackedDirs } from '../core/snapshot-plan.mjs';
+import { chatDirs, excludeArgs, isHiddenDir, keepCopies, parseAt, resticLiteral, sizeOf, unbackedDirs } from '../core/snapshot-plan.mjs';
 import { backupSizes } from '../core/dev.mjs';
 import { findCommand, withPath } from '../lib/os.mjs';
 
@@ -214,4 +214,23 @@ test('snapshot.mjs restore：目标路径是已存在的普通文件时返回中
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
+});
+
+test('备份页的聊天记录：猫窝这一段带 root，页面照界面语言译它的名字', async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-root-name-'));
+  try {
+    const nodes = ['catbox', 'mine'].map(id => ({ id, name: id === 'catbox' ? '猫窝' : '我的', dir: path.join(top, id) }));
+    for (const n of nodes) { mkdirSync(path.join(n.dir, '.catbox', 'history', '2026-12'), { recursive: true }); }
+    const { archive } = await backupSizes(path.join(top, 'data'), nodes);
+    assert.deepEqual(archive.map(a => [a.name, !!a.root]), [['猫窝', true], ['我的', false]]);
+    assert.match(readFileSync(new URL('../tabs/settings/data.js', import.meta.url), 'utf8'), /user: !a\.root/);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('--at：只写日期算到那天结束，写得不对不当成「那之前没有快照」', () => {
+  assert.equal(+parseAt('2026-03-05'), +new Date(2026, 2, 5, 23, 59, 59));
+  assert.equal(+parseAt('2026-03-05 14:30'), +new Date(2026, 2, 5, 14, 30, 0));
+  assert.equal(+parseAt('2026-03-05T00:00:07'), +new Date(2026, 2, 5, 0, 0, 7));
+  assert.equal(+parseAt('2026-03-05T14:30:01.123456-08:00'), Date.parse('2026-03-05T22:30:01.123Z'));
+  for (const bad of ['', '昨天', '2026-13-01', '2026-02-30', '2026-03-05 25:00', '03-05']) assert.equal(parseAt(bad), null, bad);
 });

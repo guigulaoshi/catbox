@@ -96,7 +96,7 @@ test('服务重启保护与断线恢复：shutdown 落盘中断记号、重启�
       readFile(path.join(platRoot, 'bin/start.mjs'), 'utf8'),
     ]);
     assert.match(chatJs, /if \(j\.proxy \|\| !j\.error\).*scheduleJoin/s, '瞬时代理 502 应自动重连');
-    assert.match(chatJs, /if \(j\.stuck\) return veil/, '503 仅 stuck 时才停止自动重连');
+    assert.match(chatJs, /if \(j\.stuck\) return setDown/, '503 仅 stuck 时才停止自动重连');
     assert.match(chatJs, /phase === 'ask'\) veilSoon\(/, '运行中断线应盖上转圈等重连');
     assert.match(startSh, /busySessions/, 'start.mjs all 应检查运行中的对话');
     assert.match(startSh, /--wait/, 'start.mjs all 应支持 --wait 等空闲重启');
@@ -129,7 +129,7 @@ test('收工先请对话服务自己退：只认运行目录里的口令，它�
 test('在对话里重启：起的服务不带调用方变量；发起重启的那段恢复时说已经重启好、不再「接着做」，别的段照常接着做', async () => {
   const { markRestartBy, serviceEnv, RESTARTED } = await import('../lib/start-plan.mjs');
   const { agentEnv } = await import('../lib/agent/proc.mjs');
-  const env = serviceEnv({ PATH: '/bin', CATBOX_HOME: '/h', CATBOX_START_OUT: '1', CATBOX_EDIT_ID: 'a', CATBOX_EDIT_DIR: '/d', CATBOX_AGENT: 'claude' });
+  const env = serviceEnv({ PATH: '/bin', CATBOX_HOME: '/h', CATBOX_START_OUT: '1', CATBOX_EDIT_ID: 'a', CATBOX_EDIT_DIR: '/d', CATBOX_AGENT: 'claude', CATBOX_LOCK_HELD: 'dell' });
   assert.deepEqual(env, { PATH: '/bin', CATBOX_HOME: '/h' }, '服务环境去掉调用它的对话的变量');
   assert.equal(agentEnv({ CATBOX_START_OUT: '1' }, { CATBOX_EDIT_ID: 'x' }).CATBOX_START_OUT, undefined, 'Agent 环境也不带挪出记号');
 

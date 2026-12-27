@@ -67,6 +67,8 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     const left = due - now();
     const t = setTimeout(left > MAX_WAIT ? () => arm(id, at, due) : async () => {
       timers.delete(id);
+      // 排上以后你改成了「停下不动」：不发
+      if ((await agents.onLimit().catch(() => null))?.mode === 'stop') { await mark(id, at, 0); return; }
       // 对话服务重启过、这一条还没开：先开起来，它会带回落盘的额度记号
       await chat.ensure(id).catch(() => null);
       const s = (await sessions()).find(x => x.id === id);

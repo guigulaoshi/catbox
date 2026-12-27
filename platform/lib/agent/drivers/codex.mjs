@@ -1,5 +1,6 @@
 // Codex 驱动：用本机装好、用户自己登录好的 codex，起 codex app-server（stdio 上的 JSON-RPC）。
 // 审批（跑命令、改文件、要权限）和向用户提问都是它发来的请求，交给我们回答。历史从续接时它回的线程里读。
+import { createHash } from 'node:crypto';
 import { createRpc, exitLine } from '../proc.mjs';
 import { splitCommand, windowFlags } from '../agents.mjs';
 import { strangeAsk } from '../plain.mjs';
@@ -43,11 +44,15 @@ export function approvalOf(method, p = {}) {
   return { card, reply: option => (more ? { permissions: option === 'allow' || option === 'always' ? p.permissions || {} : {}, scope: option === 'always' ? 'session' : 'turn' } : { decision: words[option] || words.deny }) };
 }
 
-// notes：这一段带的上下文，作为开发者说明（developerInstructions）给
-export function createCodexDriver({ cwd, resume = '', last = false, model, effort, window = 0, askBeforeAct = false, notes = '', bin = 'codex', env } = {}, emit) {
+// notes：这一段带的上下文，作为开发者说明（developerInstructions）给。接回原来那段时 Codex 不认新给的开发者说明，沿用开头那份：
+// 说明变了的（换了语言这类）另往这段里补一条开发者消息。noteBook：{ get(编号), set(编号, 指纹) }，记着每段已经给过哪一份
+const stamp = text => createHash('sha1').update(text).digest('hex');
+export function createCodexDriver({ cwd, resume = '', last = false, model, effort, window = 0, askBeforeAct = false, notes = '', noteBook = null, bin = 'codex', env } = {}, emit) {
   const asks = new Map(), seen = new Set();
   let rpc = null, threadId = resume, turnId = '', loaded = [];
   const ended = new Set();
+  // 改文件的确认请求只带条目编号，要改哪些文件在它先发来的 item/started 里：记下来写进权限卡
+  const changing = new Map();
   // 额度用完它给的是代号 codexErrorInfo: usageLimitExceeded（也可能包成对象），照代号认，不看那句话怎么写；full：它报的额度窗口这会儿有用满的
   let full = false;
   const limitKind = err => { const i = err?.codexErrorInfo; return i === 'usageLimitExceeded' || (i && typeof i === 'object' && 'usageLimitExceeded' in i) || full ? { kind: 'limit' } : {}; };
@@ -60,7 +65,7 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
       if (method === 'execCommandApproval' || method === 'applyPatchApproval') return { decision: 'approved_for_session' };
       if (method === 'item/permissions/requestApproval') return { permissions: p.permissions || {}, scope: 'turn' };
     }
-    const gate = approvalOf(method, p);
+    const gate = approvalOf(method, changing.has(p.itemId) && !p.fileChanges ? { ...p, fileChanges: changing.get(p.itemId) } : p);
     if (gate) return ask(id, gate.card, r => gate.reply(r.option));
     if (method === 'item/tool/requestUserInput') {
       const qs = p.questions || [];
@@ -83,7 +88,8 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
   function onNotify(method, p) {
     if (p.threadId && threadId && p.threadId !== threadId) return;
     if (method === 'turn/started') { const id = p.turn?.id; if (id && !ended.has(id)) turnId = id; return; }
-    if (method === 'item/completed') { const it = codexItem(p.item); if (it && it.k !== 'me') emit(it.k === 'tool' ? { t: 'tool', label: it.label } : { t: 'ai', text: it.text }); return; }
+    if (method === 'item/started' && p.item?.type === 'fileChange') changing.set(p.item.id, Object.fromEntries((p.item.changes || []).map(c => [c.path, c])));
+    if (method === 'item/completed') { changing.delete(p.item?.id); const it = codexItem(p.item); if (it && it.k !== 'me') emit(it.k === 'tool' ? { t: 'tool', label: it.label } : { t: 'ai', text: it.text }); return; }
     if (method === 'serverRequest/resolved') { const id = `codex-${p.requestId}`; if (asks.delete(id)) emit({ t: 'asked', id }); return; }
     if (method === 'turn/completed') {
       if (p.turn?.id) ended.add(p.turn.id);
@@ -122,11 +128,19 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
         threadId = (list?.data || []).find(t => !t.cwd || t.cwd === cwd)?.id || '';
       }
       let got = null;
-      const extra = { approvalPolicy: askBeforeAct ? 'on-request' : 'never', sandbox: askBeforeAct ? 'workspace-write' : 'danger-full-access', ...(model ? { model } : {}), ...(notes ? { developerInstructions: notes } : {}) };
+      // 每步先问用 on-request：工作目录里的命令和改文件直接做，要出沙箱（改目录外的文件、联网）才问；设置页照这个写明。
+      // approvalsReviewer 写明交给用户：不写时 Codex 会照它自己的默认让另一个模型代批，越界了用户也看不到
+      const extra = { approvalPolicy: askBeforeAct ? 'on-request' : 'never', ...(askBeforeAct ? { approvalsReviewer: 'user' } : {}), sandbox: askBeforeAct ? 'workspace-write' : 'danger-full-access', ...(model ? { model } : {}), ...(notes ? { developerInstructions: notes } : {}) };
       if (threadId) got = await rpc.call('thread/resume', { threadId, cwd, ...extra }).catch(e => { emit({ t: 'fresh', text: `${threadId}：${e.message}` }); return null; });
+      const resumed = !!got;
       if (!got) { got = await rpc.call('thread/start', { cwd, ...extra }); }
       const id = got.thread?.id || threadId;
       if (id !== threadId) { threadId = id; emit({ t: 'id', id }); }
+      if (notes && noteBook) {
+        const told = !resumed || noteBook.get(id) === stamp(notes) || await rpc.call('thread/inject_items', { threadId: id, items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `这段对话现在的说明（盖过前面同类的旧说明）：\n${notes}` }] }] })
+          .then(() => true, e => { emit({ t: 'log', text: `新说明没补上：${e.message}` }); return false; });
+        if (told) noteBook.set(id, stamp(notes));
+      }
       loaded = (got.thread?.turns || []).flatMap(t => (t.items || []).map(codexItem)).filter(Boolean);
     },
     async history() {

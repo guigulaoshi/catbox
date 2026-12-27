@@ -154,3 +154,47 @@ test('桌面外壳：服务起不来，试几次就停手，窗口里写明报�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('桌面外壳：远端电脑连不上，页面写人话不露错误码，那台回来了自己接上', { skip, timeout: 60000 }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-away-')), repo = path.join(top, 'platform'), data = path.join(top, 'data');
+  let app = null, srv = null;
+  const serve = port => new Promise((ok, no) => {
+    const s = http.createServer((q, r) => { r.writeHead(200, HTML); r.end('<title>far</title><h1 id="far">far</h1>'); });
+    s.once('error', no); s.listen(port, '127.0.0.1', () => ok(s));
+  });
+  const stop = s => { s.closeAllConnections(); return new Promise(ok => s.close(ok)); };
+  try {
+    await cp(path.join(plat, 'app'), path.join(repo, 'app'), { recursive: true, filter: f => !f.includes('node_modules') });
+    await mkdir(path.join(repo, 'bin')); await writeFile(path.join(repo, 'bin/start.mjs'), '');
+    // 无头时外壳只认本机：试验的这份放开，清单里先写好一台「远端」（回环地址准走 http）
+    const main = path.join(repo, 'app/main.mjs'), src = await readFile(main, 'utf8'), open = src.replace('(STAGING || HEADLESS) ? hostStore.list().list[0] : hostStore.active()', 'hostStore.active()');
+    assert.notEqual(open, src); await writeFile(main, open);
+    srv = await serve(0);
+    const { port } = srv.address();
+    await stop(srv); srv = null;
+    await mkdir(data, { recursive: true });
+    await writeFile(path.join(data, 'hosts.json'), JSON.stringify({ current: 'far', hosts: [{ id: 'far', name: '书房', origin: `http://127.0.0.1:${port}` }] }));
+    app = await pw._electron.launch({ executablePath: require(electronDir), args: [path.join(repo, 'app')], env: { ...process.env, CATBOX_HEADLESS: '1', CATBOX_PORT: '1', CATBOX_APP_DATA: data, CATBOX_HOME: path.join(top, 'home') } });
+    const run = js => app.evaluate(({ BaseWindow }, code) => BaseWindow.getAllWindows()[0].contentView.children[0].webContents.executeJavaScript(code, true), js).catch(() => null);
+    const until = async (what, fn) => { for (const end = Date.now() + 25000; ;) { const v = await fn(); if (v) return v; assert.ok(Date.now() < end, what); await new Promise(r => setTimeout(r, 50)); } };
+    const failed = () => run("location.pathname.endsWith('remote-fail.html') && !!document.getElementById('why').textContent"), far = () => run("!!document.getElementById('far')");
+    await until('停在连不上页', failed);
+    const text = await run('document.body.innerText');
+    assert.match(text, /那台电脑开着，但 CatBox 没在运行。|That computer is on, but CatBox isn't running on it\./);
+    assert.doesNotMatch(text, /ERR_/);
+    srv = await serve(port);
+    await until('那台回来了自己接上', far);
+    // 又关了：点重试还在这一页；再回来照样自己接上
+    await stop(srv); srv = null;
+    await run('location.reload()');
+    await until('又停在连不上页', failed);
+    await run("document.getElementById('retry').click()");
+    await until('重试没成，按钮放开', async () => (await failed()) && (await run("!document.getElementById('retry').disabled")));
+    srv = await serve(port);
+    await until('再次自己接上', far);
+  } finally {
+    await app?.close();
+    if (srv) await stop(srv);
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

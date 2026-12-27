@@ -54,7 +54,9 @@ const sh = (cmd, args, opts = {}) => new Promise(resolve => {
 if (hook) {
   const book = JSON.parse(await readFile(path.join(home, 'push-tests.json'), 'utf8').catch(() => '{}'));
   const done = (book.runs || []).find(r => !r.partial);
-  if (done?.ok && done.stamp && done.stamp === stamp && (done.tplStamp || '') === tplStamp) { console.log('推送档：这份代码已经测过、全过，放行'); process.exit(0); }
+  // 放行看要推的那个提交，不看工作区：带着没提交的修复测过全绿，推的那份不含它，照样没测过
+  const pushed = dir => (head ? commitStamp(dir, head) : '');
+  if (done?.ok && done.stamp && done.stamp === pushed(plat) && (done.tplStamp || '') === pushed(path.join(path.dirname(plat), 'templates'))) { console.log('推送档：这份代码已经测过、全过，放行'); process.exit(0); }
   console.log('推送档测试：这份代码还没整档测过，现在跑（约 2–3 分钟，本机与 Windows 实机并行）；不想等可以 git push --no-verify 跳过');
 }
 
@@ -67,7 +69,11 @@ async function tplAlreadyPassed(t) {
 }
 
 const wanted = id => !only.length || only.includes(id);
-const tpls = templateTests(path.dirname(plat)).filter(t => wanted(`tpl-${t.template}`));
+const allTpls = templateTests(path.dirname(plat));
+// 步骤名打错的话一步都不跑、照样退出码 0，看着像测过了
+const unknown = only.filter(id => !['unit', 'pushunit', 'windows', ...allTpls.map(t => `tpl-${t.template}`)].includes(id));
+if (unknown.length) { console.error(`没有这几步：${unknown.join(' ')}`); process.exit(2); }
+const tpls = allTpls.filter(t => wanted(`tpl-${t.template}`));
 
 let localAllOkResolve;
 const localAllOk = new Promise(r => { localAllOkResolve = r; });

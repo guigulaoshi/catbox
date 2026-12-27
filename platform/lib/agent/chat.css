@@ -34,6 +34,16 @@ button { font: inherit; color: inherit; }
 .me .thumb .badge { flex: none; padding: 2px 5px; border-radius: 5px; background: var(--paper); color: var(--mute); font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .me .thumb .fname { font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me .bubble { max-width: 100%; padding: 8px 13px; border-radius: 16px 16px 4px 16px; background: var(--wash); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 定时任务发进来的那条：收着只有一行名字，点开看全文 */
+.me .bubble.sched { min-width: 0; white-space: normal; }
+.sched summary { display: flex; align-items: baseline; gap: 2px; cursor: pointer; list-style: none; }
+.sched summary::-webkit-details-marker { display: none; }
+.sched summary > span:first-child { flex: none; color: var(--mute); }
+.sched summary > span:first-child:lang(en) { margin-right: 4px; }
+.sched .schedname { min-width: 0; overflow-wrap: anywhere; }
+.sched summary::after { content: ""; flex: none; align-self: center; width: 6px; height: 6px; margin: -3px 2px 0 8px; border: solid var(--mute); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.sched[open] summary::after { margin-top: 3px; transform: rotate(225deg); }
+.schedfull { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 .me .bubble a { color: inherit; text-decoration: underline; text-decoration-color: var(--honey); text-underline-offset: 2px; }
 .ai { overflow-wrap: anywhere; }
 .ai .aibody > :first-child { margin-top: 0; }
@@ -57,6 +67,11 @@ button { font: inherit; color: inherit; }
 .ai .codebox { position: relative; border-radius: 10px; overflow: hidden; }
 .ai .codebox pre { margin: 0; padding: 10px 42px 10px 12px; }
 .ai .codebox .copybtn { position: absolute; top: 7px; right: 7px; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 7px; background: var(--code); box-shadow: -12px 0 10px var(--code), 7px 0 0 2px var(--code); }
+/* 反馈问题的卡片 */
+.ai .issuecard { display: flex; align-items: center; gap: 12px; margin: 0 0 .6em; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--wash); }
+.ai .issuetext { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.45; }
+.ai .issuelabel { font-size: 12px; color: var(--mute); white-space: nowrap; }
+.ai .issuego { flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--honey); color: var(--honey-ink); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .ai table { border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
 .ai th, .ai td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; vertical-align: top; }
 /* 列宽、左右滑和「右边还有」的提示在 web/tables.js */
@@ -104,6 +119,7 @@ button { font: inherit; color: inherit; }
 .ask h4 { margin: 0 0 8px; font-size: 15px; }
 .ask .head { color: var(--mute); font-size: 12px; margin-bottom: 2px; }
 .ask .q + .q { margin-top: 12px; }
+.ask .asktext { margin: 0 0 10px; max-height: 320px; overflow: auto; font-size: 13px; }
 .ask pre { margin: 0 0 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; font: 13px/1.5 -apple-system, "PingFang SC", sans-serif; }
 .ask .opts { display: flex; flex-wrap: wrap; gap: 8px; }
 .ask .opt { border: 1px solid var(--line); border-radius: 10px; padding: 7px 13px; background: var(--paper); cursor: pointer; text-align: left; }
@@ -278,7 +294,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .cover[hidden] { display: none; }
 .cover .cb-loading { display: none; min-height: 0; }
 .cover.wait .cb-loading { display: flex; }
-.cover p { margin: 0; color: var(--mute); font-size: 14px; letter-spacing: .04em; }
+.cover p { margin: 0; padding: 0 24px; max-width: 520px; text-align: center; line-height: 1.7; color: var(--mute); font-size: 14px; letter-spacing: .04em; }
 .cover.wait p { display: none; }
 .cover button { border: 0; border-radius: 12px; padding: 11px 30px; background: var(--honey); color: var(--honey-ink); font: 700 16px -apple-system, "PingFang SC", sans-serif; cursor: pointer; }
 @keyframes breathe { 50% { opacity: .35; } }
@@ -325,6 +341,9 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .usage { display: inline-flex; gap: 4px; align-items: center; flex: none; }
 .say .usage:empty { display: none; }
 .loginbtn { display: inline-flex; align-items: center; height: 22px; margin-left: 8px; padding: 0 9px; border: 1px solid color-mix(in oklab, var(--honey) 55%, var(--line)); border-radius: 11px; background: color-mix(in oklab, var(--honey) 16%, transparent); color: var(--honey); font: 600 12px/1 -apple-system, "PingFang SC", sans-serif; cursor: pointer; vertical-align: middle; }
+/* 窄屏上按钮不折行、不挤；旁边已经有登录钮了，模型钮里不再挂「未登录」，让出地方显示名字 */
+.loginbtn, .loginslot { flex: none; white-space: nowrap; }
+:root[data-phone] #musage .logintag { display: none; }
 .loginbtn:hover { background: var(--honey); color: var(--honey-ink); }
 .loginbtn:disabled { opacity: .65; cursor: progress; }
 .say .usage .loginbtn { margin-left: 2px; }
@@ -454,10 +473,19 @@ body.resizing { user-select: none; cursor: row-resize; }
 /* 对话服务持续断连（超过约 3 秒）时的顶部温和轻量提示，非阻塞且不遮盖草稿 */
 .reconnbar { position: relative; z-index: 7; flex: none; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 14px; border-bottom: 1px solid color-mix(in oklab, var(--honey) 40%, var(--line)); background: color-mix(in oklab, var(--honey) 14%, var(--paper)); color: var(--ink); font-size: 13px; line-height: 1.4; }
 .reconnbar[hidden] { display: none; }
-.reconnbar .ring { flex: none; width: 11px; height: 11px; border: 1.7px solid color-mix(in oklab, var(--honey) 85%, var(--ink)); border-right-color: transparent; border-radius: 50%; animation: sendspin .9s linear infinite; }
+/* Agent 起不来、退出了：顶上一条，写明原因、给「重新打开」；记录、输入框和换模型照常用 */
+.downbar { position: relative; z-index: 4; flex: none; display: flex; align-items: center; gap: 8px 12px; padding: 8px 14px; border-bottom: 1px solid color-mix(in oklab, var(--honey) 45%, var(--line)); background: color-mix(in oklab, var(--honey) 16%, var(--paper)); color: var(--ink); font-size: 13.5px; line-height: 1.45; }
+.downbar[hidden], .downbar .ring[hidden] { display: none; }
+.downsay { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.downsay b { font-weight: 600; margin-right: 8px; }
+.downacts { flex: none; display: flex; align-items: center; gap: 8px; }
+.downacts > button { height: 32px; margin: 0; padding: 0 14px; border: 0; border-radius: 8px; background: var(--honey); color: var(--honey-ink); font: inherit; font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; }
+.downacts > button:disabled { opacity: .55; cursor: progress; }
+:root[data-phone] .downacts > button { height: 38px; }
+.reconnbar .ring, .downbar .ring { flex: none; width: 11px; height: 11px; border: 1.7px solid color-mix(in oklab, var(--honey) 85%, var(--ink)); border-right-color: transparent; border-radius: 50%; animation: sendspin .9s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .reconnbar .ring, .say .tbtn.mic[data-rec="1"], .say .sendbtn.stop.stopping, .say .pic .up:empty::after { animation: none; }
-  .reconnbar .ring { opacity: .8; }
+  .reconnbar .ring, .downbar .ring, .say .tbtn.mic[data-rec="1"], .say .sendbtn.stop.stopping, .say .pic .up:empty::after { animation: none; }
+  .reconnbar .ring, .downbar .ring { opacity: .8; }
   .syncbar::after { animation: none; width: 100%; opacity: .6; }
 }
 

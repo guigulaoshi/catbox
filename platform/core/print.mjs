@@ -110,7 +110,9 @@ export function createPrint({ files, run = defaultRun }) {
         const res = await submit(await body());
         send(200, res);
       } catch (e) {
-        send(e.status || 500, { ok: false, error: e.message || '打印失败' });
+        // 认得的原因原样说；系统命令的原始报错带着本机路径，只进日志
+        if (!e.status) console.error(`打印没成：${e.message || e}`);
+        send(e.status || 500, { ok: false, error: e.status ? e.message : '打印失败' });
       }
       return true;
     }

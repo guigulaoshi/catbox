@@ -126,7 +126,8 @@ test('新建对话选模板：写进 .catbox/chat.json 并按对话挂上模板�
   try {
     const id = await tree.add({ name: '京都', dir: path.join(top, 'chats', 'kyoto'), template: 'trip' });
     const saved = JSON.parse(await readFile(path.join(top, 'chats', 'kyoto', '.catbox', 'chat.json'), 'utf8'));
-    assert.deepEqual(saved, { id: '京都', name: '京都', template: 'trip' });
+    assert.match(saved.uid, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(saved, { uid: saved.uid, id: '京都', name: '京都', template: 'trip' });
     const node = await tree.find(id);
     assert.equal(node.template, 'trip');
     assert.equal(node.tabs[0].name, '行程');
@@ -243,7 +244,7 @@ test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平
       await writeFile(path.join(stray, 'z.output'), 'x');
       try { assert.equal((await fetch(`${base}/api/file/read?path=${encodeURIComponent(path.join(stray, 'z.output'))}`)).status, 404); }
       finally { await rm(path.join(tmpdir(), `stray-${process.pid}`), { recursive: true, force: true }); }
-    } finally { await rm(winTop, { recursive: true, force: true }); }
+    } finally { await rm(winTop, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
   } finally {
     await new Promise(r => box.server.close(r));
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -428,7 +429,7 @@ test('在访达里拷贝了对话文件夹（chat.json 带着一样的编号）�
     // 再列一遍不变
     const again = (await tree.nodes()).filter(n => n.parent === pid).map(k => [k.id, k.dir]).sort();
     assert.deepEqual(again, kids.map(k => [k.id, k.dir]).sort());
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 

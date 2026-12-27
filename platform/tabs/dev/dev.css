@@ -8,7 +8,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--honey); outline-offset: 2px; }
 .top { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 14px; min-width: 0; }
 .acts { display: flex; flex-wrap: nowrap; gap: 6px; flex: none; }
-.btn { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); white-space: nowrap; }
+.btn { min-height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); white-space: nowrap; }
 .top .acts .btn { padding: 0 10px; font-size: 13px; }
 .btn:hover { border-color: var(--honey); }
 .btn.main { border-color: var(--honey); background: var(--honey); color: var(--honey-ink); font-weight: 600; }
@@ -124,7 +124,7 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .todo-del:hover { background: var(--wash); color: var(--bad); opacity: 1; }
 .gact { border: 0; background: none; color: var(--mute); font-size: 12px; font-weight: 500; padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
 .gact:hover { background: var(--paper); color: var(--ink); }
-.gact[aria-busy="true"], .todo-del[aria-busy="true"] { background: var(--wash); color: var(--honey); opacity: .85; cursor: progress; }
+.gact[aria-busy="true"], #refresh[aria-busy="true"], .todo-del[aria-busy="true"] { background: var(--wash); color: var(--honey); opacity: .85; cursor: progress; }
 .todo-err { margin-bottom: 12px; padding: 8px 12px; border-radius: 9px; border: 1px solid color-mix(in oklab, var(--bad) 40%, var(--line)); background: color-mix(in oklab, var(--bad) 10%, var(--paper)); color: var(--bad); font-size: 13px; }
 
 .svc { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 10px 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
@@ -216,7 +216,7 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 /* 刚删的：一窄行，灰字，名字划掉，右边「撤销」 */
 .sched.gone { display: flex; align-items: center; gap: 8px; padding: 4px 14px; color: var(--mute); font-size: 12px; }
 .sched.gone b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; text-decoration: line-through; }
-.sched-sec .schederr { color: var(--bad, #c0392b); }
+.sched-sec .schederr, .todo-grp-broken { color: var(--bad, #c0392b); }
 .sched.gone .btn { margin-left: auto; height: 24px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
 .sched .what small { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 2px; color: var(--mute); font-size: 12px; }
 .sched .sum { margin: 6px 0 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }

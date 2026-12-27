@@ -9,8 +9,9 @@ import test from 'node:test';
 import { createLimits } from '../core/limits.mjs';
 import { createClaudeDriver } from '../lib/agent/drivers/claude.mjs';
 import { createCodexDriver } from '../lib/agent/drivers/codex.mjs';
-import { errorKind } from '../lib/agent/plain.mjs';
+import { errorKind, explainError } from '../lib/agent/plain.mjs';
 import { createTerm } from '../lib/term/service.mjs';
+import { exitLine, spawnLines } from '../lib/agent/proc.mjs';
 import { fakeCommand } from './_fake.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -197,4 +198,37 @@ test('额度：整条链路——对话因额度停下，对话服务报给主�
     await new Promise(r => main.close(r));
     await rm(top, { recursive: true, force: true, maxRetries: 3 });
   }
+});
+
+test('没登录：Claude 的英文报错原话不当回复发，按记号说成「还没登录」并给登录钮', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-fake-claude-auth-'));
+  const bin = await fakeBin(dir, 'claude', `m => {
+    if (m.type === 'control_request' && m.request.subtype === 'initialize') return [{ type: 'control_response', response: { request_id: m.request_id, subtype: 'success' } }];
+    if (m.type !== 'user') return;
+    const raw = 'Not logged in · Please run /login';
+    return [{ type: 'assistant', error: 'authentication_failed', message: { content: [{ type: 'text', text: raw }] } }, { type: 'result', subtype: 'success', is_error: true, result: raw }];
+  }`);
+  const got = [];
+  const d = createClaudeDriver({ cwd: dir, bin }, e => got.push(e));
+  try {
+    await d.start();
+    d.send('你好');
+    assert.ok(await until(() => got.some(e => e.t === 'turn' && e.phase === 'error')));
+    const bad = got.find(e => e.t === 'turn' && e.phase === 'error');
+    assert.equal(bad.kind, 'auth');
+    assert.equal(got.some(e => e.t === 'ai'), false, '英文报错原话不当 AI 气泡');
+    assert.equal(explainError(bad.error, { agent: 'Claude', kind: bad.kind }), 'Claude 还没登录，需要先登录');
+    assert.equal(explainError('401 oauth token has expired', { agent: 'Claude' }), 'Claude 登录过期了，需要重新登录');
+    // Codex 从没登录过时的原话：不带「not logged in」，也不能说成过期
+    assert.equal(explainError('unexpected status 401 Unauthorized: Missing bearer or basic authentication in header', { agent: 'Codex' }), 'Codex 还没登录，需要先登录');
+  } finally { d.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('我们自己收掉的 Agent：就算它以退出码 1 走（Windows 强停），也记成平台收掉、不进日志页的错误', async () => {
+  const child = "process.on('SIGTERM', () => process.exit(1)); process.stdin.resume(); console.log(JSON.stringify({ up: 1 }));";
+  const done = Promise.withResolvers(), up = Promise.withResolvers();
+  const proc = spawnLines(process.execPath, ['-e', child], { onMessage: () => up.resolve(), onExit: done.resolve });
+  await up.promise;
+  proc.kill();
+  assert.match(exitLine(await done.promise), /信号 SIGTERM/);
 });

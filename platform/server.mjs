@@ -1,14 +1,16 @@
 // CatBox 的主服务：把平台层（platform/）和项目树、对话记录、文件、服务拼起来。
 // 本机 4500（http，只听 127.0.0.1），外面 4502（https，配过对的设备经 Tailscale 或局域网进来，和本机一样用）。
 // 对话在旁边单独一个进程里跑（chat-server.mjs，4501），页面经这里的 /term/ 转过去；重启主服务不打断对话。
-// 数据目录默认 ~/.catbox（CATBOX_HOME 可改）：chats.json 每段对话怎么接、agents.json Agent 设置、devices.json 配对设备（roots.json 在个人数据目录 chats/.catbox/）
+// 数据目录默认 ~/.catbox（CATBOX_HOME 可改）：chats.json 每段对话怎么接、devices.json 配对设备（对话清单 roots.json 和用户自己选的设置 theme.json、agents.json、pins.json 在个人数据目录 chats/.catbox/）
 // devices.json 配过对的设备、procs.json 和 logs/ 项目的服务、schedules/ 定时任务跑的状态和记录、run/ 对话服务的口令和运行时文件。
 // 每个项目目录里的 .catbox/ 是这段对话自己的东西：docs/ 长期文档（规矩和上下文在对话的 AGENTS.md，见 core/chat-agents.mjs）、handoffs/ 换 Agent 的交接稿、uploads/ 贴进来的文件。
+import { isolationEnv } from './lib/agent-isolate.mjs';
 import { homedir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import { existsSync, copyFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
+import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { createPlatform } from './lib/server.mjs';
@@ -18,6 +20,7 @@ import { alive, computerName, inTest, spawnAway } from './lib/os.mjs';
 import { serviceEnv } from './lib/start-plan.mjs';
 import { assertIsolated, inside, prodDirs } from './lib/isolate.mjs';
 import { createTermProxy } from './lib/term-proxy.mjs';
+import { processRows } from './lib/os.mjs';
 import { createSvcProxy } from './lib/svc-proxy.mjs';
 import { selfTls, createTailscaleTls } from './lib/tls.mjs';
 import { createSecureContext } from 'node:tls';
@@ -25,6 +28,7 @@ import { createAgents } from './lib/agent/agents.mjs';
 import { createSwitch } from './lib/agent/switch.mjs';
 import { readJson, readJsonStrict, writeJson } from './lib/agent/jsonfile.mjs';
 import { createTheme } from './core/theme.mjs';
+import { createFeedback } from './core/feedback.mjs';
 import { createTree } from './core/tree.mjs';
 import { createSkills } from './core/skills.mjs';
 import { createCompat } from './core/compat.mjs';
@@ -32,6 +36,9 @@ import { createCluster } from './core/cluster.mjs';
 import { createChats } from './core/chats.mjs';
 import { createFiles } from './core/files.mjs';
 import { busyAtUrl, createProcs } from './core/procs.mjs';
+import { createSvcOwner, svcMap } from './core/svc-ports.mjs';
+import { bookedPids } from './core/down-plan.mjs';
+import { svcOffset } from './lib/portable.mjs';
 import { createRuns } from './core/runs.mjs';
 import { createButtonJobs, updateOutput } from './core/button-jobs.mjs';
 import { UPDATE_AGENTS } from './bin/agent-update.mjs';
@@ -48,8 +55,11 @@ import { createNotices } from './core/notices.mjs';
 import { createCrashGuard } from './core/crash-guard.mjs';
 import { createLimits } from './core/limits.mjs';
 import { createRecycle } from './core/recycle.mjs';
-import { ARCHIVED } from './core/personal.mjs';
+import { AGENTS, ARCHIVED, CHAT_MODELS, PINS, THEME } from './core/personal.mjs';
+import { HIDDEN_PINS, HIDDEN_ROOTS, mergeList, saveList } from './core/private-list.mjs';
 import { pullFromBackup } from './core/snapshot-run.mjs';
+import { targetStatus } from './core/backup-target.mjs';
+import { platformDrive } from './core/drive.mjs';
 import { createRelay } from './core/relay.mjs';
 import { createWaiting, waitingOf } from './core/waiting.mjs';
 import { createActivity } from './core/activity.mjs';
@@ -67,18 +77,10 @@ import { createContext } from './core/context.mjs';
 import { createTokens } from './core/tokens.mjs';
 import { createEvents } from './core/events.mjs';
 import { createPrint } from './core/print.mjs';
-import { defaultHome as homeDefault, homeDir as homeOf } from './lib/home.mjs';
+import { bundleOf, bundleRoot, defaultChats, defaultHome, homeDir, personalDir } from './lib/places.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// 放在整套 CatBox 目录（~/CatBox/platform/）里时，默认用旁边的 runtime/、chats/、templates/、tools/；单独开源出来跑时回退到 ~/.catbox 和 ~/Workspace
-const bundleOf = dir => {
-  if (path.basename(dir) !== 'platform') return '';
-  const up = path.dirname(dir);
-  return (existsSync(path.join(up, 'chats')) || existsSync(path.join(up, 'templates'))) ? up : '';
-};
-const bundleRoot = () => bundleOf(here);
-export const defaultHome = () => homeDefault(here);
-export const homeDir = () => homeOf(here);
+export { defaultHome, homeDir, defaultChats, personalDir };
 const defaultSub = (envKey, sub, { requireBundleExists = false, fallback, altEnv = '' } = {}) => () => {
   if (process.env[envKey]) return process.env[envKey];
   if (altEnv && process.env[altEnv]) return process.env[altEnv];
@@ -87,12 +89,6 @@ const defaultSub = (envKey, sub, { requireBundleExists = false, fallback, altEnv
   if (fallback) return fallback();
   const shared = path.join(homedir(), 'CatBox', sub);
   return existsSync(shared) ? shared : path.join(homeDir(), sub);
-};
-export const defaultChats = () => {
-  if (process.env.CATBOX_CHATS) return process.env.CATBOX_CHATS;
-  const r = bundleRoot();
-  if (r) return path.join(r, 'chats');
-  return path.join(homedir(), 'Workspace');
 };
 export const defaultTools = defaultSub('CATBOX_TOOLS', 'tools', { requireBundleExists: true });
 export const defaultSkills = defaultSub('CATBOX_SKILLS', 'skills');
@@ -127,14 +123,6 @@ const safeId = id => String(id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_');
 // chatsDir：新建最上层对话时目录默认放在哪（CATBOX_CHATS，不给就是 ~/CatBox/chats 或 ~/Workspace）
 // catboxDir：猫窝这段对话的目录（它的 .catbox 个人数据、Agent 在哪干活、下级对话放哪），默认 <chatsDir>/猫窝；
 // 平台代码（selfDir）只放程序，猫窝的清单 catbox.json 跟着代码走。测试另给 selfDir 又没给 chatsDir 时就用 selfDir，免得碰到真数据
-// 平台自己的个人数据（对话清单、归档的对话、已没了的对话的档案）：对话目录的 .catbox/，随快照备份
-export const personalDir = () => {
-  if (process.env.CATBOX_DATA) return process.env.CATBOX_DATA;
-  // 试用版、测试把 CATBOX_HOME 指到别处，个人数据跟着它；start.mjs 起正式服务时也把默认的 runtime/ 显式传进来，那不算，照样放 chats/.catbox/
-  const h = process.env.CATBOX_HOME;
-  const norm = p => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
-  return h && norm(h) !== norm(defaultHome()) ? h : path.join(defaultChats(), '.catbox');
-}
 export const catboxHome = (chatsDir = defaultChats()) => path.join(chatsDir, '猫窝');
 export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here, bundleDir = '', tls = null, sitePort = 4502, hosts = () => [], fetchImpl = fetch, agentOptions = {}, devOptions = {}, tokenOptions = {}, toolsOptions = {}, chatsDir = '', catboxDir = '', toolsDir = defaultTools(), skillsDir = defaultSkills(), templatesDir = '', onDevices = () => {}, clusterOptions = {}, restartServices = null, selfUpdateOptions = {}, ownsAgents = false } = {}) {
   const topChats = chatsDir || defaultChats();
@@ -156,7 +144,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
   const events = createEvents();
   const compat = createCompat({ templatesDir: tplDir, agentsFile: path.join(here, 'lib', 'agent', 'drivers', 'compat.json') });
   const skills = createSkills({ skillsDir, templatesDir: tplDir, selfDir, bundleDir: filesRoot, tree: { nodes: () => tree.nodes() }, onChange: reason => { events.emit('skills', { reason }); void hotplug?.trigger({ reason, refresh: true }); } });
-  tree = createTree({ home, rootsFile: path.join(dataDir, 'roots.json'), self: { id: 'catbox', dir: nestDir, name: '猫窝', manifest: path.join(selfDir, 'catbox.json'), ports: { 4500: Number(process.env.CATBOX_PORT) || 4500, 4501: Number(process.env.CATBOX_CHAT_PORT) || 4501 } }, rootDir: filesRoot, chatsDir: chatsDir || (selfDir === here ? topChats : ''), skills,
+  tree = createTree({ home, rootsFile: path.join(dataDir, 'roots.json'), hiddenRootsFile: path.join(home, HIDDEN_ROOTS), self: { id: 'catbox', dir: nestDir, name: '猫窝', manifest: path.join(selfDir, 'catbox.json'), ports: { 4500: Number(process.env.CATBOX_PORT) || 4500, 4501: Number(process.env.CATBOX_CHAT_PORT) || 4501 } }, rootDir: filesRoot, chatsDir: chatsDir || (selfDir === here ? topChats : ''), skills,
     deny: dir => (process.env.CATBOX_STAGING && prodDirs(here).some(d => inside(dir, d)) ? '试用版不能挂正式版的对话' : ''),
     // 对话的 chat.json 手改坏了：列表里先当空对话挂着，报进猫窝让 Agent 修
     onBroken: ({ dir, file, why }) => void Promise.resolve().then(() => alerts.report({ key: `chat-json:${file}`, title: '对话清单文件坏了', text: `${file} 不是有效的 JSON（${why}）。它管的对话在列表里不见了或只按目录名当空对话显示，模板和页面都没了；在页面上新建、改名、归档也会停下。原来的内容还在文件里。`, ask: '照原来的意思把这个文件修好。' })).catch(() => {}),
@@ -164,21 +152,36 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     onNoTemplate: ({ id, dir, template, name }) => void Promise.resolve().then(() => alerts.report({ key: `no-template:${dir}:${template}`, title: '对话用的模板不在了', text: `对话「${name}」（编号 ${id}，目录 ${dir}）的 .catbox/chat.json 写着用模板「${template}」，可模板目录里没有它（改了名、删了，或这台电脑没装）。这段对话现在只当空对话显示，模板的页面和技能都没了。`, ask: '查一下：模板改了名就把 chat.json 的 template 改成新名字；真删了就跟用户说一声。' })).catch(() => {}) });
   // 自动化单测里没显式传 models / usage 时不探测本机真实 Agent CLI，避免每开一个测试外壳就拉起一堆 claude / agy / codex 进程
   const testMode = inTest();
-  const agents = createAgents({ store: jsonStore(path.join(home, 'agents.json')), workDir: run, ...(testMode && !agentOptions.models ? { models: async () => ({}) } : {}), ...agentOptions });
+  const agents = createAgents({ store: jsonStore(path.join(dataDir, AGENTS)), workDir: run, onSessionChange: () => { void hotplug?.trigger({ reason: '对话设置改了' }); }, ...(testMode && !agentOptions.models ? { models: async () => ({}) } : {}), ...agentOptions });
   const chatsFile = path.join(home, 'chats.json');
   const oldTalksFile = path.join(home, 'talks.json');
   if (!existsSync(chatsFile) && existsSync(oldTalksFile)) { try { copyFileSync(oldTalksFile, chatsFile); } catch { /* 忽略 */ } }
-  const chats = createChats({ file: chatsFile, tree, agents, guide: path.join(selfDir, 'AGENTS.md'), chatsDir: topChats, rootDir: filesRoot });
+  const chats = createChats({ file: chatsFile, modelsFile: path.join(dataDir, CHAT_MODELS), lang: () => uiLang(), tree, agents, loggedIn: async id => !(await switcher.usage.authNeeded(id)), guide: path.join(selfDir, 'AGENTS.md'), chatsDir: topChats, rootDir: filesRoot });
   const talks = chats;
   const tokens = createTokens({ home, tree, talks: chats, ...tokenOptions,
     // 用量库坏了：已挪到一边、建了新的，报进猫窝
     onCorrupt: ({ moved, why }) => void Promise.resolve().then(() => alerts.report({ key: `tokens-db:${moved}`, title: '用量库坏了，已重建', text: `Token 用量库读不了（${why}），坏的那份挪到了 ${moved}，已经建了新的，各家 Agent 日志还在的用量会重新数回来；更早的可以从快照备份里找回（snapshot.mjs restore）。` })).catch(() => {}) });
-  const files = createFiles({ tree, roots: filesRoot ? { catbox: filesRoot } : {}, code: { catbox: selfDir }, home, chatsDir: topChats });
-  const cluster = createCluster({ tree, selfDir, waits: () => Object.values(liveTests() || {}).map(r => r?.chat).filter(Boolean), ...clusterOptions, sessions: async () => { const r = await chat.term('sessions').catch(() => null); const j = r?.ok ? await r.json().catch(() => null) : null; return Array.isArray(j?.sessions) ? j.sessions : []; } });
-  const uiLang = async () => ((await readJson(path.join(home, 'theme.json'), null))?.lang === 'en' ? 'en' : 'zh');
+  const files = createFiles({ tree, roots: filesRoot ? { catbox: filesRoot } : {}, code: { catbox: selfDir }, home, chatsDir: topChats, deviceAlive: async id => (await devices.list()).some(d => d.id === id) });
+  // 对话服务没开：确定一段都没有，回空；开着却没答上来：回 null，用的地方当「不知道」
+  const liveSessions = async () => {
+    let r;
+    try { r = await chat.term('sessions'); } catch (e) { return e.status === 503 || e.cause?.code === 'ECONNREFUSED' ? [] : null; }
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    return Array.isArray(j?.sessions) ? j.sessions : null;
+  };
+  const cluster = createCluster({ tree, selfDir, waits: () => Object.values(liveTests() || {}).map(r => r?.chat).filter(Boolean), ...clusterOptions, sessions: liveSessions });
+  const uiLang = async () => ((await readJson(path.join(dataDir, THEME), null))?.lang === 'en' ? 'en' : 'zh');
   let crashGuard = null;
+  // 模板服务：这一套的标识和端口偏移带给起的服务；端口上是别套的服务就不连（core/svc-ports.mjs）
+  const svcEnv = { CATBOX_SET: homeTag(home) };
+  try { svcEnv.CATBOX_SVC_OFFSET = String(svcOffset()); } catch (e) { console.error(e.message); }
+  const owner = createSvcOwner({
+    tag: svcEnv.CATBOX_SET, fetchImpl,
+    dirs: async () => [dataDir, ...(await tree.nodes()).map(n => n.dir)],
+    booked: async () => { const table = await processRows(); return [...await bookedPids({ home, file: 'procs.json', rows: table }), ...await bookedPids({ home, file: 'runs.json', rows: table })]; },
+  });
   const procs = createProcs({
-    home, tree, canStart: !process.env.CATBOX_STAGING || process.env.CATBOX_PROCS === '1', busy: () => busyTalks(),
+    home, tree, env: svcEnv, foreign: owner.foreign, canStart: !process.env.CATBOX_STAGING || process.env.CATBOX_PROCS === '1', busy: () => busyTalks(),
     onChange: info => events.emit('procs', info || {}),
     onCrash: async ({ owner, name, port, code, signal, logFile = '' }) => {
       if (!crashGuard) return;
@@ -218,13 +221,30 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
   // 置顶、隐藏的名单读改写排队：同时点几个不互相盖掉
   let marksQueue = Promise.resolve();
   const marksLine = fn => (marksQueue = marksQueue.catch(() => {}).then(fn));
-  // 置顶（runtime/pins.json：按置顶先后的项目编号）：只在自己那一层排最前，猫窝固定最上；手机电脑共用
-  const pinFile = path.join(home, 'pins.json');
-  const loadPins = async () => { const j = await readJson(pinFile, { ids: [] }); return Array.isArray(j?.ids) ? j.ids.map(String) : []; };
+  // 置顶（个人数据目录的 pins.json：按置顶先后的项目编号）：只在自己那一层排最前，猫窝固定最上；手机电脑共用
+  const pinFile = path.join(dataDir, PINS);
+  // 无痕对话的置顶另记在运行目录（hidden-pins.json），编号不进快照
+  const hiddenPinFile = path.join(home, HIDDEN_PINS);
+  const openPins = async () => { const j = await readJson(pinFile, { ids: [] }); return (Array.isArray(j?.ids) ? j.ids.map(String) : []).map(id => ({ id })); };
+  const secretPins = async () => { const j = await readJson(hiddenPinFile, { ids: [] }); return (Array.isArray(j?.ids) ? j.ids : []).filter(x => typeof x?.id === 'string'); };
+  const loadPins = async () => mergeList(await openPins(), await secretPins()).map(x => x.id);
+  const savePins = async ids => {
+    const nodes = new Map((await tree.nodes()).map(n => [n.id, n])), secretWas = await secretPins(), was = new Set(secretWas.map(x => x.id));
+    await saveList({ list: ids.map(id => ({ id })), isSecret: x => (nodes.has(x.id) ? !!nodes.get(x.id).hidden : was.has(x.id)), secretWas, writeOpen: l => writeJson(pinFile, { ids: l.map(x => x.id) }), writeSecret: l => writeJson(hiddenPinFile, { ids: l }) });
+  };
+  // 老数据里无痕对话的名字还在进快照的那几份清单里：起来时搬一次
+  const settlePrivate = async () => {
+    await tree.settleRoots();
+    await marksLine(async () => {
+      const pins = await openPins(); if (!pins.length) return;
+      const hidden = new Set((await tree.nodes()).filter(n => n.hidden).map(n => n.id));
+      if (pins.some(x => hidden.has(x.id))) await savePins(await loadPins());
+    });
+  };
   const setPin = (id, on) => marksLine(async () => {
     const ids = (await loadPins()).filter(x => x !== id);
     if (on) ids.push(id);
-    await writeJson(pinFile, { ids });
+    await savePins(ids);
     return ids;
   });
   // 同一个父项目下：置顶的按置顶先后排在前，其余保持原顺序；整棵树仍按先父后子排
@@ -251,15 +271,13 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
   };
   const chat = {
     term,
-    async ensure(id, take, { bg = false } = {}) { const r = await term('open', { method: 'POST', id, body: { page: 'chat', take: !!take, bg: !!bg }, wait: 100000 }); const j = await r.json().catch(() => ({})); return r.ok ? { ok: true, kind: j.kind || 'chat' } : { ok: false, status: r.status, ...j }; },
+    async ensure(id, take, { bg = false } = {}) { const r = await term('open', { method: 'POST', id, body: { page: 'chat', take: !!take, bg: !!bg }, wait: 100000 }); const j = await r.json().catch(() => ({})); return r.ok ? { ok: true, kind: j.kind || 'chat', warming: !!j.warming } : { ok: false, status: r.status, ...j }; },
     logFor: async () => null,
   };
   const notices = createNotices({ home, chat, onChange: () => events.emit('tree') });
   const alerts = createAlerts({ home, chat, auto: () => agents.autoCheck(), isIncognito: async id => !!(await tree.find(id).catch(() => null))?.hidden, file: async p => { const ok = await dev.fileProblem(p); if (ok) await notices.mark(p.id, p.text).catch(() => {}); return ok; }, ...(process.env.CATBOX_STAGING ? { notify: () => {} } : {}) });
   crashGuard = createCrashGuard({ home, alerts, lang: uiLang });
   const schedules = createSchedules({ home, tree, chat, alerts, notices, lang: uiLang, wake: id => procs.wakeFor(id), onChange: () => events.emit('schedules') });
-  // swarm it! 新开的子对话用上级那段的 Agent 和模型（switcher 在下面才建，到用时早就有了）
-  const swarmTune = async (from, to) => { const c = await switcher.current(from); if (!c?.agent) return; await talks.setAgent?.(to, c.agent); await talks.setTune?.(to, c.agent, { model: c.model, effort: c.effort }); };
   const contextDocs = createContext({ tree, chatsDir: topChats, rootDir: path.dirname(selfDir), skillsDir, platformDir: selfDir, events, chat });
   const connections = createConnections({ home, dataDir, chat, rootDir: selfDir, tree, skills, events, staging: !!process.env.CATBOX_STAGING, fetch: fetchImpl, alerts });
   const relay = createRelay({ home, tree, talks, chat });
@@ -275,17 +293,24 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     } catch { return 0; }
   };
   // 独享资源的锁（Windows 实机、USB 手机、模拟器）：「开发 › 资源」页看谁占着、谁在等；在等的对话算后台忙
-  const locks = createLocks({ chatBusy: async id => { if (id.startsWith(ELSEWHERE)) return true; const p = (await phases()).get(id)?.phase; return p === 'run' || p === 'ask' || relay.isBusy(id); }, resources: () => lockResources({ home }), onChange: () => events.emit('procs', { locks: true }) });   // 「开发」的后台、资源页都听 procs
+  const locks = createLocks({ chatBusy: async id => { if (id.startsWith(ELSEWHERE)) return true; const p = (await phases()).get(id)?.phase; return p === 'run' || p === 'ask' || relay.isBusy(id); }, resources: () => lockResources({ home }), file: path.join(home, 'locks.json'), onChange: () => events.emit('procs', { locks: true }) });   // 「开发」的后台、资源页都听 procs
   // 统一后台忙单一事实来源：左栏闪烁、对话页底条、详情弹窗、防误报卡住与手机通知全部读这一份
-  const activity = createActivity({ cluster, liveTests, locks: () => locks.waits(), onChange: () => events.emit('tree') });
-  const waiting = createWaiting({ cluster, liveTests, term, expect: tierExpect, locks: () => locks.waits(), extra: () => activity.claimedList() });
+  // 给人看的排队说明里写占着的那段对话叫什么；无痕的不带名字和在干什么
+  const lockWaits = async () => {
+    const byId = new Map((await tree.nodes()).map(n => [n.id, n]));
+    return locks.waits().map(w => { const n = byId.get(w.holder?.chat); return n ? { ...w, holder: { ...w.holder, ...(n.hidden ? { name: '别的对话', what: '' } : { name: n.name }) } } : w; });
+  };
+  const activity = createActivity({ cluster, liveTests, locks: () => locks.waits(), namedLocks: lockWaits, onChange: () => events.emit('tree') });
+  const waiting = createWaiting({ cluster, liveTests, term, expect: tierExpect, locks: lockWaits, extra: () => activity.claimedList() });
   const bgBusyNow = () => activity.busyChats();
   // 手机通知栏：左栏同一份忙闲，加上每段在做的那一步（core/phone-notify.mjs）
-  const phoneNotify = createPhoneNotify({
-    list: async () => {
+  const phoneList = async () => {
       const [live, seen, bg, all] = await Promise.all([phases(), loadSeen(), bgBusyNow(), tree.nodes(), notices.load()]);
-      return all.map(n => { const s = live.get(n.id), p = s?.phase || ''; const seenAt = Number(seen[n.id] || 0); return { id: n.id, name: n.name, ...notices.over(n.id, { phase: p === 'run' || p === 'ask' ? p : relay.isBusy(n.id) ? 'run' : p, doneAt: s?.doneAt || 0, seenAt }), seenAt, bg: bg.has(n.id) }; });
-    },
+      const by = new Map(all.map(n => [n.id, n])), secret = n => { for (let c = n, i = 0; c && i < 32; c = by.get(c.parent), i++) if (c.hidden) return true; return false; };
+      return all.map(n => { const s = live.get(n.id), p = s?.phase || ''; const seenAt = Number(seen[n.id] || 0); return { id: n.id, name: n.name, hidden: secret(n), ...notices.over(n.id, { phase: p === 'run' || p === 'ask' ? p : relay.isBusy(n.id) ? 'run' : p, doneAt: s?.doneAt || 0, seenAt, hidden: n.hidden }), seenAt, bg: bg.has(n.id) }; });
+  };
+  const phoneNotify = createPhoneNotify({
+    list: phoneList,
     snapshot: async id => { const r = await term('agent/snapshot', { id, wait: 3000 }); return r.ok ? r.json() : null; },
     lang: uiLang,
   });
@@ -337,12 +362,12 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     take: ids => marksLine(async () => {
       const pins = await loadPins(), pinned = pins.filter(x => ids.includes(x));
       if (!pinned.length) return null;
-      await writeJson(pinFile, { ids: pins.filter(x => !ids.includes(x)) });
+      await savePins(pins.filter(x => !ids.includes(x)));
       return { pinned };
     }),
     give: async ({ pinned = [] } = {}) => { for (const id of pinned) await setPin(id, true); },
   };
-  const recycle = createRecycle({ home, dir: path.join(dataDir, ARCHIVED), tree, talks, marks, ownsAgents, wipe: (ids, uids) => wipeIds(ids, uids), closeTalk: id => term('close', { method: 'POST', id }), pull: pullFromBackup, alerts });
+  const recycle = createRecycle({ home, dir: path.join(dataDir, ARCHIVED), tree, talks, marks, ownsAgents, wipe: (ids, uids) => wipeIds(ids, uids), closeTalk: id => term('close', { method: 'POST', id }), pull: pullFromBackup, backup: async () => { const drive = await platformDrive({ home, rootDir: path.dirname(selfDir) }).catch(() => null); return (await targetStatus({ dataDir, driveAuthorized: !!(await drive?.status().catch(() => null))?.authorized })).kind; }, alerts });
   if (!process.env.NODE_TEST_CONTEXT) recycle.start();
   const limits = createLimits({ chat, agents, switcher, store: talks, file: path.join(home, 'limit-waits.json'), alerts });
   switcher.bindLimits(limits);
@@ -381,13 +406,16 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     },
   };
   if (!testMode && !process.env.CATBOX_STAGING) void (async () => {
-    // 上次收尾做到一半被收掉的（电脑重启、进程被杀）：接着做完
-    if (!await buttonJobs.pending('self-update') && await selfUpdate.leftover()) await selfUpdateSpec.changed();
+    // 上次合代码、收尾做到一半被收掉的（电脑重启、进程被杀）：收拾好接着做完
+    if (!await buttonJobs.pending('self-update')) {
+      await (await import('./bin/self-update.mjs')).recover(home).catch(e => console.error(e.message));
+      if (await selfUpdate.leftover()) await selfUpdateSpec.changed();
+    }
     await selfUpdate.reportFailure();
   })().catch(e => console.error(`更新结果没报上：${e.message}`));
   // 主服务重启前还在跑的推送、更新接回来
   if (!testMode && !process.env.CATBOX_STAGING) void buttonJobs.resume(key => key === 'push' ? pushSpec : key === 'self-update' ? selfUpdateSpec : Object.hasOwn(UPDATE_AGENTS, key.replace(/^update-/, '')) ? updateSpec(key.replace(/^update-/, '')) : null).catch(e => console.error(`接回平台任务出错：${e.message}`));
-  const dev = createDev({ home, dataDir, selfDir, catboxDir: nestDir, tree, chat, agents, events, schedules, tools, swarmTune, buttonJobs: testMode ? null : buttonJobs, ...devOptions });
+  const dev = createDev({ home, dataDir, selfDir, catboxDir: nestDir, tree, chat, agents, events, schedules, tools, talks, buttonJobs: testMode ? null : buttonJobs, ...devOptions });
   // 离线写作补交（core/sync.mjs）。能离线改的文稿由模板声明：template.json 的 offline.docs = [{ path, name, also }]（also：同一份稿子可能放的别处，第一个存在的就是）
   const sync = createSync({
     dataDir, tree, computer: homeTag(home),
@@ -399,7 +427,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
         return { path: paths.find(p => existsSync(path.join(n.dir, p))) || d.path, paths, name: String(d.name || path.basename(d.path)) };
       });
     },
-    create: async x => { const id = await tree.add({ ...x, fresh: y => talks.markAdopted(y) }); events.emit('tree'); return id; },
+    create: async x => { const { from, ...node } = x; const id = await tree.add({ ...node, fresh: y => talks.markAdopted(y) }); await talks.born(id, { from }); events.emit('tree'); return id; },
     // 设备最后看到的那条以后，对话里又有人说过话，或 Agent 正等着回答：先问。只是把断网前那句答完了的不算
     itemsAfter: async (n, at) => { const r = await relay.read(n.id, 50); return r.phase === 'ask' || r.items.some(x => x.k === 'me' && (x.at || 0) > at); },
     say: async (id, text, mid) => {
@@ -453,7 +481,11 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     const { checkedAt } = await agentVersions.read();
     maintenance.start({ 'agent-versions': Math.max(5000, (checkedAt || 0) + VERSION_INTERVAL - Date.now()) }, { 'agent-versions': checkedAt });
   }
-  const theme = createTheme({ home, root: selfDir, templatesDir: tplDir, events });
+  // 开着的对话：这一轮照旧回完，系统说明重起时换新的，下一句话先带上这一句
+  const theme = createTheme({ dataDir, root: selfDir, templatesDir: tplDir, events, onLang: lang => { void hotplug?.trigger({ reason: '界面语言换了', tell: lang === 'en'
+    ? 'The user just switched the interface language to English: reply in English from this turn on. This overrides earlier instructions about the reply language.'
+    : '用户刚把界面语言改成中文：从这一轮起回复一律用中文，盖过之前关于回复语言的说明。' }); } });
+  const feedback = createFeedback({ root: path.dirname(selfDir), nodes: () => tree.nodes(), logFile: path.join(home, 'logs', 'main.log') });
   // 平台自己的页面更新的时间，/api/tree 带着：shell 是外壳和系统页（含主服务重启），变了外壳亮刷新钮；
   // chat 是对话页（lib/agent、lib/term 的前端文件），变了外壳等对话页空下来自动换成新的（草稿存在设备上，重载不丢）
   const bootStamp = Date.now();
@@ -472,14 +504,14 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     const page = /\.(html|js|css|svg|png|webp|json|webmanifest)$/, at = d => path.join(selfDir, d);
     const used = [...new Set((await tree.nodes()).map(n => n.template).filter(Boolean))].sort(), tpls = (await Promise.all(used.map(t => skills.templateManifest(t).catch(() => null)))).filter(Boolean);
     const [shell, chat, tpl] = await Promise.all([look(['web', 'tabs'].map(at), page), look(['lib/agent', 'lib/term'].map(at), page), look(tpls.map(t => t.dir), /\.(js|css)$/)]);
-    const ports = tpls.flatMap(t => (Array.isArray(t.config?.services) ? t.config.services : []).map(s => Number(s?.port)).filter(Boolean));
+    const ports = tpls.flatMap(t => (Array.isArray(t.config?.services) ? t.config.services : []).map(s => Number(s?.port)).filter(Boolean).map(p => svcMap(p).port));
     stampWas = { shell: Math.max(bootStamp, shell.top), chat: chat.top, code: { shell: shell.code, chat: chat.code, tpl: tpl.code, ports } };
     return stampWas;
   }
   // 各对话的 busy 地址：回 live 或 busy 是 true 的，这个对话在忙
   async function busy() {
     const out = [];
-    for (const n of await tree.nodes()) if (await busyAtUrl(n.busy, fetchImpl)) out.push(n.name);
+    for (const n of await tree.nodes()) if (n.busy && !await owner.foreign(Number(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)/.exec(n.busy)?.[1])) && await busyAtUrl(n.busy, fetchImpl)) out.push(n.name);
     return out;
   }
   // 移动过的对话：旧编号 → 新编号，留 30 天，随左栏清单给各台设备，设备上按编号存的草稿、离线记录照着搬
@@ -498,7 +530,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     switcher.forget(Object.keys(map));
     const jobs = {
       改名表: () => saveRenamed(map), 临时进程: () => runs.remap(map), 会话: () => talks.remap(map), 用量: () => tokens.remap(map), 定时任务: () => schedules.remap(map), 待办: () => dev.remapTodos(map), 额度: () => limits.remap(map), 归档: () => recycle.remap(map, dirs), 回传: () => relay.remap(map), 留痕: () => notices.remap(map),
-      置顶: () => marksLine(async () => { const pins = await loadPins(); if (pins.some(x => map[x])) await writeJson(pinFile, { ids: pins.map(x => map[x] || x) }); }),
+      置顶: () => marksLine(async () => { const pins = await loadPins(); if (pins.some(x => map[x])) await savePins(pins.map(x => map[x] || x)); }),
       已读: async () => { const book = await loadSeen(); let hit = false; for (const [a, b] of Object.entries(map)) if (book[a]) { book[b] = Math.max(book[a], book[b] || 0); delete book[a]; hit = true; } if (hit) await writeJson(seenFile, book); },
     };
     for (const [name, job] of Object.entries(jobs)) await job().catch(e => logError(e, { method: '移动对话', path: name }));
@@ -508,7 +540,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     const jobs = [
       () => marksLine(async () => { const book = await loadRenamed(); for (const [a, x] of Object.entries(book)) if (ids.includes(a) || ids.includes(x.to)) delete book[a]; await writeJson(renamedFile, book); }),
       () => sync.forget({ ids, uids }), () => relay.forget(ids), () => notices.forget(ids), () => alerts.forget(ids),
-      () => schedules.forget(ids), () => tokens.remap(Object.fromEntries(ids.map(id => [id, '_other']))),
+      () => schedules.forget(ids), ...ids.map(id => () => limits.clear(id)), () => tokens.remap(Object.fromEntries(ids.map(id => [id, '_other']))),
       async () => { const book = await loadSeen(); for (const id of ids) delete book[id]; await writeJson(seenFile, book); },
       async () => { for (const id of ids) for (const ext of ['', '.1']) await rm(path.join(home, 'logs', `${safeId(id).slice(0, 80)}.ui.log${ext}`), { force: true }); },
       async () => { for (const id of ids) await rm(path.join(home, 'run', 'chat-cache', `${safeId(id)}.json`), { force: true }); },
@@ -543,7 +575,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
         const { iconStamp, uiStamps } = await uiWatch.stampsFor(n);
         const tk = tok?.byId?.[n.id] || null;
         const lp = live.get(n.id)?.phase || '';
-        const seenAt = Number(seen[n.id] || 0), { phase, doneAt } = notices.over(n.id, { phase: lp === 'run' || lp === 'ask' ? lp : (relay.isBusy(n.id) ? 'run' : lp), doneAt: live.get(n.id)?.doneAt || 0, seenAt });
+        const seenAt = Number(seen[n.id] || 0), { phase, doneAt } = notices.over(n.id, { phase: lp === 'run' || lp === 'ask' ? lp : (relay.isBusy(n.id) ? 'run' : lp), doneAt: live.get(n.id)?.doneAt || 0, seenAt, hidden: n.hidden });
         const tabs = n.tabs.map(({ emptyFile: _e, ...u }) => u);
         return {
           id: n.id, ...(n.uid ? { uid: n.uid } : {}), name: n.name, parent: n.parent, depth: n.depth, group: n.group,
@@ -551,7 +583,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
           ...(n.tplRequires?.length ? { tplRequires: n.tplRequires } : {}),
           ...(n.tplLimit ? { tplLimit: n.tplLimit } : {}),
           icon: n.icon || '', ...(n.iconMotion ? { iconMotion: n.iconMotion } : {}), iconStamp,
-          dir: n.dir, missing: n.missing, ...(inside(n.dir, topChats) ? {} : { outside: true }),
+          dir: n.dir, missing: n.missing, ...tree.dirFate(n, allNodes),
           template: n.template || '',
           ...(n.welcomeKey ? { welcomeKey: n.welcomeKey } : {}),
           childrenIn: n.childrenIn || '', suggests: n.suggests || [],
@@ -579,6 +611,15 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
       return redirect(res, safe, 'no-cache');
     },
     'GET /settings': ({ res }) => redirect(res, '/raw/catbox/tabs/settings/index.html'),
+    // 反馈问题：拼好预填 issue 的内容、抹掉个人信息；不往外发，提交由用户在 GitHub 上点
+    'POST /api/feedback/draft': ({ send, body }) => answer(send, async () => {
+      const j = await body() || {}, chatId = String(j.chat || '');
+      const theme = await readJson(path.join(dataDir, THEME), null);
+      const lang = j.lang === 'en' || j.lang === 'zh' ? j.lang : theme?.lang === 'en' ? 'en' : 'zh';
+      const agent = chatId ? await chats.ownAgent(chatId) : '';
+      const text = k => String(j[k] || '').slice(0, 20000);
+      return feedback.draft({ title: text('title'), problem: text('problem'), fixed: text('fixed'), log: text('log'), agent, lang, recent: !chatId });
+    }),
     // 设置里的重启（手机、浏览器里用）：「重启服务」是这台电脑上这一套服务全部停掉再起来，跟 start.mjs restart 一样；「重启猫窝」通知电脑上的桌面外壳退出再打开。
     // 起一个跟服务脱开的进程去做（它会把本服务也收掉），先回话再动手
     // what: 'app' 让电脑上开着的桌面外壳退出再打开（没开着就退回只重启服务）；'services' 只重启服务
@@ -613,7 +654,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
       });
     }),
     'POST /api/tree/pin': ({ send, body }) => answer(send, async () => { const j = await body(); const id = String(j.id || ''); if (!id || id === 'catbox' || !(await tree.find(id))) throw new Error('没有这个对话'); const ids = await setPin(id, !!j.on); events.emit('tree'); return { ids }; }),
-    'POST /api/chat/seen': ({ send, body }) => answer(send, async () => { const j = await body(); const seenAt = await markSeen(String(j.id || ''), Number(j.at || 0)); events.emit('tree'); return { seenAt }; }),
+    'POST /api/chat/seen': ({ send, body }) => answer(send, async () => { const j = await body(); const seenAt = await markSeen(String(j.id || ''), Number(j.at || 0)); phoneNotify.stale(); events.emit('tree'); return { seenAt }; }),
     // 心跳：外壳判断连没连上电脑只看它（绕过离线缓存），什么都不做、不发事件；tag 给 start.mjs 认是不是自己这一套
     'GET /api/maintenance': ({ send }) => { send(200, maintenance.view()); return true; },
     'GET /api/agents/update': async ({ send }) => { send(200, { ...updateState(), versions: await agentVersions.read() }); return true; },
@@ -651,7 +692,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     'HEAD /api/android/apk': async ({ req, res, send }) => { await androidUpdate.streamApk(req, res, send); return true; },
     'GET /api/ping': ({ send }) => { send(200, { ok: true, tag: homeTag(home) }); return true; },
     'GET /api/busy': async ({ send }) => { send(200, { busy: await busy() }); return true; },
-    'POST /api/tree/add': ({ send, body }) => answer(send, async () => { const j = await body(); const id = await tree.add({ parent: String(j.parent || ''), name: String(j.name || ''), dir: String(j.dir || ''), group: String(j.group || ''), id: String(j.id || ''), template: String(j.template || j.skill || ''), plain: !!j.plain, hidden: !!j.hidden, fresh: x => talks.markAdopted(x) }); events.emit('tree'); return { id }; }),
+    'POST /api/tree/add': ({ send, body }) => answer(send, async () => { const j = await body(); const id = await tree.add({ parent: String(j.parent || ''), name: String(j.name || ''), dir: String(j.dir || ''), group: String(j.group || ''), id: String(j.id || ''), template: String(j.template || j.skill || ''), plain: !!j.plain, hidden: !!j.hidden, fresh: x => talks.markAdopted(x) }); await talks.born(id, { from: String(j.from || '') }); events.emit('tree'); return { id }; }),
     'POST /api/tree/rename': ({ send, body }) => answer(send, async () => { const j = await body(); const done = await tree.rename(String(j.id || ''), String(j.name || '')); events.emit('tree'); return done; }),
     'POST /api/tree/move': ({ send, body }) => answer(send, async () => {
       const j = await body();
@@ -679,7 +720,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
       events.emit('tree');
       return done;
     }),
-    'POST /api/tree/remove': ({ send, body }) => answer(send, async () => { const id = String((await body()).id || ''), under = (await tree.nodes()).filter(n => n.id === id || n.id.startsWith(`${id}.`)); for (const n of under) await term('close', { method: 'POST', id: n.id, body: { clearCache: true } }).catch(() => null); const done = await recycle.put(id); events.emit('tree'); return done; }),
+    'POST /api/tree/remove': ({ send, body }) => answer(send, async () => { const id = String((await body()).id || ''), under = (await tree.nodes()).filter(n => n.id === id || n.id.startsWith(`${id}.`)); await recycle.check(id); for (const n of under) await term('close', { method: 'POST', id: n.id, body: { clearCache: true } }).catch(() => null); const done = await recycle.put(id); events.emit('tree'); return done; }),
     'GET /api/chat/resolve': async ({ url, send }) => { const where = await chats.resolve(url.searchParams.get('id') || ''); send(where ? 200 : 404, where || { error: '没有这个对话' }); return true; },
     'POST /api/chat/native': ({ send, body, remote }) => { return answer(send, async () => { const j = await body(); if (!(await chats.setNative(String(j.id || ''), String(j.agent || ''), String(j.native || ''), String(j.cwd || '')))) throw new Error('没有这个对话'); return {}; }); },
     // 对话服务重启前正在干活的那几段（chat-server.mjs 起来后报过来）：挨个在后台打开，打开时对话服务自动接着做
@@ -694,7 +735,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     { handle: ctx => uiWatch.handle({ ...ctx, send: treeAfter(ctx.send, () => true) }) },
     switcher, limits, sync,
     { handle: ctx => recycle.handle({ ...ctx, send: treeAfter(ctx.send, () => ctx.req.method === 'POST') }) },
-    agents, procs, runs, locks, inventory, tools, dev, connections, contextDocs, tokens, skills, compat, cluster, waiting, phoneNotify, schedules, printer, theme,
+    agents, procs, runs, locks, inventory, tools, dev, connections, contextDocs, tokens, skills, compat, cluster, waiting, phoneNotify, schedules, printer, theme, files.outPages,
   ];
   async function app(ctx) {
     const route = routes[`${ctx.req.method} ${ctx.url.pathname.replace(/^\/api\/talk(\/|$)/, '/api/chat$1')}`];
@@ -714,8 +755,8 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     return ports;
   };
   const { server, site } = createPlatform({
-    devices, term: createTermProxy({ termInfo }), svc: createSvcProxy({ allowedPorts, ownPorts, onUse: port => procs.touch(port), wake: (port, wait) => procs.wake({ port, wait }) }), handlers: [app], files: [ctx => files.handle(ctx)], root: here, tls, sitePort,
-    pages: { '/': 'web/shell.html', '/shell.js': 'web/shell.js', '/android-bridge.js': 'web/android-bridge.js', '/outbox.js': 'web/outbox.js', '/sw.js': 'web/sw.js', '/shell.css': 'web/shell.css', '/cat-default.svg': 'web/cat-default.svg', '/loading.svg': 'web/loading.svg', '/loading.css': 'web/loading.css', '/logo-box.png': 'web/logo-box.png', '/logo-head.png': 'web/logo-head.png' },
+    devices, term: createTermProxy({ termInfo }), svc: createSvcProxy({ allowedPorts, ownPorts, onUse: port => procs.touch(port), wake: (port, wait) => procs.wake({ port, wait }), foreign: async port => (await tree.nodes()).some(n => n.services.some(s => s.port === port)) && owner.foreign(port) }), handlers: [app], files: [ctx => files.handle(ctx)], outPages: files.outPages, root: here, tls, sitePort,
+    pages: { '/': 'web/shell.html', '/shell.js': 'web/shell.js', '/android-bridge.js': 'web/android-bridge.js', '/outbox.js': 'web/outbox.js', '/sw.js': 'web/sw.js', '/shell.css': 'web/shell.css', '/cat-default.svg': 'web/cat-default.svg', '/loading.svg': 'web/loading.svg', '/loading.css': 'web/loading.css', '/logo-box.png': 'web/logo-box.png', '/logo-head.png': 'web/logo-head.png', '/unsupported.html': 'web/unsupported.html' },
     // 没配对也能拿的：配对页的脚本、图标、主屏幕 App 的 manifest（iPhone「添加到主屏幕」要用）
     hosts,
     pairPage: 'web/pair.html',
@@ -735,7 +776,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
   const origClose = server.close.bind(server);
   server.close = (...a) => { cleanup(); return origClose(...a); };
   server.once('close', cleanup);
-  return { server, site, events, activity, androidUpdate, tree, chats, talks, tokens, agents, files, procs, runs, alerts, schedules, relay, bgResume, tierWatchdogs, hotplug, uiWatch, devices, switcher, skills, connections, contextDocs, startMaintenance, sync };
+  return { server, site, events, activity, androidUpdate, tree, chats, talks, tokens, agents, files, procs, runs, alerts, schedules, relay, bgResume, tierWatchdogs, hotplug, uiWatch, devices, switcher, skills, connections, contextDocs, startMaintenance, sync, noteDone: phoneList, settlePrivate };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
@@ -755,12 +796,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     for (const [kind, to] of [['templates', process.env.CATBOX_TEMPLATES], ['skills', process.env.CATBOX_SKILLS]]) if (to) await linkBuiltins(path.join(path.dirname(here), kind), to, kind).catch(e => console.error(`自带的${kind === 'skills' ? '技能' : '模板'}没链好：${e.message}`));
   }
   const dataDir = personalDir();
+  // 查模型、查额度这类会在主服务里起 Agent：上次没收掉的先清，这次起的记一笔；被叫停时走正常退出，连它们一起收
+  { const { reapStale, usePidBook } = await import('./lib/agent/proc.mjs'), pids = path.join(home, 'run', 'agent-pids-main.json');
+    await mkdir(path.dirname(pids), { recursive: true });
+    const taken = () => new Promise(r => { const s = net.connect({ host: '127.0.0.1', port }); s.once('connect', () => { s.destroy(); r(true); }); s.once('error', () => r(false)); });
+    // 端口上已经有一份主服务：数据和那本账都是它的，不搬、不收，等它退；一直不退就不起了
+    let busy = await taken();
+    for (let i = 0; busy && i < 20; i++) { await new Promise(r => setTimeout(r, 250)); busy = await taken(); }
+    if (busy) { console.error(`端口 ${port} 被占着，主服务没起`); process.exit(1); }
+    const n = reapStale(pids); if (n) console.log(`收掉上次留下的 Agent 进程 ${n} 个`); usePidBook(pids);
+    for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => process.exit(0)); }
+  Object.assign(process.env, isolationEnv(process.env));
   if (process.env.CATBOX_STAGING) assertIsolated({ prod: prodDirs(here), home, dataDir, chatsDir: defaultChats() });
   for (const m of await (await import('./core/personal.mjs')).movePersonal(home, dataDir).catch(e => { console.error(`搬个人数据出错：${e.message}`); return []; })) console.log(`个人数据搬进 ${dataDir}：${m}`);
   // 三家 Agent 在用户目录里的东西（全局技能目录、会话记录）只归这台电脑上装的那一套：试用版、另起的实例（数据目录不是默认的）不碰
   const ownsAgents = !process.env.CATBOX_STAGING && (process.env.CATBOX_BUNDLED === '1' || path.resolve(homeDir()) === path.resolve(defaultHome()));
   let gate = null;
   const box = createCatbox({ home, dataDir, tls, sitePort, hosts: () => (tsHost ? [tsHost] : []), onDevices: () => void gate?.sync(), ownsAgents });
+  await box.settlePrivate().catch(e => console.error(`搬无痕对话的条目出错：${e.message}`));
   await new Promise((resolve, reject) => { box.server.once('error', reject); box.server.listen(port, '127.0.0.1', resolve); });
   // 外面的口：没配过设备、没开网页版、也没有在等的配对码时不监听（lib/site-gate.mjs）
   if (box.site && (!process.env.CATBOX_STAGING || process.env.CATBOX_SITE === '1')) {
@@ -772,9 +825,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const keep = () => box.procs.tick().catch(e => console.error(`看服务出错：${e.message}`));
     setTimeout(keep, 15000); setInterval(keep, 30000);
   }
+  // 没有外壳、手机连着时也隔一分钟记一次「干完了还没看」：对话进程闲久了会被收掉、对话服务会重启，只靠有人来问会漏
+  setInterval(() => void box.noteDone().catch(e => console.error(`记对话状态出错：${e.message}`)), 60e3).unref();
   // 定时任务：每 20 秒看一眼到点的；试用版不跑（正式版跑着，两边一起跑就重了），页面上的「立即运行」照样能用
   if (!process.env.CATBOX_STAGING) { const bgWatch = box.alerts.streak('bg-resume', '后台的活接不上', '重启后没法叫对话接着做后台的活。'); const look = () => { void box.bgResume.tick().then(bgWatch.ok, e => { console.error(`后台的活接着做出错：${e.message}`); bgWatch.fail(e); }); for (const wd of box.tierWatchdogs) void wd.tick().catch(e => console.error(`审核、模拟测试看门狗出错：${e.message}`)); }; setTimeout(look, 20000); setInterval(look, 30000); }
   if (!process.env.CATBOX_STAGING) { const schedWatch = box.alerts.streak('schedules', '定时任务停摆了', '平台看不了哪些定时任务到点，都没按时跑。'); const tick = () => box.schedules.tick().then(schedWatch.ok, e => { console.error(`定时任务出错：${e.message}`); schedWatch.fail(e); }); setTimeout(tick, 5000); setInterval(tick, 20000); }
+  // 没记着 Agent 的对话定下来（老数据按以前的全局值补一次）
+  void box.chats.settle().catch(e => console.error(`给对话补 Agent 出错：${e.message}`));
   // 只重启主服务时：等着换的 Agent、等着回传的跨对话任务接着等
   if (!process.env.CATBOX_STAGING) { void box.switcher.resume().catch(e => console.error(`接着换 Agent 出错：${e.message}`)); void box.relay.resume().catch(e => console.error(`接着等回传出错：${e.message}`)); }
   // MCP / 技能热插拔监控：每 5 秒检查三家 MCP 配置与技能目录变化，自动无感重载活跃对话

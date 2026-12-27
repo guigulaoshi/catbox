@@ -92,7 +92,8 @@ export function underAny(rows, pid, targets) {
 }
 
 // 起停脚本起的服务不带调用它的那段对话的变量：带着 CATBOX_START_OUT，新服务起的 Agent 再在对话里重启时就不挪出进程树，把自己连同对话服务收掉、谁也不起
-const CALLER_ENV = ['CATBOX_FROM_SHELL', 'CATBOX_START_OUT', 'CATBOX_EDIT_ID', 'CATBOX_EDIT_DIR', 'CATBOX_AGENT'];
+// 在 bin/lock.mjs 里面起服务时也不带它拿着的锁（CATBOX_LOCK_HELD）：服务长期在跑，带着的话它下面的脚本以后都不排队
+const CALLER_ENV = ['CATBOX_FROM_SHELL', 'CATBOX_START_OUT', 'CATBOX_EDIT_ID', 'CATBOX_EDIT_DIR', 'CATBOX_AGENT', 'CATBOX_LOCK_HELD'];
 export function serviceEnv(env = {}) {
   const out = { ...env };
   for (const k of CALLER_ENV) delete out[k];

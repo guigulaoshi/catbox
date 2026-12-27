@@ -9,7 +9,9 @@ const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? win
 const post = (u, data = {}) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }).then(async r => { const j = await r.json().catch(() => null); return r.ok ? j : { ...(j && typeof j === 'object' ? j : {}), ok: false, error: errOf(r, j, '没连上，稍后再试') }; });
 const postOk = async (u, data = {}) => { const x = await post(u, data); if (x?.error) throw new Error(x.error); return x; };
 // 待办的勾选、删除、清掉已完成：没成（连不上、服务在重启）要说一声，不是点了没反应
-const todoPost = body => post('/api/dev/todos', body).then(j => { if (j?.error) throw new Error(j.error); return j; }).catch(e => { const m = e instanceof SyntaxError || !e?.message ? '没连上，稍后再试' : e.message; alert(window.catboxT ? window.catboxT(m) : m); return null; });
+const todoPost = body => post('/api/dev/todos', body).then(j => { if (j?.error) throw new Error(j.error); return j; }).catch(e => { const m = e instanceof SyntaxError || !e?.message ? '没连上，稍后再试' : e.message; alert(window.catboxT ? window.catboxT(m) : m); void load(); return null; });
+// 这个对话还在不在（归档、移动后旧编号就没了）；对话清单还没取到时当它在
+const chatExists = cid => !lastData?.chats?.length || lastData.chats.some(c => c.id === cid);
 async function runBusy(btn, busyLabel, fn) {
   if (btn.disabled) return;
   const was = btn.textContent;
@@ -396,7 +398,7 @@ function syncHidden() {
 }
 const isHid = id => hiddenIds.has(id);
 void syncHidden();
-const targetOf = it => it.target || ownerOf(it);
+const targetOf = it => (it.target && chatExists(it.target) ? it.target : ownerOf(it));
 const chatChoicesOf = () => (Array.isArray(lastData?.chats) ? lastData.chats.filter(c => showHiddenChats || !(c.hidden || isHid(c.id))) : []);
 const chatLabelOf = (cid, it) => {
   const hit = chatChoicesOf().find(c => c.id === cid);
@@ -537,6 +539,14 @@ async function submitTriageReply(it, payload) {
     if (lastData && activeTab === 'todo') drawTodo(lastData);
   }
 }
+
+// 安卓返回键（外壳调）：先收开着的下拉菜单
+window.catboxPageBack = () => {
+  const open = document.querySelector('.exec-menu, .schedmenu:not([hidden])');
+  if (!open) return false;
+  if (open._close) open._close(); else document.body.click();
+  return true;
+};
 
 // 「执行」的下拉菜单：现在只有 swarm it!
 function toggleExecMenu(btn, picks) {
@@ -787,7 +797,7 @@ function drawTodoPanel(body, items) {
 
   // 刚删的：一窄行「已删除 xxx」和「撤销」；已经又有了的（别处放回来了）不再画
   for (const [key, it] of goneTodos) {
-    if (items.some(x => todoKey(x) === key)) { goneTodos.delete(key); continue; }
+    if (items.some(x => todoKey(x) === key) || !chatExists(ownerOf(it))) { goneTodos.delete(key); continue; }
     const r = el('div', 'todo-row gone');
     const nm = el('b', '', it.text); nm.translate = false;
     const back = el('button', 'gact', '撤销'); back.type = 'button';
@@ -804,8 +814,16 @@ function drawTodoPanel(body, items) {
   body.append(liveGrp);
   drawLive();
   startLive();
+  // 待办文件读不懂的对话：说清是哪一段，别让人以为待办没了
+  const broken = (lastData?.todosBroken || []).filter(x => !isHid(x.id));
+  for (const { name } of broken) {
+    const line = el('div', 'empty todo-grp-broken');
+    const who = el('b', '', name); who.translate = false;
+    line.append(who, el('span', '', '的待办文件坏了，里面的待办暂时显示不出来，原文件没动'));
+    grp.append(line);
+  }
   if (!openAll.length && !waiting.length && !done.length) {
-    grp.append(el('div', 'empty todo-empty', '还没有待办'));
+    if (!broken.length) grp.append(el('div', 'empty todo-empty', '还没有待办'));
     body.append(grp);
     return;
   }
@@ -1706,7 +1724,7 @@ let askNo = 0, wholeNo = 0, todosNo = 0;
 function takeWhole(no, j) {
   if (no < wholeNo) return false;
   wholeNo = no;
-  lastData = no < todosNo ? { ...j, todos: lastData.todos } : j;
+  lastData = no < todosNo ? { ...j, todos: lastData.todos, todosBroken: lastData.todosBroken } : j;
   todosNo = Math.max(no, todosNo);
   return true;
 }
@@ -1718,7 +1736,7 @@ async function refreshDevPartial(kind) {
     if (t && Array.isArray(t.todos)) {
       if (no < todosNo) return;
       todosNo = no;
-      lastData = { ...lastData, todos: t.todos };
+      lastData = { ...lastData, todos: t.todos, todosBroken: t.todosBroken };
       if (activeTab === 'todo') drawTodo(lastData);
       return;
     }
@@ -1729,8 +1747,17 @@ async function refreshDevPartial(kind) {
   else if ((kind === 'tests' || kind === 'commits') && activeTab === 'tests') drawTests(lastData);
 }
 
+// 对话归档、恢复、移动、改名、新建了：汇总下级的各页整份重取（待办、定时、执行对话清单、进行中、数据库、日志）
+async function chatsChanged() {
+  dbList = null;
+  await syncHidden();
+  redrawSched?.({ chats: true });
+  await load();
+}
+
 const onDevEvent = (topic, d) => {
-  if (topic === 'commits' && isPlatform) void refreshDevPartial('commits');
+  if (topic === 'chats') void chatsChanged();
+  else if (topic === 'commits' && isPlatform) void refreshDevPartial('commits');
   else if (topic === 'todos' && (isPlatform || !d.id || d.id === scopeId || d.id.startsWith(`${scopeId}.`))) void refreshDevPartial('todos');
   else if (topic === 'logs' && (isPlatform || !d.id || d.id === scopeId || d.id.startsWith(`${scopeId}.`)) && activeTab === 'logs') void drawLogs();
   else if (topic === 'tests' && (!d.id || d.id === scopeId)) void refreshDevPartial('tests');
@@ -1794,15 +1821,16 @@ $('subtabs').addEventListener('click', e => {
   if (lastData) draw(lastData);
   else { syncTabs(); if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes(); else load(); }
 });
-$('refresh').onclick = () => {
-  if (activeTab === 'procs') { void drawProcs(); return; }
-  if (activeTab === 'res') { void drawRes(); return; }
-  if (activeTab === 'dbs') { void drawDbs(true); return; }
-  if (activeTab === 'logs') { void drawLogs(); return; }
-  if (activeTab === 'deps') { void deps.render({ refreshTools: true }); return; }
+// 读完之前转着、再点不重读
+$('refresh').onclick = () => void runBusy($('refresh'), '', () => {
+  if (activeTab === 'procs') return drawProcs();
+  if (activeTab === 'res') return drawRes();
+  if (activeTab === 'dbs') return drawDbs(true);
+  if (activeTab === 'logs') return drawLogs();
+  if (activeTab === 'deps') return deps.render({ refreshTools: true });
   if (activeTab === 'todo') redrawSched?.();
-  void load();
-};
+  return load();
+});
 syncTabs();
 // 「后台」「资源」不用等开发数据（测试、提交那些），直接画
 if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes(); else load();

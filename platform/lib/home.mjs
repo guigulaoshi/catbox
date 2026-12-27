@@ -1,7 +1,7 @@
 // 运行数据目录（CATBOX_HOME）默认放哪，全平台只在这里算一次。
 // platform/ 的上一层是整套 CatBox 根目录；在工作树（<根>/.worktrees/<名>/platform）里时归回主目录，跟主目录共用一份运行数据；
 // 根目录下有 runtime/ 就用它，没有（单独拿 platform 出去跑）才用 ~/.catbox。
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,19 @@ export function defaultHome(plat = own) {
 }
 
 export const homeDir = (plat = own) => process.env.CATBOX_HOME || defaultHome(plat);
+
+// 数据目录写不写得进：写得进给 ''，写不进给一句照着能做的话（装和起服务前先问，别让人看 EACCES 的堆栈）
+export function homeProblem(dir) {
+  try {
+    mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.write-${process.pid}`);
+    writeFileSync(probe, ''); rmSync(probe);
+    return '';
+  } catch (e) {
+    const why = { EACCES: '没有写权限', EPERM: '系统不让写', EROFS: '是只读的盘', ENOSPC: '磁盘满了', ENOTDIR: '路径上有个同名文件' }[e.code] || e.code || e.message;
+    return `数据目录 ${dir} 写不进去（${why}）：把 CatBox 整个文件夹放到自己的用户目录下（别直接在安装镜像、只读盘里跑），确认这个文件夹归当前用户、磁盘没满，再跑一遍`;
+  }
+}
 
 // 给人看的路径：开头是家目录的换成 ~（只换开头整段；/private/tmp/… 这种中间碰巧含着家目录的不换）
 export function tildify(p, home = homedir()) {

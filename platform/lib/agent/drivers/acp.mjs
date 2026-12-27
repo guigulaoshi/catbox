@@ -283,7 +283,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     interrupt() {
       if (!prompting && !bgTurn) return;
       clearPromptSettle(); activeTools.clear();
-      for (const [id, a] of asks) { a.resolve(a.strange ? new Error('停下了') : { outcome: { outcome: 'cancelled' } }); asks.delete(id); emit({ t: 'asked', id }); }
+      for (const [id, a] of asks) { a.resolve(a.strange ? new Error('停下了') : { outcome: { outcome: 'cancelled' } }); asks.delete(id); emit({ t: 'asked', id, skipped: true }); }
       rpc?.notify('session/cancel', { sessionId });
       // 停的是结算以后的后台轮：原来那一轮迟到的结果不再报
       if (bgTurn && !prompting) { promptSeq++; finishBg(); }

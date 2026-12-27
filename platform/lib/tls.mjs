@@ -12,7 +12,8 @@ export async function selfTls(dir, name = 'catbox') {
   try { return { key: await readFile(key), cert: await readFile(cert) }; } catch { /* 第一次用 */ }
   await mkdir(dir, { recursive: true });
   const host = hostname().replace(/\.local$/, '');
-  await promisify(execFile)(findCommand('openssl', withPath(process.env)) || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '3650', '-subj', `/CN=${name}`, '-addext', `subjectAltName=DNS:${host}.local,DNS:localhost`], { windowsHide: true });
+  // 在证书目录里跑、只给文件名：Windows 上 Git 带的 openssl 按本机代码页收参数，用户名带中文等字符时整段路径会变成问号、写不出来
+  await promisify(execFile)(findCommand('openssl', withPath(process.env)) || 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.basename(key), '-out', path.basename(cert), '-days', '3650', '-subj', `/CN=${name}`, '-addext', `subjectAltName=DNS:${host}.local,DNS:localhost`], { cwd: dir, windowsHide: true });
   await chmod(key, 0o600);
   return { key: await readFile(key), cert: await readFile(cert) };
 }

@@ -14,20 +14,19 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { codeStamp, MANUAL_TIERS, testHome } from '../core/dev.mjs';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
+import { withFileLock } from '../lib/portable.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const flag = n => args.includes(`--${n}`);
 const val = n => { const i = args.indexOf(`--${n}`); return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : ''; };
 const die = m => { console.error(m); process.exit(2); };
+const stop = m => { throw new Error(m); };   // 锁里不能直接退出，锁目录会留下
 const tier = MANUAL_TIERS.find(t => t.id === val('tier')) || die(`要 --tier ${MANUAL_TIERS.map(t => `${t.id}（${t.name}）`).join(' 或 ')}`);
 const file = path.join(testHome(plat), tier.file);
 const cmd = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--') && !['--ok', '--fail', '--skip'].includes(args[i - 1])))[0];
 const what = `${tier.name}测试`;
 
-const book = await readJson(file, { runs: [] });
-const runs = Array.isArray(book?.runs) ? book.runs : [];
-const cur = runs.find(r => r.running);
 const tally = r => {
   r.pass = r.items.filter(i => i.ok).length;
   r.fail = r.items.filter(i => !i.ok && !i.skipped).length;
@@ -41,48 +40,58 @@ const chatId = process.env.CATBOX_EDIT_ID || '';
 const git = a => { try { return execFileSync('git', a, { cwd: plat, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
 const touch = r => { r.updatedAt = Date.now(); if (!r.chat && chatId) r.chat = chatId; };
 
-if (cmd === 'start') {
-  if (cur) close(cur, '中断：开了新的一次');
-  const stopWhen = val('stop').trim();
-  const r = { ...(stopWhen ? { stopWhen } : {}), at: Date.now(), updatedAt: Date.now(), ...(chatId ? { chat: chatId } : {}), stamp: codeStamp(plat), head: git(['rev-parse', 'HEAD']), running: true, kind: tier.id, items: [], bugs: [], ok: true, pass: 0, fail: 0, skipped: 0, durationMs: 0, platform: process.platform };
-  runs.unshift(r);
-  if (runs.length > 30) runs.length = 30;
-  console.log(`${what}开始：${r.at}`);
-} else if (cmd === 'now') {
-  if (!cur) die(`没有正在跑的${what}，先 start`);
-  const name = val('name') || die('要 --name');
-  cur.doing = [...new Set([...(cur.doing || []), name])];
-  touch(cur);
-} else if (cmd === 'item') {
-  if (!cur) die(`没有正在跑的${what}，先 start`);
-  const name = val('name') || die('要 --name');
-  cur.doing = (cur.doing || []).filter(n => n !== name);
-  const status = flag('ok') ? 'ok' : flag('fail') ? 'fail' : flag('skip') ? 'skip' : die('要 --ok、--fail 或 --skip');
-  cur.items.push({ name, ok: status === 'ok', ...(status === 'skip' ? { skipped: true } : {}), note: val('note'), ...(val('ms') ? { durationMs: Number(val('ms')) } : {}), at: Date.now() });
-  tally(cur);
-  touch(cur);
-} else if (cmd === 'bug') {
-  if (!cur) die(`没有正在跑的${what}，先 start`);
-  const status = val('status');
-  if (!['fixed', 'triage', 'todo'].includes(status)) die('--status 只认 fixed、triage、todo');
-  cur.bugs.push({ title: val('title') || die('要 --title'), status, detail: val('detail'), commit: val('commit'), at: Date.now() });
-  tally(cur);
-  touch(cur);
-} else if (cmd === 'finish') {
-  if (!cur) die(`没有正在跑的${what}`);
-  close(cur, val('note'));
-  console.log(`${what}收尾：测了 ${cur.items.length} 项，过了 ${cur.pass}，没过 ${cur.fail}，找到 ${cur.bugs.length} 个问题（修了 ${cur.bugs.filter(b => b.status === 'fixed').length}，待议 ${cur.bugs.filter(b => b.status === 'triage').length}）`);
-} else if (cmd === 'show') {
-  console.log(JSON.stringify(cur || null, null, 1));
-  process.exit(0);
-} else if (cmd === 'since') {
-  // 上一次收了尾的（正在跑的这次不算）：起点是它开始时的提交；老记录没记就按开始时间在 main 上找
-  const last = runs.find(r => !r.running);
-  if (!last) { console.log(`还没做过${what}：上溯看最近一周的提交`); process.exit(0); }
-  const from = last.head || git(['rev-list', '-1', `--before=${new Date(last.at).toISOString()}`, 'HEAD']);
-  const log = from ? git(['log', '--no-merges', '--format=%h %s', `${from}..HEAD`]) : '';
-  console.log(`上一次${what}：${new Date(last.at).toLocaleString()}，起点提交 ${from ? from.slice(0, 9) : '找不到'}；从那以后 ${log ? log.split('\n').length : 0} 个提交`);
-  if (log) console.log(log.split('\n').map(l => l.length > 160 ? `${l.slice(0, 160)}…` : l).join('\n'));
-  process.exit(0);
-} else die('用法见文件开头：start | now | item | bug | finish | show | since');
-await writeJson(file, { runs });
+// 几项同时在记：读、改、写整段排队，不然后写的盖掉先写的
+const run = async () => {
+  const book = await readJson(file, { runs: [] });
+  const runs = Array.isArray(book?.runs) ? book.runs : [];
+  const cur = runs.find(r => r.running);
+  if (cmd === 'start') {
+    if (cur) close(cur, '中断：开了新的一次');
+    const stopWhen = val('stop').trim();
+    const r = { ...(stopWhen ? { stopWhen } : {}), at: Date.now(), updatedAt: Date.now(), ...(chatId ? { chat: chatId } : {}), stamp: codeStamp(plat), head: git(['rev-parse', 'HEAD']), running: true, kind: tier.id, items: [], bugs: [], ok: true, pass: 0, fail: 0, skipped: 0, durationMs: 0, platform: process.platform };
+    runs.unshift(r);
+    if (runs.length > 30) runs.length = 30;
+    console.log(`${what}开始：${r.at}`);
+  } else if (cmd === 'now') {
+    if (!cur) stop(`没有正在跑的${what}，先 start`);
+    const name = val('name') || stop('要 --name');
+    cur.doing = [...new Set([...(cur.doing || []), name])];
+    touch(cur);
+  } else if (cmd === 'item') {
+    if (!cur) stop(`没有正在跑的${what}，先 start`);
+    const name = val('name') || stop('要 --name');
+    cur.doing = (cur.doing || []).filter(n => n !== name);
+    const status = flag('ok') ? 'ok' : flag('fail') ? 'fail' : flag('skip') ? 'skip' : stop('要 --ok、--fail 或 --skip');
+    cur.items.push({ name, ok: status === 'ok', ...(status === 'skip' ? { skipped: true } : {}), note: val('note'), ...(val('ms') ? { durationMs: Number(val('ms')) } : {}), at: Date.now() });
+    tally(cur);
+    touch(cur);
+  } else if (cmd === 'bug') {
+    if (!cur) stop(`没有正在跑的${what}，先 start`);
+    const status = val('status');
+    if (!['fixed', 'triage', 'todo'].includes(status)) stop('--status 只认 fixed、triage、todo');
+    cur.bugs.push({ title: val('title') || stop('要 --title'), status, detail: val('detail'), commit: val('commit'), at: Date.now() });
+    tally(cur);
+    touch(cur);
+  } else if (cmd === 'finish') {
+    if (!cur) stop(`没有正在跑的${what}`);
+    close(cur, val('note'));
+    console.log(`${what}收尾：测了 ${cur.items.length} 项，过了 ${cur.pass}，没过 ${cur.fail}，找到 ${cur.bugs.length} 个问题（修了 ${cur.bugs.filter(b => b.status === 'fixed').length}，待议 ${cur.bugs.filter(b => b.status === 'triage').length}）`);
+  } else if (cmd === 'show') {
+    console.log(JSON.stringify(cur || null, null, 1));
+    return;
+  } else if (cmd === 'since') {
+    // 上一次收了尾的（正在跑的这次不算）：起点是它开始时的提交；老记录没记就按开始时间在 main 上找
+    const last = runs.find(r => !r.running);
+    if (!last) { console.log(`还没做过${what}：上溯看最近一周的提交`); process.exit(0); }
+    const from = last.head || git(['rev-list', '-1', `--before=${new Date(last.at).toISOString()}`, 'HEAD']);
+    const log = from ? git(['log', '--no-merges', '--format=%h %s', `${from}..HEAD`]) : '';
+    console.log(`上一次${what}：${new Date(last.at).toLocaleString()}，起点提交 ${from ? from.slice(0, 9) : '找不到'}；从那以后 ${log ? log.split('\n').length : 0} 个提交`);
+    if (log) console.log(log.split('\n').map(l => l.length > 160 ? `${l.slice(0, 160)}…` : l).join('\n'));
+    return;
+  } else stop('用法见文件开头：start | now | item | bug | finish | show | since');
+  await writeJson(file, { runs });
+};
+try {
+  if (cmd === 'show' || cmd === 'since') await run();
+  else await withFileLock(file, run, { waitMs: 30000 });
+} catch (e) { die(e.message); }

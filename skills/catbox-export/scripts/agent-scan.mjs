@@ -118,6 +118,7 @@ const ask = prompt => new Promise(resolve => {
   c.stdout.on('data', d => out.push(d)); c.stderr.on('data', d => err.push(d));
   c.on('error', e => { clearTimeout(timer); resolve({ ok: false, text: e.message }); });
   c.on('close', code => { clearTimeout(timer); resolve({ ok: code === 0, text: Buffer.concat(out).toString('utf8'), err: Buffer.concat(err).toString('utf8') }); });
+  c.stdin.on('error', () => {}); // 没读完就退了：结果看退出码和输出
   c.stdin.end(prompt);
 });
 const parse = text => {
@@ -134,7 +135,8 @@ async function runBatch(b) {
   for (let t = 0; t < 2 && left.length && !quotaHit; t++) {
     last = await ask(`${PROMPT}\n\n${left.map(p => `=== 文件 ${p.file} 第 ${p.from}-${p.to} 行 ===\n${p.body}`).join('\n\n')}`);
     const got = last.ok ? parse(last.text) : null;
-    if (!got) { if (QUOTA_RE.test(`${last.err || ''}\n${last.text || ''}`)) quotaHit = true; continue; }
+    // 只有命令自己失败时认额度用尽：正常回话里引到的代码也可能带这些词
+    if (!got) { if (!last.ok && QUOTA_RE.test(`${last.err || ''}\n${last.text || ''}`)) quotaHit = true; continue; }
     const missed = [];
     for (const p of left) {
       const answers = got.filter(f => f.file === p.file);
@@ -152,6 +154,8 @@ async function runBatch(b) {
 }
 const queue = [...batches];
 await Promise.all(Array.from({ length: Math.min(jobs, queue.length) }, async () => { while (queue.length && !quotaHit) await runBatch(queue.shift()); }));
+// 额度用尽后没轮到的也是没扫成
+for (const b of queue) failed.push(`${[...new Set(b.parts.map(p => p.file))].join('、')}：额度用尽，没轮到`);
 if (todo.length) process.stderr.write('\n');
 rmSync(work, { recursive: true, force: true });
 

@@ -11,12 +11,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
 import { platformDrive } from './drive.mjs';
 import { expandRel, isHiddenDir, sizeOf } from './snapshot-plan.mjs';
-import { ARCHIVED, HISTORY } from './personal.mjs';
+import { ARCHIVED, CHAT_MODELS, HISTORY, SETTINGS } from './personal.mjs';
 import { runSnapshot } from './snapshot-run.mjs';
 import { historyOf, safeId } from '../lib/agent/archive.mjs';
 import { applyTarget, belongsToBackupRepo, targetFile, targetStatus } from './backup-target.mjs';
 import { EXPORT_REVIEW, listTests, readDurations, readLive, templateTests, coverOf } from './test-plan.mjs';
-import { SANDBOX_CSP } from '../lib/csp.mjs';
+import { sandboxCsp } from '../lib/csp.mjs';
 import { alive, shellDataDir, spawnShell, strayNetPath } from '../lib/os.mjs';
 import { jsonFrom } from '../lib/agent/agents.mjs';
 import { matchDirectPick, normalizeOptions, normalizeThread, parseTriage } from '../tabs/dev/triage.js';
@@ -293,7 +293,6 @@ export function recordE2eRun(file, entry) {
   });
 }
 
-// 本机要备份的数据：平台数据（runtime 里的设置、Token 库，各对话 .catbox）、对话档案（各对话的 .catbox/history/）、对话自己声明的数据（chat.json 的 backup.paths）
 // 「设置 › 数据」：快照要备的个人数据各有多大（范围见 core/snapshot-plan.mjs）
 const CHAT_FILES = ['chat.json', 'AGENTS.md', 'docs', 'tabs', 'schedules.json', 'todos.json', 'todo-assets'];
 export async function backupSizes(data, nodes) {
@@ -303,6 +302,7 @@ export async function backupSizes(data, nodes) {
   const skippedIds = new Set(nodes.filter(skip).map(n => safeId(n.id)));
   const platform = [
     { name: '对话清单与归档的对话', size: await sum(['roots.json', ARCHIVED].map(f => path.join(data, f))) },
+    { name: '你选的设置', size: await sum([...SETTINGS, CHAT_MODELS].map(f => path.join(data, f))) },
     { name: '各对话的上下文、文档、定时、待办', size: await sum(backed.flatMap(n => [...CHAT_FILES.map(f => path.join(n.dir, '.catbox', f)), ...(existsSync(path.join(n.dir, '.git')) ? [] : [path.join(n.dir, 'AGENTS.md')])])) },
   ];
   const names = new Map(backed.map(n => [safeId(n.id), n.name || n.id]));
@@ -313,7 +313,8 @@ export async function backupSizes(data, nodes) {
   for (const [id, dir] of places) {
     const months = (await readdir(dir).catch(() => [])).filter(m => /^\d{4}-\d{2}(?:\.tar\.gz)?$/.test(m));
     if (!months.length) continue;
-    archive.push({ name: names.get(id) || id, size: await sizeOf(dir), months: new Set(months.map(m => m.slice(0, 7))).size });
+    // root：猫窝这一段的名字是平台给的，页面要照界面语言译（别的对话名是用户内容，不译）
+    archive.push({ name: names.get(id) || id, ...(id === 'catbox' && { root: true }), size: await sizeOf(dir), months: new Set(months.map(m => m.slice(0, 7))).size });
   }
   // 对话 .local/ 里声明要备的（backup.keep）
   const chats = [];
@@ -343,7 +344,7 @@ export function pushError(text) {
 // 「推送远端」怎么看进度、怎么说错（点按钮时和主服务重启后接回来时共用）
 export const pushSpec = { summarize: pushStage, explain: pushError };
 
-export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, chat, buttonJobs, agents = null, swarmTune = null, swarmCap = swarmMax, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
+export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, chat, buttonJobs, agents = null, talks = null, swarmCap = swarmMax, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
   const pushJob = () => buttonJobs?.state('push') || EMPTY_JOB;
   // 若按钮推送失败之后已经通过命令行等途径成功推上远端（或本地已无未推送提交），不再继续展示过期的失败红条
   const freshPushJob = (job, { unpushedCount = null, pushes = null } = {}) => {
@@ -422,10 +423,13 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   async function readScopeTodos(scopeId = 'catbox') {
     const out = [];
     const seenFiles = new Set();
+    const broken = [];
     const pushTarget = async (id, name, file) => {
       const key = path.resolve(file);
       if (seenFiles.has(key)) return;
       seenFiles.add(key);
+      // 读不懂的（手改坏了）报出名字，页面上说一声，不当成没有待办
+      if (await todosBroken(file)) broken.push({ id, name });
       const book = await readJson(file, { items: [] });
       for (const it of todoList(todoItemsOf(book) || [])) {
         const tkey = `${id}:${it.id}`;
@@ -455,7 +459,13 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       await pushTarget(n.id, n.name || n.id, path.join(n.dir, '.catbox', 'todos.json'));
     }
     out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    out.broken = broken;
     return out;
+  }
+  async function todosBroken(file) {
+    const raw = await readFile(file, 'utf8').catch(() => '');
+    if (!raw.trim()) return false;
+    try { return !todoItemsOf(JSON.parse(raw.replace(/^\uFEFF/, ''))); } catch { return true; }
   }
   const readAllTodos = () => readScopeTodos('catbox');
 
@@ -529,6 +539,18 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   let todoQueue = Promise.resolve();
   const inLine = fn => (todoQueue = todoQueue.catch(() => {}).then(fn));
   const mutateTodo = payload => inLine(() => mutateTodoNow(payload));
+  // 接口进来的先验：什么都没改却回成功，记的人（Agent 多半是照技能拼的请求）会以为记下了、勾掉了
+  const TODO_ACTIONS = ['add', 'status', 'toggle', 'kind', 'target', 'edit', 'remove', 'restore', 'clearDone'];
+  async function todoRefusal(b) {
+    const act = String(b?.action || '');
+    if (!TODO_ACTIONS.includes(act)) return [400, '不认识的待办操作'];
+    if ((act === 'add' || (act === 'edit' && !Array.isArray(b?.images))) && !String(b?.text || '').trim()) return [400, '待办内容是空的'];
+    if (act === 'status' && b?.status && !['todo', 'waiting', 'doing', 'done'].includes(String(b.status))) return [400, '不认识的待办状态'];
+    if (act !== 'status' && act !== 'edit') return null;
+    const t = await resolveTodoTarget(String(b?.id || 'catbox'));
+    const itemId = b?.itemId || (b?.id !== t?.id ? b?.id : '');
+    return t && !(await readTodosToWrite(t)).some(x => x.id === itemId) ? [404, '这条待办已经不在了'] : null;
+  }
   async function mutateTodoNow(payload = {}) {
     let id = String(payload?.id || 'catbox');
     const from = String(payload?.from || '').trim();
@@ -563,7 +585,12 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         if (late) { clearOverdue(it); delete it.kind; }
         it.status = next;
         it.done = next === 'done';
-        if (next === 'doing') { it.startedAt = now(); delete it.waitingAt; }
+        if (next === 'doing') {
+          // Agent 自己开工时标的：带 from 就记下是哪段对话在做，没带的照选定的执行对话算
+          const by = from && await resolveTodoTarget(from) ? from : it.target && await resolveTodoTarget(it.target) ? it.target : id;
+          it.startedAt = now(); it.runBy = by; delete it.waitingAt; delete it.kind; delete it.options;
+        }
+        if (next !== 'doing') delete it.runBy;
         if (next !== 'waiting') { delete it.waitUntil; delete it.waitTimes; }
         if (next === 'waiting') { it.waitingAt = now(); it.waitUntil = now() + waitDaysOf(payload?.waitDays) * DAY; it.startedAt = 0; delete it.waitTimes; delete it.kind; delete it.options; if (late) { it.waitingAt = late.waitingAt || now(); it.waitTimes = waited; } }
         if (next === 'done') { it.doneAt = now(); delete it.waitingAt; }
@@ -715,10 +742,12 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     });
   }
 
-  async function decideWithAgent({ item, input, dir }) {
+  async function decideWithAgent({ item, input, dir, chatId }) {
     if (triageDecide) return triageDecide({ item, input, dir });
     if (!agents?.ask) throw new Error('没有可用的 Agent');
-    const out = await agents.ask(buildTriagePrompt(item, input), { cwd: dir, timeoutMs: 90e3 });
+    // 用选定的那段对话的 Agent、模型和强度
+    const agent = await talks?.ownAgent(chatId) || '', tune = (await talks?.ownTunes(chatId))?.[agent];
+    const out = await agents.ask(buildTriagePrompt(item, input), { cwd: dir, timeoutMs: 90e3, agent, tune });
     return jsonFrom(out);
   }
 
@@ -955,7 +984,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       events?.emit('todos', { id });
       let verdict;
       try {
-        verdict = await decideWithAgent({ item: step1.snapshot, input: text, dir: t.dir });
+        verdict = await decideWithAgent({ item: step1.snapshot, input: text, dir: t.dir, chatId: sessionId });
       } catch (e) {
         console.error(`待议思考失败：${e?.message || e}`);
         events?.emit('todos', { id });
@@ -976,12 +1005,15 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const scope = String(payload?.id || 'catbox');
     const picks = (Array.isArray(payload?.items) ? payload.items : []).map(x => ({ owner: String(x?.owner || ''), id: String(x?.id || '') })).filter(x => x.owner && x.id);
     const found = [];
+    let taken = false;
     for (const p of picks) {
       const t = await resolveTodoTarget(p.owner);
-      const it = t && (await readTodosToWrite(t)).find(x => x.id === p.id && x.status === 'todo' && x.kind !== 'triage');
+      const list = t ? await readTodosToWrite(t) : [];
+      const it = list.find(x => x.id === p.id && x.status === 'todo' && x.kind !== 'triage');
+      taken ||= list.some(x => x.id === p.id && x.status === 'doing');
       if (it) found.push({ ...p, target: it.target && await resolveTodoTarget(it.target) ? it.target : p.owner });
     }
-    if (!found.length) return { status: 400, error: '请先选择待办' };
+    if (!found.length) return { status: 400, error: taken ? '选的待办已经在做了' : '请先选择待办' };
     const n = Math.max(1, Math.min(Math.round(Number(payload?.n) || 1), swarmCap(), found.length));
     const targets = new Set(found.map(x => x.target));
     const parent = targets.size === 1 ? [...targets][0] : scope;
@@ -992,7 +1024,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const base = Math.max(0, ...had);
     for (let k = base + 1; k <= base + n; k++) {
       const kid = await tree.add({ parent, name: `并行 ${k}` });
-      try { await swarmTune?.(parent, kid); } catch { /* 跟父对话的模型没设上就用默认的 */ }
+      try { await talks?.born(kid); } catch { /* 第一次打开时再沿用上级的 */ }
       kids.push(kid);
     }
     // 平均分：按顺序轮着发，每段差不超过一条
@@ -1022,7 +1054,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       }
       return { items, chosen };
     });
-    if (!chosen.length) return { status: 400, error: '请先选择待办' };
+    if (!chosen.length) return { status: 400, error: items.some(x => want.has(x.id) && x.status === 'doing') ? '选的待办已经在做了' : '请先选择待办' };
     // 标成执行中就告诉各页：发进对话要先把对话打开，对话在忙时要等一阵，不能等发完才变
     events?.emit('todos', { id });
 
@@ -1030,7 +1062,10 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const bad = new Set(badIds);
       const cur = await inLine(async () => {
         const cur = await readTodosToWrite(t);
-        for (const it of cur) if (bad.has(it.id) && it.status === 'doing') { it.status = 'todo'; it.startedAt = 0; delete it.runBy; }
+        const back = cur.filter(it => bad.has(it.id) && it.status === 'doing');
+        for (const it of back) { it.status = 'todo'; it.startedAt = 0; delete it.runBy; }
+        // 一条都找不着（这段对话中途归档、移走了）：不写，免得在旧位置又建出一个目录
+        if (!back.length) return cur;
         const removed = await readRemoved(t);
         await writeJson(t.file, removed.length ? { items: cur, removed } : { items: cur });
         return cur;
@@ -1554,11 +1589,13 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const named = node?.dir ? (await readJson(path.join(node.dir, '.catbox', 'chat.json'), {}))?.tests : null;
     const extra = Array.isArray(named) ? named.filter(x => TEST_TIERS.some(t => t.scoped && t.id === x)) : [];
     if (extra.length) tiers = [...(tiers || []), ...(await tiersNow(extra))];
+    const todos = await readScopeTodos(id);
     return {
       at: now(),
       id: spec.id,
       name: spec.name,
-      todos: await readScopeTodos(id),
+      todos,
+      todosBroken: todos.broken,
       chats: await chatChoices(),
       tests: {
         configured: spec.configured,
@@ -2093,7 +2130,9 @@ try {
       const t = await resolveTodoTarget(id);
       if (!t) { send(404, { error: '没有这段对话' }); return true; }
       // scope=1：连下级对话的一起（和「任务」页看到的一样；外壳拿它算新待议的黄点）
-      send(200, { id: t.id, name: t.name, todos: url.searchParams.get('scope') === '1' ? await readScopeTodos(id) : await readTodos(id) });
+      const todos = url.searchParams.get('scope') === '1' ? await readScopeTodos(id) : await readTodos(id);
+      const broken = todos.broken || (await todosBroken(t.file) ? [{ id: t.id, name: t.name }] : []);
+      send(200, { id: t.id, name: t.name, todos, todosBroken: broken });
       return true;
     }
     if (req.method === 'GET' && p === '/api/dev/todo-img') {
@@ -2106,7 +2145,7 @@ try {
       if (!buf) { send(404, { error: '找不到图片' }); return true; }
       const ext = path.extname(file).toLowerCase();
       const headers = { 'Content-Type': IMG_MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-      if (ext === '.svg') headers['Content-Security-Policy'] = SANDBOX_CSP;
+      if (ext === '.svg') headers['Content-Security-Policy'] = sandboxCsp(remote);
       res.writeHead(200, headers);
       res.end(buf);
       return true;
@@ -2128,6 +2167,8 @@ try {
     }
     if (req.method === 'POST' && p === '/api/dev/todos') {
       const b = await body();
+      const refused = await todoRefusal(b);
+      if (refused) { send(refused[0], { error: refused[1] }); return true; }
       const todos = await mutateTodo(b);
       if (!todos) { send(404, { error: '没有这段对话' }); return true; }
       const id = String(b?.id || 'catbox');

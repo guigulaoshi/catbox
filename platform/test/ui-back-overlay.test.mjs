@@ -93,6 +93,15 @@ test('返回先关浮层：模板页面和它里面嵌的页面的弹窗、外�
     assert.equal(await back(), true);
     assert.equal(await tab.evaluate(() => document.getElementById('popup').open), false, '再关全局弹窗');
 
+    // 「系统」页签是外壳自己的一块：里面那个框里开着的弹窗也先关
+    await tab.getByRole('tab', { name: '系统' }).or(tab.locator('button:visible', { hasText: /^系统$/ })).first().tap();
+    await tab.waitForFunction(() => { const d = [...document.querySelectorAll('.view.settings:not([data-off]) iframe')].find(x => x.offsetParent && getComputedStyle(x).visibility !== 'hidden')?.contentDocument; return !!d?.body && d.readyState === 'complete' && d.location.pathname.startsWith('/raw/'); });
+    const sys = () => [...document.querySelectorAll('.view.settings:not([data-off]) iframe')].find(x => x.offsetParent && getComputedStyle(x).visibility !== 'hidden').contentDocument;
+    await tab.evaluate(`(() => { const d = (${sys})(); const x = d.createElement('dialog'); x.id = 'insys'; d.body.append(x); x.showModal(); })()`);
+    assert.equal(await back(), true);
+    assert.equal(await tab.evaluate(`(${sys})().getElementById('insys').open`), false, '系统页里的弹窗先关');
+    assert.equal(await pane(), 'right', '关弹窗不翻栏');
+
     // 都关完了：翻回对话栏
     assert.equal(await back(), true);
     await until(async () => (await pane()) === 'mid', '没有浮层了才翻栏');
@@ -100,5 +109,48 @@ test('返回先关浮层：模板页面和它里面嵌的页面的弹窗、外�
     await tab.close();
     box.server.closeAllConnections?.(); box.server.close(); app.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('一页里载了两份返回代码（剪辑页的 tone.js 和 lang.js）：叠着两个弹窗，返回一次只关最上面那个', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async t => {
+  const tpl = path.join(plat, '..', 'templates');
+  const files = [path.join(tpl, 'vibecut', 'engine', 'web', 'tone.js'), path.join(tpl, 'media', 'media', 'web', 'lang.js')];
+  if (!files.every(f => existsSync(f))) { t.skip('独立导出的 platform 仓库不含 templates/'); return; }
+  const blocks = (await Promise.all(files.map(f => readFile(f, 'utf8')))).map(s => s.slice(s.indexOf('\n// 外壳的返回')));
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<iframe></iframe>');
+    const frame = page.frames()[1];
+    await frame.setContent(`<dialog id="a">甲</dialog><dialog id="b">乙</dialog>${blocks.map(b => `<script>${b}</script>`).join('')}`);
+    await frame.evaluate(() => { document.getElementById('a').showModal(); document.getElementById('b').showModal(); });
+    // 页面里每一份监听都跑完了才轮到这条：收到 back 时记下哪几个还开着
+    await frame.evaluate(() => addEventListener('message', e => { if (e.data?.catbox === 'back') window.left = [...document.querySelectorAll('dialog[open]')].map(d => d.id); }));
+    await page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({ catbox: 'back' }, '*'));
+    await frame.waitForFunction(() => window.left);
+    assert.deepEqual(await frame.evaluate(() => window.left), ['a']);
+  } finally { await page.close(); }
+});
+
+test('新建框里模板下拉开着时返回：只收下拉，框和填的名字留着', { skip: !browser ? '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' : !existsSync(path.join(plat, '..', 'templates', 'media', 'template.json')) && '独立导出的 platform 仓库不含 templates/' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-back-'));
+  const home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    await page.tap('.mtop-tabs button[data-pane="left"]');
+    await page.click('.addroot');
+    await page.fill('#ask-name', '甲');
+    await page.click('#ask-tpl-btn');
+    await page.waitForSelector('#ask-tpl-list', { state: 'visible' });
+    const at = () => page.evaluate(() => ({ back: window.catboxBack(), dialog: document.getElementById('ask').open, list: !document.getElementById('ask-tpl-list').hidden, name: document.getElementById('ask-name').value }));
+    assert.deepEqual(await at(), { back: true, dialog: true, list: false, name: '甲' });
+    assert.equal((await at()).dialog, false);
+  } finally {
+    await page.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

@@ -43,6 +43,8 @@ test('安全：/term/api/quit 禁止经主服务代理转发，不触达对话�
     assert.equal(r1.status, 403);
     const r2 = await fetch(`http://127.0.0.1:${fPort}/term/api/quit/now`, { method: 'POST' });
     assert.equal(r2.status, 403);
+    // 双斜杠、反斜杠开头的写法对话服务会当成主机名吃掉，剩下的正好是被拦的路径
+    for (const p of ['/term//x/api/quit', '/term//x/api/agent/note', '/term/\\x/api/quit']) await new Promise((done, bad) => http.request({ host: '127.0.0.1', port: fPort, path: p, method: 'POST' }, r => { r.resume(); r.on('end', done); }).on('error', bad).end());
     assert.equal(hit, 0, '绝不能转发到上游 chat-server');
     const r3 = await fetch(`http://127.0.0.1:${fPort}/term/api/sessions`);
     assert.equal(r3.status, 200);
@@ -99,7 +101,7 @@ test('配过对的设备能改 Agent 命令；试用版不碰宿主（全局技�
     const procs = createProcs({ home: dir, tree, canStart: false });
     await assert.rejects(() => procs.stop('catbox', 'svc'), /试用版不停模板服务/);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -167,7 +169,7 @@ test('安全：文件视图屏蔽扩展凭据文件名，offlineFiles 与 backup
     const copied = await keepCopies({ chatsDir: path.join(dir, 'chats'), templatesDir: path.join(dir, 'tpls') });
     assert.deepEqual(copied, []);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -231,7 +233,7 @@ test('安全：向主服务发 GET // 畸形路径回 400 不崩进程；备份�
     }
   } finally {
     await new Promise(r => srv.server.close(r));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -285,6 +287,12 @@ test('安全：直读 SVG/HTML（/api/file/read?raw=1、todo-img、about/asset�
     const rPng = await fetch(`${base}/api/file/read?raw=1&path=${encodeURIComponent(pngFile)}`);
     assert.equal(rPng.status, 200);
     assert.doesNotMatch(rPng.headers.get('content-security-policy') || '', /sandbox/, 'PNG 不需要 sandbox CSP');
+    // 对话目录里的 SVG（待办配图拷进来的、下载的附件）从 /raw 直接打开也不许跑脚本，304 照样带着
+    const rRaw = await fetch(`${base}/raw/catbox/icon.svg`);
+    assert.equal(rRaw.status, 200);
+    assert.match(rRaw.headers.get('content-security-policy') || '', /sandbox/, '/raw 的 SVG 必须带 sandbox CSP');
+    const again = await fetch(`${base}/raw/catbox/icon.svg`, { headers: { 'If-None-Match': rRaw.headers.get('etag') } });
+    assert.match(again.headers.get('content-security-policy') || '', /sandbox/);
     const rTodo = await fetch(`${base}/api/dev/todo-img?id=catbox&p=${encodeURIComponent(svgFile)}`);
     assert.equal(rTodo.status, 200);
     assert.equal(rTodo.headers.get('x-content-type-options'), 'nosniff');
@@ -292,7 +300,7 @@ test('安全：直读 SVG/HTML（/api/file/read?raw=1、todo-img、about/asset�
   } finally {
     box.server.closeAllConnections?.();
     box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -327,7 +335,7 @@ test('安全：超过 12MB 请求体返回完整 HTTP 413 JSON 响应而非粗�
   } finally {
     srv.server.closeAllConnections?.();
     await new Promise(r => srv.server.close(r));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -362,6 +370,6 @@ test('安全：/api/devices/* 写接口同样校验 Origin，拦截恶意跨站�
   } finally {
     srv.server.closeAllConnections?.();
     await new Promise(r => srv.server.close(r));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

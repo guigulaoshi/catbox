@@ -48,7 +48,7 @@ test('手机：滑回对话、换到别的对话，动画页都停画；回来�
     await until(`${G}.hasAttribute('data-working')`, '外壳记下在干活');
     await pane('mid'); await page.waitForFunction(() => document.getElementById('views').hasAttribute('data-rest')); assert.ok(await moving(), '正在录的不停');
     await page.evaluate(`${G}.contentWindow.work(false)`); await still();
-  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await page.close(); files.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await page.close(); files.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('载入中的转圈：收起来就真的不见、不再动', { skip }, async () => {

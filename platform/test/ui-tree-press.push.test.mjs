@@ -38,6 +38,15 @@ test('轻点一行时左栏刚好重画：打开那段，不弹长按菜单；�
     assert.equal(await page.evaluate(() => window.fireHold()), true);
     assert.ok(await page.evaluate(() => !document.getElementById('menu').hidden), '按住不放：重画了也照样弹');
     await touch('touchEnd', []);
+    // 菜单弹出后又按了一会儿才抬手：抬手带出的点击不关菜单
+    await page.keyboard.press('Escape');
+    await touch('touchStart', [await at('bb')]);
+    await page.waitForFunction(() => window.holds.length === 3);
+    await page.evaluate(() => { window.fireHold(); const real = Date.now; Date.now = () => real() + 1000; });
+    const clicked = page.evaluate(() => new Promise(done => document.querySelector('.node[data-id="bb"] .name').addEventListener('click', () => done(true), { once: true })));
+    await touch('touchEnd', []);
+    await clicked;
+    assert.ok(await page.evaluate(() => !document.getElementById('menu').hidden), '抬手后菜单还在');
   } finally { await ctx.close(); await b.close(); }
 });
 

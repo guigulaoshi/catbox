@@ -258,6 +258,26 @@ public final class Notify extends Service {
     for (StatusBarNotification n : nm.getActiveNotifications()) if (n.getId() == ID_EVENT) nm.cancel(n.getTag(), ID_EVENT);
     prefs(c).edit().remove("notify_known").apply();
   }
+  // 打开、离开猫窝时马上核对一次：看过的当场撤掉，图标上的点不等下一轮（最久 15 分钟）才灭。只撤不弹，新的事照旧由定时那次来弹
+  static void tidy(final Context any, final long after) {
+    final Context c = any.getApplicationContext();
+    if (running != null || OFF.equals(mode(c))) return;   // 常驻服务一直连着，它自己会撤
+    boolean some = false;
+    for (StatusBarNotification n : c.getSystemService(NotificationManager.class).getActiveNotifications()) some |= n.getId() == ID_EVENT;
+    if (!some) return;
+    new Thread(() -> {
+      try { Thread.sleep(after); long asked = System.currentTimeMillis(); drop(c, ask(c, "", 0, null), asked); } catch (Exception ignored) { /* 连不上电脑：等定时那次 */ }
+    }).start();
+  }
+  // 只撤问之前就挂着的：问的工夫里定时那次刚弹出来的新事，这份回话里还没有
+  private static synchronized void drop(Context c, JSONObject d, long asked) {
+    if (!d.optString("host").equals(prefs(c).getString("current", ""))) return;
+    Set<String> chats = new HashSet<>();
+    JSONArray a = d.optJSONArray("attention");
+    for (int i = 0; a != null && i < a.length(); i++) chats.add(a.optJSONObject(i).optString("id"));
+    NotificationManager nm = c.getSystemService(NotificationManager.class);
+    for (StatusBarNotification n : nm.getActiveNotifications()) if (n.getId() == ID_EVENT && !chats.contains(n.getTag()) && n.getPostTime() < asked) nm.cancel(n.getTag(), ID_EVENT);
+  }
   // 刚冒出来的先等几秒再问一次：人就在电脑前看着的，这几秒里已经记成看过了，不用再响
   private static JSONObject settle(Context c, JSONObject d, Notify holder) throws Exception {
     if (visible || !fresh(c, d)) return d;

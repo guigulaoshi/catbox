@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, claudeWork, codexWork, handoffCommand, handoffText, itemsWork, latestCodex, transcript } from '../lib/agent/handoff.mjs';
+import { parseLog } from '../lib/agent/transcript.mjs';
 
 const L = o => JSON.stringify(o);
 const T1 = '2026-12-10T01:00:00Z', T2 = '2026-12-10T02:00:00Z';
@@ -25,6 +26,16 @@ test('Claude 记录：去掉系统提醒、同一条回答拼起来、记改过�
   assert.deepEqual(w.commands.map(c => [c.cmd, c.failed]), [['npm test', true]]);
   assert.deepEqual(after(w, Date.parse(T2)).files.map(f => f.path), ['/a.js']);
   assert.equal(after(w, Date.parse(T2)).commands.length, 0);
+});
+
+test('没登录、额度用完时它自己写进记录的英文报错：对话记录和交接稿里都不当回复', () => {
+  const text = [
+    L({ type: 'user', timestamp: T1, message: { content: 'hi' } }),
+    L({ type: 'assistant', timestamp: T1, isApiErrorMessage: true, error: 'authentication_failed', message: { id: 'e1', content: [{ type: 'text', text: 'Not logged in · Please run /login' }] } }),
+    L({ type: 'assistant', timestamp: T2, isApiErrorMessage: true, error: 'rate_limit', message: { id: 'e2', content: [{ type: 'text', text: "You've hit your limit" }] } }),
+  ].join('\n');
+  assert.deepEqual(parseLog(text.split('\n')).map(x => x.k), ['me']);
+  assert.deepEqual(claudeWork(text).turns.map(t => t.who), ['me']);
 });
 
 test('Codex 记录：新老两种命令写法、补丁改的文件、失败的命令、环境说明不算', () => {
@@ -74,6 +85,20 @@ test('最近的 Codex 对话：目录对得上、人开的里头最新的；code
     await put('rollout-b.jsonl', { cwd: '/w', originator: 'codex_exec', id: 'exec' }, 1e3);
     await put('rollout-c.jsonl', { cwd: '/other', source: 'cli', id: 'other' }, 0);
     assert.match(await latestCodex('/w', root), /"id":"old"/);
+    // session_meta 里带着整份系统说明，第一行常有几十 KB
+    await put('rollout-d.jsonl', { cwd: '/w', source: 'vscode', id: 'long', base_instructions: { text: '说明'.repeat(40000) } }, 30e3);
+    assert.match(await latestCodex('/w', root), /"id":"long"/);
     assert.equal(await latestCodex('/nope', root), '');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('记录里的提问：按停打断掉的读回来还是「没回答」', () => {
+  const line = o => JSON.stringify({ timestamp: '2026-01-01T00:00:00Z', ...o });
+  const read = result => parseLog([
+    line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: { questions: [{ question: '哪个？', options: [{ label: '甲' }] }] } }] } }),
+    line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', ...result }] } }),
+  ]);
+  const ask = r => (r.items || r).find(x => x.k === 'ask');
+  assert.equal(ask(read({ is_error: true, content: '用户打断了' })).skipped, true);
+  assert.equal(ask(read({ content: '"哪个？"="甲"' })).skipped, undefined);
 });

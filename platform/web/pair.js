@@ -3,7 +3,7 @@
   const EN = {
     '连接猫窝': 'Connect to CatBox', '连接': 'Connect', '密码': 'Password', '配对码': 'Pairing code',
     '输入访问密码': 'Enter password', '显示密码': 'Show password', '隐藏密码': 'Hide password',
-    '配对码不对或过期了': 'Wrong or expired code', '密码不对': 'Wrong password',
+    '换电脑': 'Switch computer', '回到本机': 'Back to this computer', '配对码不对或过期了': 'Wrong or expired code', '密码不对': 'Wrong password',
     '密码错太多次，请稍后再试': 'Too many attempts, try again later', '连不上猫窝': "Can't reach CatBox",
   };
   const qLang = new URLSearchParams(location.search).get('lang');
@@ -21,6 +21,20 @@
     if (r.ok) { sessionStorage.setItem('catbox-pair-retry', '1'); location.replace(location.href); }
   }).catch(() => {});
   else sessionStorage.removeItem('catbox-pair-retry');
+
+  // 安卓 App 里落到这页（这台手机在这台电脑上被移除了）：给一个换电脑、添加电脑的出口，不把人困在这里
+  if (window.CatboxAndroid) {
+    const hosts = document.getElementById('hosts');
+    hosts.hidden = false;
+    hosts.onclick = () => { window.CatboxAndroid.callSync('host.choose', '{}', String(window.__catboxKey || '')); };
+  }
+  // 桌面外壳里连着的那台电脑把这台移除了：菜单栏可能藏着（Windows），同样在这页给回本机的出口
+  else if (window.catbox?.hosts) {
+    const hosts = document.getElementById('hosts');
+    hosts.hidden = false;
+    hosts.textContent = t('回到本机');
+    hosts.onclick = () => { void window.catbox.hosts.use('local'); };
+  }
 
   const pin = document.getElementById('pin'), pw = document.getElementById('pw'), pwWrap = document.getElementById('pw-wrap');
   const tabs = document.getElementById('tabs'), tabPw = document.getElementById('tab-pw'), tabPin = document.getElementById('tab-pin');

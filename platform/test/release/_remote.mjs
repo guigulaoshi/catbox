@@ -2,6 +2,7 @@
 // 配过的电脑记在 <数据目录>/release/hosts.json（只在这台电脑上，不进 Git、不进快照）：[{ name, base, cookie, pin }]
 import https from 'node:https';
 import tls from 'node:tls';
+import { createHash, X509Certificate } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,10 +49,29 @@ export function request(base, p, { method = 'GET', body, cookie = '', pin = '', 
   });
 }
 
+// 浏览器认不了指纹，只认公钥：按指纹核对过证书后，取它公钥的哈希给 --ignore-certificate-errors-spki-list
+export function spkiPin(base, pin) {
+  const u = new URL(base);
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({ host: u.hostname, port: Number(u.port || 443), rejectUnauthorized: false }, () => {
+      const cert = sock.getPeerCertificate();
+      const fp = String(cert?.fingerprint256 || '').replace(/:/g, '').toLowerCase();
+      sock.destroy();
+      if (!pin || fp !== pin.toLowerCase()) return reject(new Error(`证书指纹对不上：${fp}`));
+      const der = new X509Certificate(cert.raw).publicKey.export({ type: 'spki', format: 'der' });
+      resolve(createHash('sha256').update(der).digest('base64'));
+    });
+    sock.on('error', reject);
+  });
+}
+
 // 用对方「设置 › 连接 › 设备 › 连一台新的」给的一次性地址配对：拿凭据、记下证书指纹
-export async function pair(link, { name = '' } = {}) {
+// 指纹跟地址一起在那台电脑上看：没有它，一次性地址可能被冒充的电脑收走，所以对不上、没给都不发
+export async function pair(link, fingerprint, { name = '' } = {}) {
   const u = new URL(link);
-  const r = await request(u.origin, u.pathname);
+  const pin = String(fingerprint || '').replace(/[:\s]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(pin)) throw new Error('要带那台电脑显示的 64 位证书指纹');
+  const r = await request(u.origin, u.pathname, { pin });
   const cookie = /catbox_dev=([0-9a-f]+)/.exec(String(r.headers['set-cookie'] || ''))?.[1] || '';
   if (!cookie) throw new Error(`没配上（${r.status}）：地址过期了或用过了，在那台电脑上重新点「配对」拿一个新的`);
   const who = await request(u.origin, '/api/tree', { cookie, pin: r.pin });

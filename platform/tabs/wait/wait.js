@@ -1,5 +1,6 @@
 // 服务型页面（本机服务的地址）连不上时外壳换成这页：写出是哪个服务没在跑、平台能起的给「启动服务」；
 // 服务一有动静（procs 事件）或点了启动，就再探一次，通了就换回真页面。
+import { queued } from '../../web/queued.js';
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search);
 const rawTarget = q.get('url') || '', id = q.get('id') || '';
@@ -19,7 +20,31 @@ async function up() {
   } catch { return false; }
 }
 let svc = null, woke = false, leaving = false;
-async function check() {
+// 端口用不了（模板服务端口平移后超范围、撞车），或上面是另一套猫窝的服务：写一句原因，不连
+const portWhy = q.get('why') || '';
+function explain(kind, n) {
+  const en = window.catboxLang === 'en';
+  const text = {
+    range: en ? `This copy of CatBox runs on a different port, and the template service port ${n} is out of range (1024–65535). Set CATBOX_SVC_OFFSET to another offset and restart CatBox.`
+      : `这一套猫窝换了端口，模板服务要用的端口 ${n} 超出范围（1024–65535）。设环境变量 CATBOX_SVC_OFFSET 换一个偏移，再重启猫窝。`,
+    clash: en ? `The template service port ${n} collides with a CatBox port. Set CATBOX_SVC_OFFSET to another offset and restart CatBox.`
+      : `模板服务要用的端口 ${n} 跟猫窝自己的端口撞了。设环境变量 CATBOX_SVC_OFFSET 换一个偏移，再重启猫窝。`,
+    offset: en ? 'CATBOX_SVC_OFFSET must be a whole number. Fix it and restart CatBox.' : '环境变量 CATBOX_SVC_OFFSET 要是一个整数。改好后重启猫窝。',
+    foreign: en ? `Port ${n} is used by another copy of CatBox, so this page does not connect to it. Stop that copy’s service, or give this copy another offset with CATBOX_SVC_OFFSET.`
+      : `端口 ${n} 上是另一套猫窝的服务，没有连它。停掉那一套的服务，或用 CATBOX_SVC_OFFSET 给这一套换个端口偏移。`,
+  }[kind];
+  $('what').textContent = text || '';
+  $('go').hidden = true;
+}
+const otherSet = async () => !!port && await fetch(`/api/procs/owner?port=${port}`).then(r => (r.ok ? r.json() : null)).then(j => !!j?.foreign).catch(() => false);
+let whatWas = null;
+// procs 事件、网络恢复、切回前台、点启动都会来问：排队探
+const check = queued(checkOnce);
+async function checkOnce() {
+  whatWas ??= $('what').innerHTML;
+  if (portWhy) return explain(portWhy, q.get('port') || '');
+  if (await otherSet()) return explain('foreign', port);
+  if (whatWas !== $('what').innerHTML) $('what').innerHTML = whatWas;
   if (target && await up()) { leaving = true; location.replace(target); return; }
   const list = id ? (await fetch(`/api/procs?id=${encodeURIComponent(id)}`).then(r => (r.ok ? r.json() : null)).catch(() => null))?.services || [] : [];
   svc = list.find(s => String(s.port) === port) || null;
@@ -29,7 +54,7 @@ async function check() {
   if (svc?.asleep && !woke) {
     woke = true;
     const r = await fetch('/api/procs/wake', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ port: svc.port, wait: 15000 }) }).then(async x => { const j = await x.json().catch(() => null); return x.ok ? j : (j && typeof j === 'object' ? { ...j, ok: false } : null); }).catch(() => null);
-    if (r?.up) await check();
+    if (r?.up) void check();   // 排在这一遍后面再探；在里面等它会互相等死
   }
 }
 const errOf = (x, j, fb = '没起来') => (window.catboxErr ? window.catboxErr(x.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
@@ -47,8 +72,17 @@ $('go').onclick = async () => {
   await check();
 };
 const onEvent = () => void check();
+// 全屏铺进挖孔区时外壳发来要让开多少（安卓上框里的 env() 恒为 0）
+addEventListener('message', e => {
+  if (e.source !== window.parent || e.data?.catbox !== 'safe') return;
+  for (const k of ['top', 'right', 'bottom', 'left', 'exit']) document.documentElement.style.setProperty(`--safe-${k}`, `${Number(e.data[k]) || 0}px`);
+});
 if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (e.data?.topic === 'procs') onEvent(); });
 else if (typeof EventSource !== 'undefined') new EventSource('/api/events').addEventListener('procs', onEvent);
+// 网络恢复、切回前台也再探一次
+const recheck = () => { if (!leaving && !document.hidden) void check(); };
+window.addEventListener('online', recheck);
+document.addEventListener('visibilitychange', recheck);
 // 第一次探完（连同睡着的自动叫醒那一次）之前只转圈，确定打不开了再露出说明
 await check();
 if (!leaving) { $('wait').hidden = true; document.querySelector('main').hidden = false; }

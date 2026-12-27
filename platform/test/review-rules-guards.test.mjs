@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
 import { createRuns } from '../core/runs.mjs';
-import { codeStamp } from '../core/dev.mjs';
+import { commitStamp, codeStamp } from '../core/dev.mjs';
 import { openBrowser, phonePage } from './_browser.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -87,6 +87,15 @@ window.addEventListener('message', e => {
       await pFrame.evaluate(() => window.parent.postMessage({ catbox: 'popup-close' }, '*'));
       await page.waitForFunction(() => document.getElementById('popup')?.open === false && document.getElementById('popup-frame')?.src === 'about:blank', null, { timeout: 3000 });
 
+      // 10a'. 弹窗里的页面也能记日志（不只右栏页和对话页）
+      await page.evaluate(() => window.postMessage({ catbox: 'popup', title: '记日志', url: '/raw/demo/probe.html' }, '*'));
+      await page.waitForFunction(() => document.getElementById('popup-frame')?.contentWindow?.__msgs);
+      const logged = page.waitForRequest(r => r.url().endsWith('/api/dev/logs/report') && r.postDataJSON()?.message === '弹窗日志', { timeout: 3000 });
+      await (await (await page.$('#popup-frame')).contentFrame()).evaluate(() => window.parent.postMessage({ catbox: 'log', level: 'warn', source: '探针', message: '弹窗日志' }, '*'));
+      await logged;
+      await page.evaluate(() => window.postMessage({ catbox: 'popup-close' }, '*'));
+      await page.waitForFunction(() => document.getElementById('popup')?.open === false, null, { timeout: 3000 });
+
       // 10b. 再次打开弹窗并点击遮罩外部关闭（命中 e.target === popup）
       await page.evaluate(() => {
         window.postMessage({ catbox: 'popup', title: '测试弹窗2', url: '/raw/demo/probe.html' }, '*');
@@ -144,8 +153,8 @@ window.addEventListener('message', e => {
   }
 });
 
-// 2 & 9 & 11 共用一个干净 CatBox 实例：Origin: null 拒绝、/api/talk/* 旧名兼容与守卫、events-storm 只读接口补全
-test('2/9/11 服务端接口守卫：Origin: null 403、/api/talk/* 旧名兼容与守卫、只读 GET 接口补全不发 SSE 事件', async () => {
+// 2 & 9 共用一个干净 CatBox 实例：Origin: null 拒绝、/api/talk/* 旧名兼容与守卫（只读接口不发事件在 events-storm.push.test.mjs）
+test('2/9 服务端接口守卫：Origin: null 403、/api/talk/* 旧名兼容与守卫', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-guard-api-'));
   const home = path.join(top, 'home');
   const dir = path.join(top, 'chat');
@@ -206,41 +215,6 @@ test('2/9/11 服务端接口守卫：Origin: null 403、/api/talk/* 旧名兼容
     });
     assert.equal(seenOk.status, 200);
     assert.equal((await seenOk.json()).seenAt, 12345);
-
-    // --- 11. events-storm 只读 GET 接口补全 ---
-    const ac = new AbortController(), seen = [];
-    const es = await fetch(`${base}/api/events`, { signal: ac.signal });
-    let opened; const ready = new Promise(r => { opened = r; });
-    let marked = false;
-    void (async () => {
-      const dec = new TextDecoder();
-      try {
-        for await (const c of es.body) {
-          opened();
-          for (const m of dec.decode(c).matchAll(/event: (\S+)\ndata: (.*)/g)) {
-            if (marked) break;
-            if (m[1] === 'todos' && JSON.parse(m[2]).id === 'm') marked = true;
-            else if (m[1] !== 'commits') seen.push(m[1]);
-          }
-        }
-      } catch { /* 关闭 */ }
-    })();
-    await ready;   // 连上了（服务先回一句 ": ok"）
-    const extraReads = [
-      '/api/chat/icon?id=x', '/api/chat/resolve?id=x',
-      '/api/chat/read?id=x&limit=5', '/api/chat/older?id=x',
-      '/api/compat', '/api/context?id=x', '/api/android/update', '/api/dev/test-tier', '/api/dev/push-history', '/api/dev/todos?id=x',
-      '/api/dev/dbs?id=x', '/api/dev/logs?id=x',
-      '/api/files?id=x',
-      '/api/trash', '/api/skills', '/api/skills/slash?id=x',
-      '/api/skills/about?id=x',
-    ];
-    for (const u of extraReads) await fetch(base + u).then(r => r.arrayBuffer()).catch(() => null);
-    // 记号：给记号对话加一条待办（发 todos { id: 'm' }，之后加待办自己的 tree 不算）。事件按顺序送，记号到了，读接口要是发了事件一定已在它前头
-    await fetch(`${base}/api/dev/todos`, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'm', from: 'm', action: 'add', text: '记号' }) });
-    for (const end = Date.now() + 10000; !marked;) { if (Date.now() > end) assert.fail('等不到记号事件'); await new Promise(r => setTimeout(r, 20)); }
-    ac.abort();
-    assert.deepEqual(seen, [], `补全的只读 GET 接口发了 SSE 事件：${seen.join('、')}`);
   } finally {
     box.server.closeAllConnections?.();
     box.server.close();
@@ -502,14 +476,14 @@ test('12. pre-push 钩子与放行判断：整档全过且代码指纹一致时�
   // 核对 push-test.mjs 放行条件必须同时校验非 partial、ok、平台指纹与模板指纹
   const pushSrc = await readFile(path.join(plat, 'bin', 'push-test.mjs'), 'utf8');
   assert.match(pushSrc, /!r\.partial/, 'partial 局部运行不能放行 pre-push');
-  assert.match(pushSrc, /done\.stamp === stamp/, '必须核对平台代码指纹');
-  assert.match(pushSrc, /\(done\.tplStamp \|\| ''\) === tplStamp/, '必须核对模板代码指纹');
+  assert.match(pushSrc, /done\.stamp === pushed\(plat\)/, '必须核对要推的提交里的平台代码指纹');
+  assert.match(pushSrc, /\(done\.tplStamp \|\| ''\) === pushed\(/, '必须核对要推的提交里的模板代码指纹');
 
   // 实测：写入与当前代码指纹完全匹配的整档通过记录，--hook 应秒级退出 0 并打印放行
   const fakeHome = await mkdtemp(path.join(tmpdir(), 'catbox-prepush-guard-'));
   try {
-    const stamp = codeStamp(plat);
-    const tplStamp = codeStamp(path.join(repoRoot, 'templates'));
+    const stamp = commitStamp(plat, 'HEAD');
+    const tplStamp = commitStamp(path.join(repoRoot, 'templates'), 'HEAD');
     await writeFile(path.join(fakeHome, 'push-tests.json'), JSON.stringify({
       runs: [{ at: Date.now(), ok: true, stamp, tplStamp, pass: 3, fail: 0, skipped: 0 }],
     }));

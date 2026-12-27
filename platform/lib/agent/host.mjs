@@ -18,6 +18,7 @@ export const CUT_NOTE = '上次退出时这一轮被打断了，接着做';
 import { ACP_AGENTS } from './acp-agents.mjs';
 import { killTree, spawnCommand, strayNetPath } from '../os.mjs';
 import { sendFile } from '../send-file.mjs';
+import { claudeDir, codexDir } from './dirs.mjs';
 
 // tune：给每段对话的看门参数（测试里调短）
 // 各家命令行测过的版本：装的比它旧，开对话时说一句该升级了
@@ -49,8 +50,8 @@ export const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg':
 const HOME_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const AGENT_IMAGE_ROOTS = [
   path.join(os.homedir(), '.gemini'),
-  path.join(os.homedir(), '.claude'),
-  path.join(os.homedir(), '.codex'),
+  claudeDir(),
+  codexDir(),
   os.tmpdir(),
   '/tmp',
 ];
@@ -68,7 +69,7 @@ export async function imageIn(want, roots) {
 }
 // 没人看着、闲着的对话最多留这么多个热着（一个 Agent 进程两三百兆）：一口气点开二十段，超出的先收最早闲下来的，再点开从对话记录接上
 export const MAX_IDLE = 3;
-export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
+export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, refresh = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
   const versions = new Map();
   const file = path.join(runtimeDir, 'agent-modes.json');
   const cacheDir = path.join(runtimeDir, 'chat-cache');
@@ -134,6 +135,20 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
     if (v) map[id] = v; else if (map[id]) delete map[id]; else return;
     try { mkdirSync(path.dirname(limitsFile), { recursive: true }); writeFileSync(limitsFile, JSON.stringify(map)); } catch { /* 写不了只是重启后接不上 */ }
   };
+  // 每段 Codex 会话已经给过哪一份说明（drivers/codex.mjs）
+  const notesFile = path.join(runtimeDir, 'agent-notes.json');
+  let told = null;
+  const toldBook = () => { if (!told) { try { told = JSON.parse(readFileSync(notesFile, 'utf8')) || {}; } catch { told = {}; } } return told; };
+  const noteBook = {
+    get: thread => toldBook()[thread] || '',
+    set: (thread, mark) => {
+      if (toldBook()[thread] === mark) return;
+      told[thread] = mark;
+      // 只留最近的，记不着的下回多补一条而已
+      for (const old of Object.keys(told).slice(0, -500)) delete told[old];
+      try { mkdirSync(runtimeDir, { recursive: true }); writeFileSync(notesFile, JSON.stringify(told)); } catch { /* 写不了只是下回多补一条 */ }
+    },
+  };
   const cwds = new Map(), leaveTimers = new Map();
   const sessions = new Map(), starting = new Map(), farewells = new Map();
   const hasLiveLocal = () => [...sessions.values()].some(x => x.phase !== 'gone' && LOCAL_AGENTS.has(x.agent));
@@ -141,10 +156,11 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
   const scheduleLeaveClose = (id, s) => {
     if (!LOCAL_AGENTS.has(s.agent)) return;
     cancelLeave(id);
+    const gone = () => sessions.get(id) === s && !s.warming && !s.watchers() && !['run', 'ask'].includes(s.phase);
     const t = setTimeout(() => {
       leaveTimers.delete(id);
-      const cur = sessions.get(id);
-      if (cur === s && !cur.warming && !cur.watchers() && !['run', 'ask'].includes(cur.phase)) close(id);
+      // 后台还等着东西的不收（收了 Agent 进程，后台的活跟着就断了），留给 sweep 等完了再收
+      void (async () => { if (gone() && !(await bgBusyOrSettling(s)) && gone()) close(id); })();
     }, localLeaveMs);
     t.unref?.();
     leaveTimers.set(id, t);
@@ -190,21 +206,24 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
       const cachedItems = await readCache(id, spec);
       // 准备期间被 close() 关掉了：不再新建会话，免得起孤儿进程
       if (opening.get(id)?.token !== token) throw new Error('对话已经关了');
-      const cut = popInterrupted(id);
-      const greet = farewells.get(id) || cut?.text || '';
-      const prompt = spec.prompt || cut?.go || '';
       const gen = cacheGen.get(id) || 0;
       // 平台档案里这段最近的记录（上次清空之后的）：本地对话记录是准的，显示和接着记都以它为准（session.mjs）
       const earlier = archive ? await archive.recent(id, { since: Number(spec.clearedAt) || 0, limit: spec.keepHistory ? 600 : FILL, home: where.cwd || '' }).catch(() => []) : [];
       if (opening.get(id)?.token !== token) throw new Error('对话已经关了');
+      // 中断记号取走就没了：等上面读档案的时候没被关掉、确定要起了才取
+      const cut = popInterrupted(id);
+      const greet = farewells.get(id) || cut?.text || '';
+      const prompt = spec.prompt || cut?.go || '';
       const s = createSession({
-        id, agent: spec.agent, drivers, cachedItems,
+        id, agent: spec.agent, drivers, cachedItems, secret: !!where.secret,
         limit: readLimits()[id] || null,
         onLimit: v => { saveLimit(id, v); if (v) Promise.resolve(onLimit(id, v)).catch(() => {}); },
-        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
+        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', noteBook, handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
         onFarewell: text => farewells.set(id, text),
         // 平台要重起底下的 Agent 前先问：这段在后台还等着的不重起（收了 Agent 进程，后台的活跟着就断了）
         bgBusy: () => stillWaiting(id),
+        // 重起前重新问一次这段该带什么：语言、每步先问这些设置改过的照新的（换了 Agent 的走交接，不在这里）
+        refresh: refresh && (async () => { const now = (await refresh(id))?.spec; return now?.agent === spec.agent ? now : null; }),
         onNative: native => Promise.resolve(onNative(id, spec.agent, native, where.cwd || '')).catch(() => {}),
         onItems: (list, info) => {
           if (archive) void track(archive.append(id, list, { agent: spec.agent, native: info?.native || spec.resume || '', running: info?.phase === 'run', home: where.cwd || '' }).catch(e => console.error(`对话档案：${e.message}`)));
@@ -352,7 +371,9 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
       if (s.phase === 'gone') { close(s.id); continue; }
       if (s.warming || ['run', 'ask'].includes(s.phase)) continue;
       if (LOCAL_AGENTS.has(s.agent)) {
-        if ((!s.watchers() && now - s.outAt > localLeaveMs) || now - s.outAt > Math.min(idleMs, localIdleMs)) close(s.id);
+        const due = () => (!s.watchers() && now - s.outAt > localLeaveMs) || now - s.outAt > Math.min(idleMs, localIdleMs);
+        if (!due() || await bgBusyOrSettling(s, waitingNow)) continue;
+        if (sessions.get(s.id) === s && due() && !s.warming && !['run', 'ask'].includes(s.phase)) close(s.id);
       } else if (!s.watchers() && now - s.outAt > idleMs) {
         if (await bgBusyOrSettling(s, waitingNow)) continue;
         if (sessions.get(s.id) === s && !s.watchers() && s.phase !== 'run' && s.phase !== 'ask') close(s.id);
@@ -366,10 +387,10 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
   }
   // MCP / 技能热插拔：单条或按 Agent 批量无感重载底层驱动（保留聊天记录与原会话编号）。
   // 在干活的等这一轮完了、后台还等着的（后台命令、Monitor……）等它们完了，都由会话自己挂起（bgBusy）
-  function reload(id, reason = '') {
+  function reload(id, reason = '', tell = '') {
     const s = sessions.get(id);
     if (!s || s.phase === 'gone') return { count: 0, ids: [], deferred: [] };
-    const r = s.reload(reason);
+    const r = s.reload(reason, { tell });
     if (!r?.ok) return { count: 0, ids: [], deferred: [] };
     return { count: 1, ids: [id], deferred: r.deferred ? [id] : [] };
   }
@@ -396,13 +417,13 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
     }
     return reason;
   }
-  function reloadAll({ agent = '', reason = '' } = {}) {
+  function reloadAll({ agent = '', reason = '', tell = '' } = {}) {
     if (agent) versions.delete(agent); else versions.clear();
     const ids = [], deferred = [];
     for (const s of [...sessions.values()]) {
       if (s.phase === 'gone') continue;
       if (agent && s.agent !== agent) continue;
-      const r = s.reload(reason);
+      const r = s.reload(reason, { tell });
       if (!r?.ok) continue;
       ids.push(s.id);
       if (r.deferred) deferred.push(s.id);

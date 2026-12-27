@@ -53,6 +53,6 @@ test('待办点「执行」：勾的那几行当场显示执行中，发进对�
   } finally {
     release();
     await page.close(); box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

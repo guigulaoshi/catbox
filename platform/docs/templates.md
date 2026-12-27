@@ -1,0 +1,50 @@
+# 模板契约
+
+一段对话只来自一个模板（不拼多个），页面固定；不选模板就是空对话。
+
+## `templates/<名>/template.json`
+
+| 字段 | 说明 |
+|---|---|
+| `name`、`description`、`welcome` | `welcome` 是对话列表接口的欢迎说明，没写用 `description` |
+| `en` | 英文：`{ name, description, welcome, tabs: { <页编号>: { name, description } } }`，界面切英文时跟着换，缺了 `npm test` 拦 |
+| `os` | 只支持哪些系统（`mac`、`win`、`linux` 的数组，不写就都支持）；别的系统上建不了对话，已有的页面换成说明页、不起服务 |
+| `icon`、`iconMotion` | 左栏图标和动法，见下 |
+| `tabs` | `[{ id, name, description, url\|file, empty?, keep?, mobile? }]`：`description` 一句话写这页干什么，显示在「简介」；`file` 型必须带 `empty` 默认空白页；`mobile: false` 的手机上不显示 |
+| `services` | `[{ name, command?, cwd?, port, idle?, auto? }]`：有 `command` 与 `port` 默认按需起停、闲 `idle` 分钟睡；服务里找平台地址按 `CATBOX_API`、`CATBOX_PORT`、4500 的顺序 |
+| `requires` | 需要的上级模板：一个编号，或几种都行时写一组 |
+| `requiresTemplates` | 代码里引用了别的模板的程序就必须写：没装齐建不了对话，导出清单也要带上 |
+| `suggests` | 推荐的下级模板，在「+ 新对话」里排在空白对话后面；上级有 `childrenIn` 时只有推荐的建进那个子目录 |
+| `childrenIn`、`dirs` | 下级对话子目录；新建时自动建的子目录 |
+| `limit` | 同一上级下最多几份，`1` = 只能一份，满了显示「打开」 |
+| `connections` | 用到的账号连接，见 [connections.md](connections.md) |
+| `requiresSkills` | 依赖的共享技能 |
+| `requiresTools` | 外部工具，编号在 `platform/tools.json`：`["ffmpeg", { "id": "chrome", "optional": true }]`，见 [connections.md](connections.md)「工具清单」 |
+| `backup` | `{ keep: [...] }`，`.local/` 里不可再生的，见 [backup.md](backup.md) |
+| `test` | `{ command, push?, cwd }`，提交档和推送档的命令 |
+| `busy` | 本机地址，返回 `{ live: true }` 或 `{ busy: true }` 就算在忙：不停服务，退出前先问 |
+| `app` | 桌面外壳进程里挂的程序，导出 `setup(ctx)`，`ctx` 见 `app/main.mjs` |
+| `list`、`groups` | 列下级的命令（输出 JSON，可带分组）；分组的先后 |
+| `inventory` | 列文件清单的命令，输出 JSON |
+| `offline` | 能离线改的文稿，见 [offline.md](offline.md) |
+
+URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template}`（模板目录）、`{data}`（`<对话>/.catbox/tabs/<页编号>`）。
+
+## 服务和端口
+
+- `template.json` 和模板代码写默认端口。同一台电脑另装一套（`CATBOX_PORT` 不是 4500）时整体平移，偏移 = `CATBOX_PORT − 4500`，`CATBOX_SVC_OFFSET` 盖过。平台加载模板时平移页面地址、`busy`、`services` 端口和命令里的 `--port`（`core/svc-ports.mjs`），超出 1024–65535 或撞猫窝自己端口的页换成说明页。
+- 模板代码里认端口的地方（服务、脚本、启动命令、页面脚本）一律经 `portable.mjs` 的 `svcPort(默认端口)` 取，不直接写死；独立运行时偏移 0。
+- 每个服务的回应用 `tagResponse` 带 `X-Catbox-Set`；端口上是别套的服务时不连（反代、叫醒、停、忙不忙都一样；没带标识的看进程工作目录是不是另一套的）。
+- 服务怎么起、怎么停见 [background.md](background.md)「按需服务」。
+
+## 图标
+
+- 画模板本身是什么，不用盒子；可以带一点猫的元素点题，主体仍是模板本身，各模板同一套画风。
+- 动法（`iconMotion`）：左栏只有一级对话的图标会动：平时不动，悬停整行抖一下（`perk`），点中时按 `iconMotion` 动一遍。不写 = `wobble`；可写 `wobble` / `bounce` / `tilt` / `none`，或分层 `{ layers: [...] }`（每层单独的动法另可写 `shake`；样板是 `templates/media/template.json`，没装时看 github.com/guigulaoshi/cupcat 的同一路径，分层图由 `scripts/icon-layers.py` 切）。新做图标时一并定好动法。
+
+## 在别的 Agent App 里也能用
+
+- **兼容代码单独放**：在 CatBox 以外用的代码和说明一律放进模板自己的 `compat/`：`compat.json` 记各家状态，README 表由 `node bin/compat-sync.mjs` 生成（没同步 `npm test` 拦），`open-ui.mjs` 一条命令起好界面并打印各家打开方法。平台往外的兼容记在 `lib/agent/drivers/compat.json`。
+- **模板一律打开自己的界面**：每个带 `SKILL.md` 的模板第一个 `##` 小节必须是「第一步：打开「<页签>」页（每次都做）」，分 CatBox / 别的 Agent App（跑 `compat/open-ui.mjs`）写（`npm test` 拦）。
+
+相关测试：`svc-ports`、`template-ui-first`、`empty-states`。

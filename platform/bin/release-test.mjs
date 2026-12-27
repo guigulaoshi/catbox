@@ -2,7 +2,7 @@
 // 模拟那类里的长程脚本（只在模拟时跑，不进 npm test）：用真的 Agent、真的起停、连别的电脑，一跑几分钟到几十分钟、要花额度。
 //   node platform/bin/release-test.mjs                 跑全部（test/release/*.release.mjs）
 //   node platform/bin/release-test.mjs agents remote   只跑这几组（agents：Agent 回话与互测、换家接手；remote：连别的电脑；lifecycle：整套起停；scan：逐文件 Agent 扫描和历史扫描）
-//   node platform/bin/release-test.mjs pair <配对地址>  先跟别的电脑配对（那台电脑「设置 › 连接 › 设备 › 连一台新的」给的地址），remote 组才有得测
+//   node platform/bin/release-test.mjs pair <配对地址> <证书指纹>  先跟别的电脑配对（那台电脑「设置 › 连接 › 设备 › 连一台新的」给的地址和指纹），remote 组才有得测
 //   node platform/bin/release-test.mjs hosts            看配过哪几台
 // 环境变量 CATBOX_RELEASE_AGENTS=claude,codex 只测这几家。结果记进数据目录的 release-tests.json（测试页「模拟」那一排），退出码不是 0 就是有没过的。
 import { spawn } from 'node:child_process';
@@ -17,8 +17,8 @@ const dir = path.join(plat, 'test', 'release');
 const [cmd, ...rest] = process.argv.slice(2);
 
 if (cmd === 'pair') {
-  if (!rest[0]) { console.error('用法：release-test.mjs pair <配对地址>'); process.exit(1); }
-  try { const h = await pair(rest[0]); console.log(`配上了：${h.name}（${h.base}，证书指纹 ${h.pin.slice(0, 16)}…）`); }
+  if (!rest[1]) { console.error('用法：release-test.mjs pair <配对地址> <证书指纹>'); process.exit(1); }
+  try { const h = await pair(rest[0], rest.slice(1).join('')); console.log(`配上了：${h.name}（${h.base}，证书指纹 ${h.pin.slice(0, 16)}…）`); }
   catch (e) { console.error(e.message); process.exit(1); }
   process.exit(0);
 }

@@ -42,5 +42,5 @@ test('对话文件夹不在了：左栏划掉，中栏说找不到、给路径�
     // 回猫窝：说明收起来
     await page.click('#home');
     assert.equal(await page.isHidden('#gone'), true);
-  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

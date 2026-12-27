@@ -154,3 +154,10 @@ test('有无痕对话时存左栏清单不反复全扫：只在新变成无痕�
   await w.get('/api/tree');
   assert.deepEqual(names(w), ['/api/tree'], '新变成无痕的：扫一遍，提到它的清掉');
 });
+
+test('网页版密码和临时令牌的回应不进缓存', async () => {
+  const w = await worker(() => new Response('{"password":"p","token":"t"}', { headers: { 'Content-Type': 'application/json' } }));
+  for (const p of ['/api/devices/web', '/api/connections/token?id=google']) await w.get(p);
+  await w.get('/api/dev/todos');
+  assert.deepEqual(names(w), ['/api/dev/todos']);
+});

@@ -12,8 +12,10 @@ import net from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultHome } from '../lib/home.mjs';
+import { AGENTS, settingFile, THEME } from '../core/personal.mjs';
+import { catboxRoot, defaultHome } from '../lib/home.mjs';
 import { portPids } from '../lib/os.mjs';
+import { NO_PRINTER } from '../lib/isolate.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), tree = path.dirname(plat);
 const name = path.basename(path.dirname(tree)) === '.worktrees' ? path.basename(tree) : 'main';
@@ -28,7 +30,7 @@ const API = process.env.CATBOX_PROD_API || 'http://127.0.0.1:4500';
 function env(ports, { real = false } = {}) {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^CATBOX_/.test(k) && k !== 'CATBOX_PROCS') delete e[k];   // CATBOX_PROCS=1：按需服务也跑
-  return { ...e, CATBOX_STAGING: '1', CATBOX_HOME: home, CATBOX_DATA: home, CATBOX_CHATS: chats, CATBOX_PORT: String(ports.port), CATBOX_CHAT_PORT: String(ports.chatPort), CATBOX_SITE_PORT: String(ports.sitePort), ...(real ? {} : { CATBOX_FAKE_BIN: path.join(plat, 'bin', 'fake-agent') }) };
+  return { ...e, ...NO_PRINTER, CATBOX_STAGING: '1', CATBOX_HOME: home, CATBOX_DATA: home, CATBOX_CHATS: chats, CATBOX_PORT: String(ports.port), CATBOX_CHAT_PORT: String(ports.chatPort), CATBOX_SITE_PORT: String(ports.sitePort), ...(real ? {} : { CATBOX_FAKE_BIN: path.join(plat, 'bin', 'fake-agent') }) };
 }
 const service = (what, e) => spawnSync(process.execPath, [path.join(plat, 'bin', 'start.mjs'), ...what], { env: e, encoding: 'utf8', windowsHide: true });
 function stop({ wipe }) {
@@ -85,9 +87,8 @@ async function start() {
   const note = () => writeFileSync(card, JSON.stringify({ name, tree, home, chats, port: p.port, chatPort: p.chatPort, sitePort: p.sitePort, real: !!real }));
   note();
   if (!keep) {
-    const prod = defaultHome(plat), theme = path.join(prod, 'theme.json');
-    if (existsSync(theme)) cpSync(theme, path.join(home, 'theme.json'));
-    if (real && existsSync(path.join(prod, 'agents.json'))) cpSync(path.join(prod, 'agents.json'), path.join(home, 'agents.json'));
+    const prod = name => settingFile(defaultHome(plat), catboxRoot(plat) && path.join(catboxRoot(plat), 'chats', '.catbox'), name);
+    for (const name of real ? [THEME, AGENTS] : [THEME]) if (existsSync(prod(name))) cpSync(prod(name), path.join(home, name));
     if (!real) writeFileSync(path.join(home, 'agents.json'), JSON.stringify({ current: 'claude' }));
     writeFileSync(path.join(home, 'roots.json'), JSON.stringify(seed()));
   }

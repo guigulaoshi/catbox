@@ -1,4 +1,4 @@
-// 一段对话换 Agent、换模型：对话页输入框下面选（/api/talk/model），记进这一段自己的记录，同时成为以后新对话的默认。
+// 一段对话换 Agent、换模型：对话页输入框下面选（/api/talk/model），只记进这一段自己的记录，不影响别的对话；启动失败保留原来的。
 // 换的是 Agent（Claude ↔ Codex ↔ Antigravity）一律在当前目录新开一段，以本地对话记录（.catbox/history/）为唯一真相源写交接稿，不再停放复接旧会话。
 // 读对话：从对话服务要整段（/api/agent/snapshot，哪个 Agent 都行）；终端方式的 Claude 读 ~/.claude/projects，Codex 读 ~/.codex/sessions。
 import { randomUUID } from 'node:crypto';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { IMAGE_AGENTS, IMAGE_NAMES, claudeDefaultModel, localImageReady } from './agents.mjs';
 import { agentEnv } from './proc.mjs';
+import { loginVar, resetLogin } from '../login-env.mjs';
 import { createArchive } from './archive.mjs';
 import { createUsage } from './usage.mjs';
 import { HISTORY_CHARS, LEVELS, claudeWork, codexWork, handoffCommand, handoffPrompt, handoffText, itemsWork, latestCodex, transcript, work } from './handoff.mjs';
@@ -25,7 +26,7 @@ export function modelVersionName(id, name) {
   return `${name} · ${version}`;
 }
 
-// 清单读不到时，只列当前对话和全局设置里已经确认的模型与强度。
+// 清单读不到时，只列这段对话里已经确认过的模型与强度。
 function savedModels(efforts, ...tunes) {
   const list = new Map();
   for (const t of tunes) {
@@ -40,7 +41,7 @@ function savedModels(efforts, ...tunes) {
 const LOGIN_CMD = { claude: ['claude', ['auth', 'login']], codex: ['codex', ['login']] };
 
 // agents：createAgents 造的；chat：{ term(接口, { method, id, body }) 调对话服务, ensure(id) 把这一段开起来, logFor(id) 终端方式的 Claude 记录文件 }；
-// store：每段对话的记录（resolve、find、setHandoff、doneHandoff、parkedOf、ownAgent、ownTunes、setAgent、setTune）；dir：交接稿存哪
+// store：每段对话的记录（resolve、find、settle、setHandoff、doneHandoff、parkedOf、ownAgent、ownTunes、setAgent、setTune）；dir：交接稿存哪
 export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait = 1500, holdMs = 30000, usage = null, pendingFile = '', claudeNames = async () => ({}), onUsageChange = null, localImage = localImageReady, limits = null }) {
   const talkArchive = createArchive({ dir: path.join(tmpdir(), 'catbox-history-unused') });   // 只按对话目录读（recent 带 home），不往这里写
   usage ||= createUsage({ onFresh: agent => onUsageChange?.(agent) });
@@ -60,6 +61,11 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
       clearTimeout(tm);
       if (loginJobs.get(agent) === child) loginJobs.delete(agent);
       if (code === 0) {
+        // 靠环境变量登录的人刚登上订阅：开着的对话重起，别接着按量计费
+        if (agent === 'claude' && Object.keys(process.env).some(loginVar)) {
+          resetLogin();
+          Promise.resolve(chat.term('reload', { method: 'POST', body: { agent, reason: '登录状态变了' } })).catch(() => {});
+        }
         usage.invalidate?.(agent);
         onUsageChange?.(agent);
       }
@@ -170,7 +176,9 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     }
     if (!bg && wait) await sleep(wait);
     if (superseded()) return { held: false, dropped: true };
-    const ok = await chat.ensure(id, true, { bg });
+    let ok = await chat.ensure(id, true, { bg });
+    // 换了 Agent：界面先接上（bg），这里再等它真起来，起不来好退回原来的
+    if (handed && ok.ok && ok.warming) ok = await chat.ensure(id, false);
     if (superseded()) return { held: false, dropped: true };
     if (!ok.ok) { const e = new Error(ok.error || `开不起来（${ok.status}）`); e.status = ok.status; throw e; }
     if (handed) await edit.doneHandoff(id);
@@ -179,15 +187,16 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     return { held: false, said };
   }
   const nameOf = async id => ((await agents.names()).find(a => a.id === id) || {}).name || id;
-  // 一段对话现在用的 Agent（这一段自己选的，没选跟默认）
+  // 一段对话现在用的 Agent
   const shellOf = async id => agents.shell(await edit.ownAgent(id), await edit.ownTunes(id));
   // 只换这一段对话的 Agent：正在干活或后台有任务时不终止，等跑完再读最新对话写交接稿并切过去；回 { agent, moved, held? }
   // say：换好以后替用户说的那句（额度用完接着做）
-  async function move(id, to, { model = '', effort = '', label = '', say = '' } = {}) {
+  async function move(id, to, { model, effort = '', label = '', say = '' } = {}) {
     const turn = nextTurn(id);
     const item = await edit.find(id);
     if (!item) throw new Error('清单里没有这一条');
     if (!(await agents.names()).some(a => a.id === to)) throw new Error('没有这个 Agent');
+    await edit.settle?.();
     const before = await shellOf(id);
     if (before.id === to) { cancelHold(id); await edit.setAgent(id, to); return { agent: to, moved: false }; }
     const targetLabel = label || await nameOf(to);
@@ -205,7 +214,8 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
       const entry = { to, model, effort, label: targetLabel, say, timer: null };
       entry.timer = setTimeout(() => {
         if (pendingMoves.get(id) !== entry) return;
-        move(id, to, { model, effort, label: targetLabel, say }).catch(e => console.error(`换过去没成（${id}）：${e.message || e}`));
+        // 还没走到收掉旧的那一步就出错（对话删了、目标卸了）：记号和对话页的「等待切换」一起收掉
+        move(id, to, { model, effort, label: targetLabel, say }).catch(e => { console.error(`换过去没成（${id}）：${e.message || e}`); if (pendingMoves.get(id) === entry) cancelHold(id); });
       }, delay);
       entry.timer.unref?.();
       pendingMoves.set(id, entry);
@@ -215,28 +225,38 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     dropHold(id);
     void chat.term('agent/switching', { method: 'POST', id, body: { label: targetLabel, state: 'switching' } }).catch(() => {});
     const prevTune = { model: before.tune?.model || '', effort: before.tune?.effort || '' };
+    const targetTune = (await edit.ownTunes(id))?.[to];
     let switched = false;
-    const rollback = async e => {
-      // 4xx（如 409 驱动不支持）说明目标 Agent 不可用，立刻回滚原 Agent 并清交接稿；5xx 临时故障保留交接稿供重试
-      if (switched && e?.status >= 400 && e.status < 500) {
+    // 目标起不来：这一段照旧用原来的 Agent、模型，交接稿作废
+    const rollback = async () => {
+      if (turns.get(id) !== turn) return;
+      if (switched) {
         await Promise.resolve().then(() => edit.setAgent(id, before.id)).catch(() => {});
         await Promise.resolve().then(() => edit.setTune(id, before.id, prevTune)).catch(() => {});
+        if (targetTune) await Promise.resolve().then(() => edit.setTune(id, to, targetTune)).catch(() => {});
         await Promise.resolve().then(() => edit.setHandoff?.(id, null)).catch(() => {});
       }
       await chat.term('agent/switching', { method: 'POST', id, body: { clear: true } }).catch(() => {});
     };
+    // 回到原来的 Agent 后把这段开回来，在对话里说一声
+    const revive = async e => {
+      if (!switched || turns.get(id) !== turn) return;
+      await chat.ensure(id, true, { bg: true }).catch(() => null);
+      await chat.term('agent/note', { method: 'POST', id, body: { text: `${targetLabel} 没启动起来（${String(e?.message || e).slice(0, 120)}），这段照旧用原来的 Agent。` } }).catch(() => {});
+    };
+    const failed = async e => { await rollback(); await revive(e); };
     try {
       const s = (await open()).find(x => x.id === id) || { id, kind: 'chat' };
       // 换之前先把对话读出来（读法跟着原来的 Agent）
       const w = await read(s, before.id).catch(() => ({ cwd: '', native: '', ...work() }));
       await edit.setAgent(id, to);
       switched = true;
-      if (model) await edit.setTune(id, to, { model, effort });
+      if (model !== undefined) await edit.setTune(id, to, { model, effort });
       await handOver(s, item, w, before, await shellOf(id), await nameOf(before.id), await nameOf(to));
-      const rr = await reopen(id, true, { bg: true, label: targetLabel, say, turn, onFail: rollback });
+      const rr = await reopen(id, true, { bg: true, label: targetLabel, say, turn, onFail: failed });
       return { agent: to, moved: !rr?.held, ...(rr?.said ? { said: true } : {}), ...(rr?.held ? { held: true, reason: rr.reason } : {}) };
     } catch (e) {
-      await rollback(e);
+      await failed(e);
       throw e;
     }
   }
@@ -253,6 +273,7 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
   // say：换好以后替用户说的那句
   async function retune(id, want, { say = '' } = {}) {
     if (!(await edit.find(id))) throw new Error('清单里没有这一条');
+    await edit.settle?.();
     const before = await shellOf(id), agent = before.id, { models } = await agents.choices(agent);
     const prevTune = { model: before.tune?.model || '', effort: before.tune?.effort || '' };
     const model = String(want.model || ''), known = models.find(m => m.id === model);
@@ -274,7 +295,7 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
   async function catalog({ includeHidden = false, keep = null, tunes = null } = {}) {
     const hidden = includeHidden ? new Set() : new Set((await agents.hiddenModels?.().catch(() => [])) || []);
     const claudeModels = await claudeNames().catch(() => ({}));
-    const savedTunes = tunes ?? (await agents.lastTunes?.().catch(() => ({})) || {});
+    const savedTunes = tunes || {};
     const out = [];
     for (const a of await agents.names()) {
       const { models: found, efforts } = await agents.choices(a.id);
@@ -308,24 +329,13 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (!model && shell.id === 'claude') model = claudeDefaultModel().replace(/\[1m\]$/, '');
     return { agent: shell.id, model, effort: shell.tune?.effort || '' };
   }
-  // 手动选的就是以后的默认（新开的对话、后台一次性的活都用它）。换默认之前，开着的、没自己选过的几段钉在原来的默认上，不跟着换
-  async function makeDefault(agent, model, effort) {
-    const was = await agents.shell(), wasTune = { model: was.tune?.model || '', effort: was.tune?.effort || '' };
-    if (was.id === agent && wasTune.model === model && wasTune.effort === effort) return false;
-    for (const s of await open()) {
-      if (await edit.ownAgent?.(s.id)) continue;
-      await edit.setAgent(s.id, was.id);
-      await edit.setTune(s.id, was.id, wasTune);
-    }
-    await agents.save({ current: agent, tune: { [agent]: { model, effort } } });
-    return true;
-  }
   // 选 Agent、模型、强度：同一个 Agent 的尽量当场换，跨 Agent 的走交接（见 move）；
   // 正在运行绝不终止当前回复；如果上一次是因为额度/流量用完而停止的，换完模型立刻自动接着做。
   async function choose(id, want) {
     if (!(await edit.find(id))) throw new Error('清单里没有这一条');
+    await edit.settle?.();
     const beforeCur = await current(id);
-    const entry = (await catalog({ keep: beforeCur })).find(m => m.agent === want.agent && m.model === want.model);
+    const entry = (await catalog({ keep: beforeCur, tunes: await edit.ownTunes(id) })).find(m => m.agent === want.agent && m.model === want.model);
     if (!entry) throw new Error('没有这个模型');
     const effort = entry.efforts.includes(want.effort) ? want.effort : '';
     const before = beforeCur.agent;
@@ -335,14 +345,8 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     const shouldResume = wasLimit && modelChanged;
     const shortLabel = `${entry.name}${effort ? `，强度${LEVELS[effort] || effort}` : ''}`;
     const fullLabel = `${entry.group} ${shortLabel}`;
-    if (before !== entry.agent && !(await edit.ownAgent?.(id))) {
-      await edit.setAgent(id, before);
-      await edit.setTune(id, before, { model: beforeCur.model, effort: beforeCur.effort });
-    }
-    const defaultChanged = await makeDefault(entry.agent, entry.model, effort);
     if (before !== entry.agent) {
       const moved = await move(id, entry.agent, { model: entry.model, effort, label: fullLabel, say: shouldResume ? goOn(fullLabel) : '' });
-      if (moved.held && defaultChanged) onUsageChange?.('models');
       return { ...moved, model: entry.model, effort, resumed: shouldResume && !moved.held };
     }
     const turn = cancelHold(id, pendingMoves.has(id));
@@ -353,12 +357,11 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (turns.get(id) !== turn) return { agent: entry.agent, model: entry.model, effort, moved: false, dropped: true };
     if (r?.ok) {
       if (shouldResume) await sayAfterLimit(id, goOn(fullLabel));
-      if (defaultChanged) onUsageChange?.('models');
+      onUsageChange?.('models');
       return { agent: entry.agent, model: entry.model, effort, moved: false, live: true, resumed: shouldResume };
     }
     try {
       const rr = await reopen(id, false, { label: fullLabel, say: shouldResume ? goOn(fullLabel) : '', turn, onFail: rollback });
-      if (rr?.held && defaultChanged) onUsageChange?.('models');
       return { agent: entry.agent, model: entry.model, effort, moved: false, ...(rr?.held ? { held: true, reason: rr.reason } : {}), ...(rr.dropped ? { dropped: true } : {}), resumed: shouldResume && !rr.held && !rr.dropped };
     } catch (e) {
       await rollback();
@@ -409,8 +412,8 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (p === '/api/chat/model' && req.method === 'GET') {
       const id = url.searchParams.get('id') || '';
       const cur = await current(id);
-      // 当前对话的配置在 cur。切换厂商时，各对话共用各家最近确认的模型和强度。
-      const tunes = await agents.lastTunes?.().catch(() => ({})) || {};
+      // 当前对话的配置在 cur。切换厂商时照这段对话上次在那家用的模型和强度。
+      const tunes = await edit.ownTunes(id) || {};
       send(200, { models: await catalog({ keep: cur, tunes }), tunes, ...cur });
       return true;
     }

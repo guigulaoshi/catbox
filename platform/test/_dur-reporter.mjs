@@ -3,7 +3,7 @@ export default async function* (source) {
   const sum = {};
   for await (const ev of source) {
     if ((ev.type === 'test:pass' || ev.type === 'test:fail') && ev.data.nesting === 0 && ev.data.file && ev.data.details?.type !== 'suite') {
-      const f = ev.data.file.split('/').pop(); sum[f] = (sum[f] || 0) + (ev.data.details?.duration_ms || 0);
+      const f = ev.data.file.split(/[\\/]/).pop(); sum[f] = (sum[f] || 0) + (ev.data.details?.duration_ms || 0);
     }
   }
   yield JSON.stringify(sum);

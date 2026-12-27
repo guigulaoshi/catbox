@@ -30,10 +30,24 @@ if (git -C $Dir status --porcelain --untracked-files=no) {
   New-Item -ItemType Directory -Force $keep | Out-Null
   $f = Join-Path $keep ($Name + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.patch')
   git -C $Dir diff --binary HEAD --output=$f
+  if ($LASTEXITCODE -ne 0) { Write-Output 'BACKUP FAILED'; exit 1 }
   Write-Output "SAVED LOCAL CHANGES $f"
 }
 git -C $Dir fetch -q $bundle refs/wincheck/snap
 if ($LASTEXITCODE -ne 0) { Write-Output 'FETCH FAILED'; exit 1 }
+# reset --hard silently overwrites untracked files that the new code adds under the same name: keep a copy first
+$added = @(git -C $Dir -c core.quotePath=false diff --name-only --no-renames --diff-filter=A HEAD FETCH_HEAD)
+$clash = @(git -C $Dir -c core.quotePath=false ls-files --others | Where-Object { $added -contains $_ })
+if ($clash.Count) {
+  $keep = Join-Path $base ('local-changes\\' + $Name + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-files')
+  foreach ($rel in $clash) {
+    $to = Join-Path $keep $rel
+    New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $Dir $rel) -Destination $to -ErrorAction SilentlyContinue
+    if (-not $?) { Write-Output 'BACKUP FAILED'; exit 1 }
+  }
+  Write-Output "SAVED LOCAL CHANGES $keep"
+}
 git -C $Dir reset -q --hard FETCH_HEAD
 if ($LASTEXITCODE -ne 0) { Write-Output 'RESET FAILED'; exit 1 }
 Remove-Item -Force $bundle -ErrorAction SilentlyContinue
@@ -94,6 +108,8 @@ $log = Join-Path $base 'restart.log'
 
 // 在桌面会话里跑一次 RESTART：登记成计划任务（当前用户、交互登录），跑完删掉
 const runInDesktop = app => [
+  // 登记计划任务出的是非终止错误：不停下的话照样打出 started，白等到超时
+  `$ErrorActionPreference = 'Stop'`,
   `$base = Join-Path $HOME '${REMOTE_DIR}'`,
   `Remove-Item -Force (Join-Path $base 'restart.log') -ErrorAction SilentlyContinue`,
   // conhost --headless：连一闪的黑窗口都不出
@@ -170,7 +186,7 @@ async function deployNow(dirs, { config, log, waitMs }) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const dirs = process.argv.slice(2).map(d => path.resolve(d));
   if (!dirs.length || dirs.some(d => !existsSync(path.join(d, '.git')))) { console.error('用法：node platform/bin/win-deploy.mjs <导出的仓库目录...>'); process.exit(2); }
-  const r = await winDeploy(dirs);
+  const r = await winDeploy(dirs).catch(e => { console.error(e.message); process.exit(1); });
   if (r.skipped) { console.log(r.skipped); process.exit(0); }
   for (const n of r.notes) console.log(`${r.ok ? '✔' : '·'} Windows 实机 ${n}`);
   process.exit(r.ok ? 0 : 1);

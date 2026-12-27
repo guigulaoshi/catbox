@@ -7,14 +7,14 @@
 // POST /api/trash/fetch { tid } → 只剩记录的从备份取回（后台跑，GET 里看 fetching / fetchError）
 import { dropAgentFiles, nativeIds } from './agent-files.mjs';
 import { randomBytes } from 'node:crypto';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
 
 export const TRASH_DAYS = 30;
 
 // marks：跟着对话走的左栏标记（隐藏、置顶）：归档时 take(ids) 拿走记在这一条里，恢复时 give(记下的) 放回去；新建的同名对话不沾旧的
-export function createRecycle({ home = '', closeTalk = null, agentHome = undefined, ownsAgents = true, dir = path.join(home, 'archived'), tree, talks, marks = null, wipe = null, pull = null, days = TRASH_DAYS, now = Date.now, every = 6 * 3600e3, alerts = null, log = line => console.error(line) }) {
+export function createRecycle({ home = '', closeTalk = null, agentHome = undefined, ownsAgents = true, dir = path.join(home, 'archived'), tree, talks, marks = null, wipe = null, pull = null, backup = null, days = TRASH_DAYS, now = Date.now, every = 6 * 3600e3, alerts = null, log = line => console.error(line) }) {
   const file = path.join(dir, 'index.json');
   const ttl = days * 86400e3;
   let queue = Promise.resolve(), timer = null;
@@ -30,6 +30,15 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
   }));
   // 归档的目录现在在哪：<归档目录>/<tid>/<原目录名>（记下的绝对路径只取目录名）
   const here = e => (e?.trashed ? path.join(dir, e.tid, path.basename(e.trashed)) : '');
+  // 整个 CatBox 目录挪过、或换电脑恢复过：记下的原处按对话总目录（归档目录往上两层）换到现在的位置
+  const moveHome = e => {
+    const was = e.trashed ? path.dirname(path.dirname(e.trashed)) : '';
+    if (!was || path.resolve(was) === path.resolve(dir) || path.basename(was) !== 'archived' || path.basename(path.dirname(was)) !== '.catbox') return e;
+    const oldTop = path.resolve(was, '..', '..'), top = path.resolve(dir, '..', '..');
+    const at = p => { if (typeof p !== 'string' || !path.isAbsolute(p)) return p; const rel = path.relative(oldTop, p); return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? p : path.join(top, rel); };
+    const undo = e.undo && { ...e.undo, ...(e.undo.file ? { file: at(e.undo.file) } : {}), ...(e.undo.item?.dir ? { item: { ...e.undo.item, dir: at(e.undo.item.dir) } } : {}) };
+    return { ...e, from: at(e.from), undo };
+  };
   // 这一条的上级编号；归档它以后上级也归档了的，现在占着那个编号的是另一段
   const upOf = e => (e.id.includes('.') ? e.id.slice(0, e.id.lastIndexOf('.')) : '');
   const upArchived = (list, e) => list.some(x => x !== e && !x.gone && x.at >= e.at && (x.ids || [x.id]).includes(upOf(e)));
@@ -43,9 +52,18 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     finally { active.delete(tid); }
   }
 
-  async function put(id) {
-    const n = (await tree.nodes()).find(x => x.id === id);
+  // 归档不了的先说：调用方要在收掉开着的对话之前查
+  async function check(id) {
+    const all = await tree.nodes(), n = all.find(x => x.id === id);
     if (!n) throw new Error('没有这段对话');
+    if (n.hidden) return n;
+    // 归档会记索引、留目录：下面有无痕对话的先不归档，不替用户彻底删
+    if (all.some(x => x.id.startsWith(`${id}.`) && x.hidden)) throw new Error('下面有无痕对话，先彻底删除它或移到别处，再归档这一段');
+    await readIndex();   // 索引坏了先别动目录：挪走了又记不上，两边都看不到它
+    return n;
+  }
+  async function put(id) {
+    const n = await check(id);
     // 无痕模式对话：不进归档回收站、不留索引记录，立刻彻底删除目录、会话、标记与本机上传/交接/定时残留
     if (n.hidden) {
       // 先收掉它开着的 Agent（占着目录，Windows 上删不掉），记下各家的会话编号；目录真删掉了才清别的
@@ -72,15 +90,15 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
       }
       return { ...res, purged: true };
     }
-    // 归档会记索引、留目录：下面有无痕对话的先不归档，不替用户彻底删
-    if ((await tree.nodes()).some(x => x.id.startsWith(`${id}.`) && x.hidden)) throw new Error('下面有无痕对话，先彻底删除它或移到别处，再归档这一段');
-    await readIndex();   // 索引坏了先别动目录：挪走了又记不上，两边都看不到它
     const tid = `${now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const book = await talks.all();
-    const res = await tree.remove(id, { into: path.join(dir, tid) });
+    // 不变的编号归档前补上：恢复回来认得出是这一段（设备上另存的草稿靠它放回去）
+    const uid = await tree.uidFor(id).catch(() => '');
+    // 没挪成（只读、磁盘满）的不在归档里留空目录
+    const res = await tree.remove(id, { into: path.join(dir, tid) }).catch(async e => { await rmdir(path.join(dir, tid)).catch(() => {}); throw e; });
     const kept = Object.fromEntries(res.ids.filter(x => book[x]).map(x => [x, book[x]]));
     const marked = (await marks?.take(res.ids).catch(() => null)) || null;
-    try { await change(list => { list.push({ tid, id, name: n.name, at: now(), ids: res.ids, from: res.from || '', trashed: res.trashed || '', undo: res.undo || null, talks: kept, ...(marked ? { marks: marked } : {}) }); }); } catch (e) {
+    try { await change(list => { list.push({ tid, id, ...(uid ? { uid } : {}), name: n.name, at: now(), ids: res.ids, from: res.from || '', trashed: res.trashed || '', undo: res.undo || null, talks: kept, ...(marked ? { marks: marked } : {}) }); }); } catch (e) {
       // 记不上就放回去，当没归档过
       await tree.restore({ id, trashed: res.trashed || '', from: res.from || '', undo: res.undo || null });
       if (marked) await marks?.give(marked).catch(() => {});
@@ -123,7 +141,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     }
     // 会话记录先放：放不上时目录还没动，能再试
     const addedTalks = await talks.putBack(e.talks);
-    try { await tree.restore({ ...e, trashed: here(e) }); } catch (err) {
+    try { await tree.restore({ ...moveHome(e), trashed: here(e) }); } catch (err) {
       const rollback = Array.isArray(addedTalks) ? addedTalks : Object.keys(e.talks || {});
       if (rollback.length) await talks.forget(rollback).catch(() => {});
       throw err;
@@ -149,8 +167,9 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     const base = path.basename(e.trashed), dest = here(e);
     await rm(path.join(dir, tid), { recursive: true, force: true });
     const originalBefore = Number.parseInt(tid.split('-')[0], 36) || e.at;
-    await pull(dest, [dest, path.join(path.dirname(dir), 'trash', tid, base), e.trashed], { original: e.was || e.from, originalBefore });
+    const got = await pull(dest, [dest, path.join(path.dirname(dir), 'trash', tid, base), e.trashed], { original: e.was || e.from, originalBefore });
     await change(l => { const x = l.find(y => y.tid === tid); if (x) { delete x.gone; x.at = now(); x.fetched = now(); } });
+    if (got?.refill) await alerts?.report({ key: `refill:${tid}`, title: '取回的设置要重新填密钥', text: `「${e.name}」从备份取回来了。备份里不带密钥，下面几处现在写着 REMOVED-FROM-BACKUP，恢复到原处以后要重新填：\n${got.refill}` }).catch(() => {});
     return { ok: true };
   });
   function startFetch(tid) {
@@ -185,7 +204,10 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     if (gone.length) log(`归档：过期从本地删掉 ${gone.map(x => x.name).join('、')}（只在备份里有）`);
     return gone.length;
   }
-  const items = async () => (await read()).sort((a, b) => b.at - a.at).map(e => ({ tid: e.tid, id: e.id, name: e.name, at: e.at, until: e.at + ttl, moved: !!e.trashed, gone: e.gone || 0, from: e.from || '', count: e.ids?.length || 1, canFetch: !!(pull && e.gone && e.trashed), ...(jobs.has(e.tid) ? { fetching: jobs.get(e.tid).running, fetchError: jobs.get(e.tid).error } : {}) }));
+  // 备份设在哪（'drive' | 'folder' | 'timemachine' | 'none'，问不出是 ''）：没设、或靠整机备份的，这里取不回来
+  const backupKind = async () => (backup ? String(await backup().catch(() => '') || '') : '');
+  const reachable = kind => kind !== 'none' && kind !== 'timemachine';
+  const items = async () => { const kind = await backupKind(); return (await read()).sort((a, b) => b.at - a.at).map(e => ({ tid: e.tid, id: e.id, ...(e.uid ? { uid: e.uid } : {}), name: e.name, at: e.at, until: e.at + ttl, moved: !!e.trashed, gone: e.gone || 0, from: e.from || '', count: e.ids?.length || 1, canFetch: !!(pull && e.gone && e.trashed && reachable(kind)), ...(e.gone && !reachable(kind) ? { backup: kind } : {}), ...(jobs.has(e.tid) ? { fetching: jobs.get(e.tid).running, fetchError: jobs.get(e.tid).error } : {}) })); };
 
   async function handle({ req, url, send, body }) {
     const p = url.pathname;
@@ -197,7 +219,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
       const tid = String((await body()).tid || '');
       const e = (await read()).find(x => x.tid === tid);
       if (!e) { send(400, { error: '归档里没有这一条' }); return true; }
-      if (!pull) { send(400, { error: '这里取不了备份' }); return true; }
+      if (!pull || !reachable(await backupKind())) { send(400, { error: '这里取不了备份' }); return true; }
       if (!e.gone) { send(400, { error: '本地还在，不用取回' }); return true; }
       if (active.has(tid) && !jobs.get(tid)?.running) { send(400, { error: busyMessage }); return true; }
       startFetch(tid);
@@ -208,7 +230,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     return false;
   }
   return {
-    put, restore, remap, purge, sweep, items, handle, dir, fetchBack,
+    check, put, restore, remap, purge, sweep, items, handle, dir, fetchBack,
     start() { if (!timer) { const run = () => void sweep().catch(e => log(`归档清理出错：${e.message}`)); run(); timer = setInterval(run, every); timer.unref?.(); } },
     stop() { clearInterval(timer); timer = null; },
   };

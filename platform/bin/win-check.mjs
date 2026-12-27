@@ -166,7 +166,7 @@ async function checkNow(dirs, { config, log }) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const dirs = process.argv.slice(2).map(d => path.resolve(d));
   if (!dirs.length || dirs.some(d => !existsSync(path.join(d, '.git')))) { console.error('用法：node platform/bin/win-check.mjs <Git 仓库目录...>'); process.exit(2); }
-  const r = await winCheck(dirs);
+  const r = await winCheck(dirs).catch(e => { console.error(e.message); process.exit(1); });
   if (r.skipped) { console.log(r.skipped); process.exit(0); }
   for (const x of r.results) console.log(`${x.ok ? '✔' : '✖'} Windows 实机 ${x.name}：${x.note}`);
   process.exit(r.ok ? 0 : 1);

@@ -10,6 +10,34 @@ mkdir -p "$cache_dir"
 hash="$(/usr/bin/shasum -a 256 "$src" | /usr/bin/awk '{print substr($1,1,12)}')"
 bin="$cache_dir/human-$hash"
 
+# 前台真正动键鼠前续占猫窝的 screen 锁（屏幕右上角浮窗提醒用户别动键鼠）；别的对话占着时最多等 60 秒，等不到退出 75。连不上平台、单独用时直接做
+if (( $# > 0 )) && [[ "$1" != "where" && "$1" != "-h" && "$1" != "--help" && " $* " != *" --dry "* ]]; then
+  _cb_chat="${CATBOX_CHAT_ID:-${CATBOX_EDIT_ID:-}}"
+  _cb_url="${CATBOX_LOCK_API:-${CATBOX_API:-${CATBOX_URL:-http://127.0.0.1:${CATBOX_PORT:-4500}}}}"
+  if [[ -n "$_cb_chat" ]]; then
+    _cb_what="${CATBOX_SCREEN_WHAT:-前台操控（$1）}"
+    _cb_post() { /usr/bin/curl -sS -m "$1" -X POST "${_cb_url%/}/api/locks/$2" -H 'Content-Type: application/json' -H 'X-Catbox: 1' -d "$3" 2>/dev/null || true; }
+    _cb_json() { /usr/bin/python3 -I -c 'import json,sys; d={"name":"screen","chat":sys.argv[1],"what":sys.argv[2],"hold":True}; sys.argv[3] and d.update(ticket=sys.argv[3], wait=int(sys.argv[4])); print(json.dumps(d, ensure_ascii=False))' "$_cb_chat" "$_cb_what" "${1:-}" "${2:-0}" 2>/dev/null || true; }
+    _cb_resp="$(_cb_post 2 take "$(_cb_json)")"
+    if [[ "$_cb_resp" == *'"ok":false'* ]]; then
+      _cb_ticket="${${_cb_resp#*\"ticket\":\"}%%\"*}"
+      _cb_left=${CATBOX_SCREEN_WAIT:-60}
+      while (( _cb_left > 0 )) && [[ "$_cb_resp" == *'"ok":false'* ]]; do
+        _cb_step=$(( _cb_left < 20 ? _cb_left : 20 ))
+        _cb_next="$(_cb_post $(( _cb_step + 5 )) take "$(_cb_json "$_cb_ticket" $(( _cb_step * 1000 )))")"
+        # 问不到多半是平台在重启：歇一下接着问，不当成锁空了
+        if [[ -n "$_cb_next" ]]; then _cb_resp="$_cb_next"; else sleep 1; _cb_step=1; fi
+        _cb_left=$(( _cb_left - _cb_step ))
+      done
+      if [[ "$_cb_resp" == *'"ok":false'* ]]; then
+        _cb_post 2 give "{\"name\":\"screen\",\"ticket\":\"$_cb_ticket\"}" >/dev/null
+        echo "屏幕正被别的对话占着，这次没动键鼠；先做别的，过会儿再来" >&2
+        exit 75
+      fi
+    fi
+  fi
+fi
+
 if [[ ! -x "$bin" ]]; then
   if ! command -v swiftc >/dev/null 2>&1; then
     echo "error: swiftc not found; install Xcode Command Line Tools (xcode-select --install)" >&2
@@ -25,22 +53,6 @@ if [[ ! -x "$bin" ]]; then
   for old in "$cache_dir"/human-*(N); do
     [[ "$old" != "$bin" ]] && rm -f "$old"
   done
-fi
-
-# 前台真正动键鼠时顺手续占猫窝的 screen 锁，让屏幕右上角浮窗亮起提醒用户别动键鼠（不阻塞、不影响脱离 CatBox 独立使用）
-if (( $# > 0 )) && [[ "$1" != "where" && "$1" != "-h" && "$1" != "--help" && " $* " != *" --dry "* ]]; then
-  _cb_chat="${CATBOX_CHAT_ID:-${CATBOX_EDIT_ID:-}}"
-  _cb_url="${CATBOX_LOCK_API:-${CATBOX_API:-${CATBOX_URL:-http://127.0.0.1:${CATBOX_PORT:-4500}}}}"
-  if [[ -n "$_cb_chat" ]]; then
-    _cb_what="${CATBOX_SCREEN_WHAT:-前台操控（$1）}"
-    _cb_body="$(/usr/bin/python3 -c 'import json,sys; print(json.dumps({"name":"screen","chat":sys.argv[1],"what":sys.argv[2],"hold":True}, ensure_ascii=False))' "$_cb_chat" "$_cb_what" 2>/dev/null || true)"
-    if [[ -n "$_cb_body" ]]; then
-      /usr/bin/curl -sS -m 0.4 -X POST "${_cb_url%/}/api/locks/take" \
-        -H 'Content-Type: application/json' -H 'X-Catbox: 1' \
-        -d "$_cb_body" \
-        >/dev/null 2>&1 || true
-    fi
-  fi
 fi
 
 exec "$bin" "$@"

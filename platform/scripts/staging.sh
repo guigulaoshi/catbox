@@ -31,5 +31,6 @@ if [[ "${1:-}" == shell ]]; then
   echo "试用版外壳：$out"
   exit 0
 fi
-stop_shell
+# 只是问一句的不动外壳
+[[ "${1:-}" == info || "${1:-}" == --help || "${1:-}" == -h ]] || stop_shell
 exec node "$here/bin/staging.mjs" "$@"

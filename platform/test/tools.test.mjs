@@ -99,6 +99,8 @@ test('装：后台跑清单里的命令，装好写 tool.json、发事件；删�
     const spare = (await tools.list({ fresh: true })).find(t => t.id === 'spare');
     assert.equal(spare.state, 'failed'); assert.match(spare.error, /退出码/);
     assert.ok(existsSync(path.join(home, spare.log)), '日志写下来了');
+    const record = JSON.parse(await readFile(path.join(home, 'tools-installed.json'), 'utf8'));
+    assert.deepEqual(Object.keys(record), ['pw'], '平台装成了的记下来，没装上的不记');
     await assert.rejects(tools.install('glob'), e => e.status === 409 && e.install?.how === 'user');
     await assert.rejects(tools.remove('ff'), e => e.status === 409, '系统装的不删');
     await tools.remove('pw');

@@ -169,6 +169,8 @@ test('POST /api/procs/restart：按端口安全重启托管服务；busy 时默�
   const script = path.join(home, 'svc.mjs');
   await writeFile(script, `import http from 'node:http'; http.createServer((_, r) => r.end(String(process.pid))).listen(${port}, '127.0.0.1');`);
   let isBusy = true;
+  // 每次新开连接：重启换了进程，不能接着用连旧进程的那条
+  const pidNow = () => fetch(`http://127.0.0.1:${port}/`, { headers: { Connection: 'close' } }).then(r => r.text());
   const node = { id: 'demo', name: '演示', busy: 'http://127.0.0.1:9/busy', services: [{ name: '演示服务', port, command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`, cwd: home }] };
   const procs = createProcs({
     home,
@@ -178,22 +180,22 @@ test('POST /api/procs/restart：按端口安全重启托管服务；busy 时默�
   try {
     const w = await procs.wake({ port, wait: 10000 });
     assert.equal(w.up, true);
-    const pid1 = await fetch(`http://127.0.0.1:${port}/`).then(r => r.text());
+    const pid1 = await pidNow();
     await assert.rejects(() => procs.restart({ port }), /正在忙.*拒绝重启/);
-    const pidStill = await fetch(`http://127.0.0.1:${port}/`).then(r => r.text());
+    const pidStill = await pidNow();
     assert.equal(pidStill, pid1, 'busy 被拒时原进程不被打断');
 
     isBusy = false;
     const res = await procs.restart({ port });
     assert.equal(res.ok, true);
     assert.equal(res.up, true);
-    const pid2 = await fetch(`http://127.0.0.1:${port}/`).then(r => r.text());
+    const pid2 = await pidNow();
     assert.notEqual(pid2, pid1, '重启后换成新进程');
 
     isBusy = true;
     const forced = await procs.restart({ port, force: true });
     assert.equal(forced.ok, true);
-    const pid3 = await fetch(`http://127.0.0.1:${port}/`).then(r => r.text());
+    const pid3 = await pidNow();
     assert.notEqual(pid3, pid2, 'force=true 时照常重启');
   } finally {
     await procs.stop('demo', '演示服务', { hold: false }).catch(() => {});

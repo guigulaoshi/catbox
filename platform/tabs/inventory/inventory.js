@@ -1,5 +1,7 @@
 // 「存储」页：读 /api/inventory 画出来，最上面磁盘还剩多少，下面平台、各项目一段一段（工具、模型、文件、缓存都在里面）。
+// 总数和环形图只算 CatBox 的（sections）；电脑上别处装的（others）另起一大段列在后面。
 // 扫描完成或清理缓存后经 /api/events（SSE）原地热更新，不做轮询；标了 cache 的有「删」：挪进废纸篓
+import { queued } from '../../web/queued.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const size = b => (!b ? '—' : b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : b < 1073741824 ? `${(b / 1048576).toFixed(b < 104857600 ? 1 : 0)} MB` : `${(b / 1073741824).toFixed(1)} GB`);
@@ -11,7 +13,9 @@ const apiUrl = id ? `/api/inventory?id=${encodeURIComponent(id)}` : '/api/invent
 let loaded = false;
 // 分组名「模型」在英文里是复数标题，跟别处的「模型（Model）」不是一个意思，词典里只能有一个，这里单独换
 const kind = n => (n === '模型' && (window.catboxLang || document.documentElement.lang) === 'en' ? 'Models' : n);
-async function load() {
+// inventory、chats 事件会挤在一起：排队画
+const load = queued(loadOnce);
+async function loadOnce() {
   const j = await fetch(apiUrl).then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (!j) {
     if (!loaded) $('body').replaceChildren(el('p', 'wait', '没连上，稍后再试'));
@@ -62,14 +66,14 @@ function pie(title, center, slices) {
   return fig;
 }
 function draw(j) {
-  const parts = j.sections || [], total = parts.reduce((t, p) => t + (p.size || 0), 0);
+  const parts = j.sections || [], others = j.others || [], total = parts.reduce((t, p) => t + (p.size || 0), 0);
   const head = $('head'); head.textContent = '';
   if (j.disk?.total) {
     const used = Math.max(0, j.disk.total - j.disk.free);
     const ownBytes = Math.min(used, total);
     const otherBytes = Math.max(0, used - ownBytes);
         const ownLabel = (!id || id === 'catbox') ? '猫窝' : (parts[0]?.owner || '本对话');
-    head.append(el('p', 'big', `还剩 ${size(j.disk.free)}`), el('p', 'sub', `共 ${size(j.disk.total)}，用了 ${size(used)}；下面这些占 ${size(total)}`));
+    head.append(el('p', 'big', `还剩 ${size(j.disk.free)}`), el('p', 'sub', `共 ${size(j.disk.total)}，用了 ${size(used)}；${!id || id === 'catbox' ? 'CatBox ' : '下面这些'}占 ${size(total)}`));
     const own = { label: ownLabel, bytes: ownBytes, cls: 'own', noTrans: !!(id && id !== 'catbox') };
     const pies = el('div', 'pies');
     pies.append(pie('磁盘', size(j.disk.total), [own, { label: '其他已用', bytes: otherBytes, cls: 'other' }, { label: '可用', bytes: j.disk.free, cls: 'free' }]));
@@ -83,32 +87,39 @@ function draw(j) {
   }
   const again = $('again'); again.disabled = !!j.scanning; scanning(again, !!j.scanning);
   const box = $('body'); box.textContent = '';
-  if (!parts.length) { box.append(j.scanning ? el('div', 'cb-loading') : el('p', 'wait', j.failed ? '没数成，点「重新数」再试' : '还没有占空间的文件')); return; }
+  if (!parts.length && !others.length) { box.append(j.scanning ? el('div', 'cb-loading') : el('p', 'wait', j.failed ? '没数成，点「重新数」再试' : '还没有占空间的文件')); return; }
+  // 有别处装的才分两大段
+  const part = (title, bytes) => { const h = el('h2', 'part'); h.append(el('span', '', title), el('small', '', size(bytes))); box.append(h); };
+  if (others.length && parts.length) part('CatBox', total);
   for (const p of parts) {
     const h = el('h2', 'owner');
     const ownSpan = el('span', '', p.owner);
     if (p.owner !== '猫窝' && p.owner !== 'CatBox') ownSpan.translate = false;
     h.append(ownSpan, el('small', '', size(p.size)));
-    box.append(h);
-    for (const g of p.groups) {
-      const grp = el('section', 'group'), gn = el('div', 'gname', kind(g.name)); gn.append(el('small', '', size(g.size))); grp.append(gn);
-      for (const i of g.items) {
-        const row = el('div', 'row'), what = el('div', 'what');
-        what.title = i.path;
-        const bName = el('b', '', i.name); if (!i.cache && g.name !== '平台') bName.translate = false;
-        // 用途：平台自己写的有英文就换；路径、各工具目录里自己写的说明照原样
-        what.append(bName); if (i.use) what.append(Object.assign(el('span', 'use', i.use), { translate: !!window.catboxT && !/[\u4e00-\u9fff]/.test(window.catboxT(i.use)) }));
-        row.append(what, i.keep ? el('span', 'keep', i.keep) : el('span'), el('span', 'size', size(i.size)));
-        if (i.cache) {
-          const b = el('button', 'drop', '删除'); b.type = 'button'; b.setAttribute('aria-label', `把「${i.name}」挪进废纸篓`);
-          b.onclick = async () => { if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = window.catboxT ? window.catboxT('确认') : '确认'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = window.catboxT ? window.catboxT('删除') : '删除'; } }, 4000); return; } b.disabled = true; try { await post('/api/inventory/trash', { path: i.path }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
-          row.append(b);
-        } else row.append(el('span'));
-        grp.append(row);
-      }
-      box.append(grp);
-    }
+    box.append(h, ...p.groups.map(groupBox));
   }
+  if (others.length) {
+    part('其他软件和缓存', others.reduce((t, g) => t + (g.size || 0), 0));
+    box.append(...others.map(groupBox));
+  }
+}
+function groupBox(g) {
+  const grp = el('section', 'group'), gn = el('div', 'gname', kind(g.name)); gn.append(el('small', '', size(g.size))); grp.append(gn);
+  for (const i of g.items) {
+    const row = el('div', 'row'), what = el('div', 'what');
+    what.title = i.path;
+    const bName = el('b', '', i.name); if (!i.cache && g.name !== '平台') bName.translate = false;
+    // 用途：平台自己写的有英文就换；路径、各工具目录里自己写的说明照原样
+    what.append(bName); if (i.use) what.append(Object.assign(el('span', 'use', i.use), { translate: !!window.catboxT && !/[\u4e00-\u9fff]/.test(window.catboxT(i.use)) }));
+    row.append(what, i.keep ? el('span', 'keep', i.keep) : el('span'), el('span', 'size', size(i.size)));
+    if (i.cache) {
+      const b = el('button', 'drop', '删除'); b.type = 'button'; b.setAttribute('aria-label', `把「${i.name}」挪进废纸篓`);
+      b.onclick = async () => { if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = window.catboxT ? window.catboxT('确认') : '确认'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = window.catboxT ? window.catboxT('删除') : '删除'; } }, 4000); return; } b.disabled = true; try { await post('/api/inventory/trash', { path: i.path }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
+      row.append(b);
+    } else row.append(el('span'));
+    grp.append(row);
+  }
+  return grp;
 }
 // 正在数：按钮里转圈（字留着占住宽度、看不见），数完换回「重新数」
 function scanning(b, on) {
@@ -122,7 +133,7 @@ $('again').onclick = async () => {
   try { await post('/api/inventory/scan'); } catch (e) { b.disabled = false; scanning(b, false); const t = e instanceof SyntaxError || !e?.message || /^\d+$/.test(e.message) ? '没连上，稍后再试' : e.message; alert(window.catboxT ? window.catboxT(t) : t); }
 };
 if (window.parent !== window && 'BroadcastChannel' in window) {
-  new BroadcastChannel('catbox-events').onmessage = e => { if (e.data?.topic === 'inventory') void load(); };
+  new BroadcastChannel('catbox-events').onmessage = e => { if (e.data?.topic === 'inventory' || e.data?.topic === 'chats') void load(); };
 } else if (typeof EventSource !== 'undefined') {
   const es = new EventSource('/api/events');
   es.addEventListener('inventory', () => { void load(); });

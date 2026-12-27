@@ -34,13 +34,13 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.ext.SdkExtensions;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.OpenableColumns;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.os.Looper;
-import android.speech.RecognizerIntent;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -80,6 +80,7 @@ import java.net.Socket;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -91,7 +92,6 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
   private static final int REQ_FILE = 101;
   private static final int REQ_MIC = 102;
-  private static final int REQ_SPEECH = 103;
   private static final int REQ_NOTIFY = 104;
   private static final int REQ_BRIDGE_PERM = 105;
   private static final int REQ_CAMERA = 106;
@@ -110,6 +110,10 @@ public class MainActivity extends Activity {
   private int pendingCamQuality = 88;
   private boolean waitingCamPermForCapture = false;
   private volatile JSONObject pendingShare = null;
+  // 选文件最近交给网页的那些（upload.picked、upload.start 按 ref 找）：只认这里面的，网页指不了别的 content:// 地址
+  private final java.util.LinkedHashMap<String, Uri> picked = new java.util.LinkedHashMap<>();
+  private final java.util.Map<String, String> pickedBy = new java.util.HashMap<>();   // 是在哪台电脑的页面上选的：换了电脑的页面拿不到
+  private int pickSeq = 0;
 
   private final ExecutorService pool = Executors.newCachedThreadPool();
   private final Handler main = new Handler(Looper.getMainLooper());
@@ -130,6 +134,12 @@ public class MainActivity extends Activity {
   private boolean mainNetErr;
   private boolean borrowedOnce;
   private boolean showingOffline;
+  // 整屏「连不上电脑」时自己重试：回到前台、网络恢复马上试，平时越试越慢；只探端口，通了才重新打开，屏上不闪
+  private static final long[] RETRY_MS = {3000, 5000, 10000, 20000, 30000, 60000};
+  private boolean unreachable, probing, resumed, quietBusy;
+  private int retryStep;
+  private ConnectivityManager.NetworkCallback netWatch;
+  private final Runnable autoRetry = this::probeUnreachable;
   private Updater updater;
   private int bootSeq;
 
@@ -155,6 +165,7 @@ public class MainActivity extends Activity {
     if (updater != null) updater.close();
     pool.shutdown();   // 正在存的文件让它存完
     dropWeb();
+    if (Uploads.listener == uploadEvents) Uploads.listener = null;
     super.onDestroy();
   }
   private void dropWeb() {
@@ -185,11 +196,14 @@ public class MainActivity extends Activity {
   @Override protected void onResume() {
     super.onResume();
     Notify.visible = true;
+    resumed = true;
+    watchNetwork();
     // 猫窝回到前台：提词浮窗收起，不盖在猫窝上（页面上再点一下浮出来）；刚去开了浮窗权限的接着浮
     if (pendingPrompter != null && Settings.canDrawOverlays(this)) { String p = pendingPrompter; pendingPrompter = null; startPrompter(p); return; }
     pendingPrompter = null;
     Prompter.hide(this);
-    if (showingOffline && cur() != null) boot();
+    if (unreachable) retryNow();
+    else if (showingOffline && cur() != null) boot();
     if (updater != null) updater.onResume();
   }
 
@@ -198,11 +212,29 @@ public class MainActivity extends Activity {
     super.onStart();
     if (reopen) { reopen = false; boot(); }
     Notify.apply(this);
+    Notify.tidy(this, 0);
     tellNotify();
+    // 进程被收掉时没传完的接着传
+    Uploads.listener = uploadEvents;
+    pool.execute(() -> { if (Uploads.get(this).busy()) UploadService.start(this, null); });
   }
+
+  // 上传的进度和结果推给页面（连着任务所属那台电脑时）：顶层页和同源的框都收得到 catbox-upload 事件
+  private final Uploads.Listener uploadEvents = t -> {
+    final String detail = Uploads.view(t).toString(), host = t.host;
+    main.post(() -> {
+      if (web == null || !host.equals(uploadHost()) || !ours(web.getUrl())) return;
+      web.evaluateJavascript("(function(d){function go(w){try{w.dispatchEvent(new w.CustomEvent('catbox-upload',{detail:JSON.parse(d)}))}catch(e){}"
+        + "for(var i=0;i<w.frames.length;i++)try{go(w.frames[i])}catch(e){}}go(window)})(" + JSONObject.quote(detail) + ")", null);
+    });
+  };
   // 按 onPause 算离开：onStop 会晚好几秒才来，这中间冒出来的事会被当成看过了
   @Override protected void onPause() {
     Notify.visible = false;
+    resumed = false;
+    main.removeCallbacks(autoRetry);
+    unwatchNetwork();
+    Notify.tidy(this, 1500);   // 等页面刚记的「看过了」先送到电脑
     super.onPause();
   }
   private void tellNotify() { if (web != null) web.evaluateJavascript("window.dispatchEvent(new Event('catbox-notify'))", null); }
@@ -264,6 +296,8 @@ public class MainActivity extends Activity {
         for (int i = 0; i < uris.size(); i++) {
           Uri u = uris.get(i);
           if (u == null) continue;
+          // 只收别的 App 经内容提供方给的：file:// 会用猫窝自己的权限去读，别人能借分享把猫窝的私有文件塞进对话框
+          if (!"content".equals(u.getScheme())) continue;
           String mime = getContentResolver().getType(u);
           if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
           String name = queryDisplayName(u);
@@ -546,6 +580,7 @@ public class MainActivity extends Activity {
 
   private void dropHost(String id) {
     outbox().drop(id);
+    Uploads.get(this).dropHost(id);
     JSONObject h = host(id);
     if (h != null) for (String l : parseLinks(h.optString("links"))) CookieManager.getInstance().setCookie(originOf(l), "catbox_dev=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict");
     CookieManager.getInstance().flush();
@@ -716,8 +751,7 @@ public class MainActivity extends Activity {
                 String off = curStr("offline");
                 if (!off.isEmpty()) { offlineTry = true; openWeb(off + "?boot=1"); return; }
               }
-              showingOffline = true;
-              showStatus(Saver.t("连不上「" + curName() + "」", "Can't reach " + curName()), true);
+              showUnreachable();
             });
           }
         }
@@ -755,7 +789,70 @@ public class MainActivity extends Activity {
     return b;
   }
 
+  private void watchNetwork() {
+    if (netWatch != null) return;
+    ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+    if (cm == null) return;
+    netWatch = new ConnectivityManager.NetworkCallback() {
+      @Override public void onAvailable(android.net.Network n) { main.post(() -> { if (unreachable) retryNow(); }); }
+    };
+    try { cm.registerDefaultNetworkCallback(netWatch); } catch (Exception e) { netWatch = null; }
+  }
+  private void unwatchNetwork() {
+    ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+    if (cm != null && netWatch != null) try { cm.unregisterNetworkCallback(netWatch); } catch (Exception ignored) { }
+    netWatch = null;
+  }
+
+  private void showUnreachable() {
+    showingOffline = true;
+    showStatus(Saver.t("连不上「" + curName() + "」", "Can't reach " + curName()), true);
+    unreachable = true;
+    scheduleRetry();
+  }
+  private void stopRetry() {
+    unreachable = false;
+    main.removeCallbacks(autoRetry);
+  }
+  private void scheduleRetry() {
+    main.removeCallbacks(autoRetry);
+    if (resumed) main.postDelayed(autoRetry, RETRY_MS[Math.min(retryStep++, RETRY_MS.length - 1)]);
+  }
+  private void retryNow() {
+    retryStep = 0;
+    main.removeCallbacks(autoRetry);
+    probeUnreachable();
+  }
+  // 按先后试配对的几个地址，回第一个端口通的
+  private String firstReachable(List<String> all) {
+    for (String l : all) {
+      Uri u = Uri.parse(l);
+      try (Socket sk = new Socket()) { sk.connect(new InetSocketAddress(u.getHost(), u.getPort()), 3500); return l; }
+      catch (Exception ignored) { }
+    }
+    return null;
+  }
+  private void probeUnreachable() {
+    if (!unreachable || probing || !resumed) return;
+    probing = true;
+    final int seq = bootSeq;
+    final List<String> paired = parseLinks(curStr("links"));
+    final String direct = paired.isEmpty() && isLocalUrl(activeUrl) ? activeUrl : "";
+    final List<String> all = direct.isEmpty() ? paired : Collections.singletonList(direct);
+    pool.execute(() -> {
+      final String hit = firstReachable(all);
+      main.post(() -> {
+        probing = false;
+        if (!unreachable || seq != bootSeq) return;
+        if (hit == null) scheduleRetry();
+        else if (!direct.isEmpty()) openWeb(direct);
+        else boot();
+      });
+    });
+  }
+
   private void showStatus(String msg, boolean retry) {
+    stopRetry();
     LinearLayout box = new LinearLayout(this);
     box.setOrientation(LinearLayout.VERTICAL);
     box.setGravity(Gravity.CENTER);
@@ -777,7 +874,7 @@ public class MainActivity extends Activity {
 
     if (retry) {
       TextView b = makeBtn(Saver.t("重试", "Try again"), true);
-      b.setOnClickListener(v -> boot());
+      b.setOnClickListener(v -> { retryStep = 0; boot(); });
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
       lp.topMargin = dp(24);
       box.addView(b, lp);
@@ -794,6 +891,7 @@ public class MainActivity extends Activity {
   }
 
   private void showSetup() {
+    stopRetry();
     showingOffline = false;
     LinearLayout box = new LinearLayout(this);
     box.setOrientation(LinearLayout.VERTICAL);
@@ -1006,7 +1104,7 @@ public class MainActivity extends Activity {
     "kv.get", "kv.set", "kv.remove",
     "host.list", "host.use", "host.add", "host.remove", "host.rename", "host.choose", "host.pair", "host.reconnect", "host.retry", "host.offlineReady",
     "outbox.all", "outbox.host", "outbox.put", "outbox.del", "outbox.count",
-    "speech.listen",
+    "upload.picked", "upload.start", "upload.list", "upload.cancel", "upload.retry", "upload.remove",
     "web.debugGet", "web.debugSet",
     "update.state", "update.install", "update.allowInstall"
   };
@@ -1170,6 +1268,8 @@ public class MainActivity extends Activity {
         main.post(() -> { try { stopService(new Intent(MainActivity.this, Prompter.class)); } catch (Exception ignored) { } });
         return okRes(true);
       }
+      case "upload.picked": case "upload.start": case "upload.list": case "upload.cancel": case "upload.retry": case "upload.remove":
+        return uploadBridge(method, p);
       case "ui.toast": {
         final String raw = p.optString("message", "");
         final String msg = raw.length() > 300 ? raw.substring(0, 300) : raw;
@@ -1231,18 +1331,6 @@ public class MainActivity extends Activity {
       case "host.retry":
         main.post(() -> quietRetry());
         return okRes(true);
-      case "speech.listen": {
-        final String lang = p.optString("lang", "zh-CN");
-        main.post(() -> {
-          Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-          i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-          i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
-          i.putExtra(RecognizerIntent.EXTRA_PROMPT, Saver.t("说话", "Speak"));
-          try { startActivityForResult(i, REQ_SPEECH); }
-          catch (Exception e) { Toast.makeText(MainActivity.this, Saver.t("系统语音输入不可用", "Voice input isn't available"), Toast.LENGTH_SHORT).show(); }
-        });
-        return okRes(true);
-      }
       case "host.list":
         return okRes(buildHostList());
       case "host.choose":
@@ -1549,16 +1637,14 @@ public class MainActivity extends Activity {
   private void quietRetry() {
     final List<String> all = parseLinks(curStr("links"));
     final String cur = activeUrl == null || activeUrl.isEmpty() ? "" : Uri.parse(activeUrl).getHost();
+    if (quietBusy) return;
+    quietBusy = true;
+    final int seq = bootSeq;
     pool.execute(() -> {
-      String hit = null;
-      for (String l : all) {
-        Uri u = Uri.parse(l);
-        try (Socket sk = new Socket()) { sk.connect(new InetSocketAddress(u.getHost(), u.getPort()), 3500); hit = l; break; }
-        catch (Exception ignored) { }
-      }
-      final String got = hit;
+      final String got = firstReachable(all);
       main.post(() -> {
-        if (web == null) return;
+        quietBusy = false;
+        if (web == null || seq != bootSeq) return;   // 这期间换了电脑、重开过：探到的是旧那台的地址
         if (got == null) { web.evaluateJavascript("window.catboxRetried&&window.catboxRetried(false)", null); return; }
         Uri bu = Uri.parse(got);
         if (bu.getHost().equals(cur)) { web.evaluateJavascript("window.catboxRetried&&window.catboxRetried(true)", null); return; }
@@ -1594,7 +1680,7 @@ public class MainActivity extends Activity {
     // 启动时并行探活还在试其它地址（如局域网 IP）：不抢先闪「连不上电脑」，等探活挑出能连的或全部不通时再决定
     if (wasOffline && bootProbing) return;
     // 连不上时打开的离线版也打不开（还没存过）：就停在「连不上电脑」，不再换地址重试
-    if (wasOffline) { showingOffline = true; showStatus(Saver.t("连不上「" + curName() + "」", "Can't reach " + curName()), true); return; }
+    if (wasOffline) { showUnreachable(); return; }
     // 切网或旧 IP 失效时自动尝试其它候选地址（Tailscale / 局域网 / .local）
     List<String> all = parseLinks(curStr("links"));
     if (!failedHost.isEmpty() && all.size() > 1 && activeUrl.contains(failedHost)) {
@@ -1602,11 +1688,11 @@ public class MainActivity extends Activity {
       bootExcluding(failedHost);
       return;
     }
-    showingOffline = true;
-    showStatus(Saver.t("连不上「" + curName() + "」", "Can't reach " + curName()), true);
+    showUnreachable();
   }
 
   private void openWeb(String url) {
+    stopRetry();
     activeUrl = url;
     if (web == null) {
       web = new WebView(this);
@@ -1629,6 +1715,8 @@ public class MainActivity extends Activity {
           String scheme = String.valueOf(u.getScheme()).toLowerCase(java.util.Locale.ROOT);
           // 电话、邮件、地图：嵌着的页面（对话、右栏）里点的也交给系统；没点就自己跳的不理，都不在页面里打开报错页
           if (!req.isForMainFrame() && scheme.matches("tel|mailto|geo")) { if (req.hasGesture()) openExternalLink(u); return true; }
+          // 对话目录里的网页（一次性地址 /page/…，core/out-pages.mjs）：只在系统浏览器里开
+          if (req.isForMainFrame() && ours(u.toString()) && String.valueOf(u.getPath()).startsWith("/page/")) { openExternalLink(u); return true; }
           if (!req.isForMainFrame() || ours(u.toString())) return false;
           if (scheme.equals("about") || scheme.equals("blob") || scheme.equals("data")) return false;
           if (scheme.matches("https?|mailto|tel|geo")) openExternalLink(u);
@@ -1673,6 +1761,7 @@ public class MainActivity extends Activity {
           offlineTry = false;
           final boolean failed = mainHttpErr || mainNetErr;
           if (!failed) giveKey(view, loaded);
+          if (!failed) retryStep = 0;
           if (!failed && loaded != null && !loaded.startsWith("chrome-error")) view.setVisibility(View.VISIBLE);
           if (!failed && isLocalUrl(loaded) && ours(loaded)) notifyReady("http://" + Uri.parse(loaded).getHost() + ":" + Uri.parse(loaded).getPort() + "/");
           if (!failed && loaded != null && loaded.startsWith("https://") && !loaded.contains("/p/") && ours(loaded)) {
@@ -1735,64 +1824,7 @@ public class MainActivity extends Activity {
         @Override public void onShowCustomView(View v, CustomViewCallback done) { showVideo(v, done); }
         @Override public void onHideCustomView() { hideVideo(); }
         @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
-          if (fileCb != null) fileCb.onReceiveValue(null);
-          fileCb = cb;
-          fileChooserPhoto = null;
-          fileChooserPhotoUri = null;
-          Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-          pick.addCategory(Intent.CATEGORY_OPENABLE);
-          pick.setType("*/*");
-          pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-          if (pick.resolveActivity(getPackageManager()) == null) {
-            pick = new Intent(Intent.ACTION_GET_CONTENT);
-            pick.addCategory(Intent.CATEGORY_OPENABLE);
-            pick.setType("*/*");
-            pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-          }
-          // 允许图片时同时在选择器里放上「相机拍照」，出门拍菜单/路牌/小票一点即拍
-          Intent camIntent = null;
-          boolean allowImage = true;
-          String[] accepts = params != null ? params.getAcceptTypes() : null;
-          if (accepts != null && accepts.length > 0) {
-            boolean any = false;
-            for (String a : accepts) {
-              if (a == null || a.isEmpty() || "*/*".equals(a) || a.startsWith("image/")) { any = true; break; }
-            }
-            allowImage = any;
-          }
-          if (allowImage && hasPerm("camera") && getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
-            Intent testCam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-            if (testCam.resolveActivity(getPackageManager()) != null) {
-              try {
-                ShareFiles.cleanupOld(MainActivity.this);
-                File photo = new File(ShareFiles.subDir(MainActivity.this, ShareFiles.DIR_CAMERA), "photo-" + System.currentTimeMillis() + ".jpg");
-                Uri photoUri = ShareFiles.uriFor(MainActivity.this, ShareFiles.DIR_CAMERA, photo);
-                testCam.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
-                testCam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                testCam.setClipData(ClipData.newRawUri("photo", photoUri));
-                fileChooserPhoto = photo;
-                fileChooserPhotoUri = photoUri;
-                camIntent = testCam;
-              } catch (Exception ignored) { }
-            }
-          }
-          try {
-            if (camIntent != null && params != null && params.isCaptureEnabled()) {
-              startActivityForResult(camIntent, REQ_FILE);
-            } else {
-              Intent chooser = Intent.createChooser(pick, Saver.t("选文件或拍照", "Choose files or take photo"));
-              if (camIntent != null) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] { camIntent });
-              startActivityForResult(chooser, REQ_FILE);
-            }
-            return true;
-          } catch (Exception e) {
-            if (fileChooserPhoto != null) fileChooserPhoto.delete();
-            fileCb = null;
-            fileChooserPhoto = null;
-            fileChooserPhotoUri = null;
-            cb.onReceiveValue(null);
-            return false;
-          }
+          return chooseFiles(cb, params);
         }
         @Override public void onPermissionRequest(PermissionRequest req) {
           Uri from = req.getOrigin(), at = activeUrl == null || activeUrl.isEmpty() ? null : Uri.parse(activeUrl);
@@ -1831,6 +1863,219 @@ public class MainActivity extends Activity {
     web.loadUrl(url);
   }
 
+  // 网页 <input type=file>：只要图片、视频的弹系统照片选择器，别的走文件管理器并按 accept 筛；允许图片时能直接拍一张
+  private boolean chooseFiles(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
+    if (fileCb != null) fileCb.onReceiveValue(null);
+    fileCb = cb;
+    fileChooserPhoto = null;
+    fileChooserPhotoUri = null;
+    final FileAccept accept = FileAccept.of(params == null ? null : params.getAcceptTypes(), ext -> android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext));
+    final boolean many = params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+    final Intent cam = accept.image ? cameraIntent() : null;
+    try {
+      if (cam != null && params != null && params.isCaptureEnabled()) { startActivityForResult(cam, REQ_FILE); return true; }
+      if (!accept.media || accept.any || !hasPhotoPicker()) { openDocuments(accept, many, cam); return true; }
+      if (cam == null && !accept.other) { openPhotos(accept, many); return true; }
+      // 照片选择器里塞不进别的入口：先问一下从哪来
+      final List<String> labels = new ArrayList<>();
+      final List<Runnable> picks = new ArrayList<>();
+      labels.add(Saver.t("照片和视频", "Photos and videos"));
+      picks.add(() -> openPhotos(accept, many));
+      if (cam != null) { labels.add(Saver.t("拍照", "Take photo")); picks.add(() -> startActivityForResult(cam, REQ_FILE)); }
+      if (accept.other) { labels.add(Saver.t("其他文件", "Other files")); picks.add(() -> openDocuments(accept, many, null)); }
+      final boolean[] chosen = { false };
+      new AlertDialog.Builder(this)
+        .setItems(labels.toArray(new String[0]), (d, w) -> {
+          chosen[0] = true;
+          if (fileCb != cb) return;
+          try { picks.get(w).run(); } catch (Exception e) { dropChooser(); }
+        })
+        .setOnDismissListener(d -> { if (!chosen[0] && fileCb == cb) dropChooser(); })
+        .show();
+      return true;
+    } catch (Exception e) {
+      dropChooser();
+      return true;
+    }
+  }
+  private void dropChooser() {
+    if (fileChooserPhoto != null) fileChooserPhoto.delete();
+    ValueCallback<Uri[]> cb = fileCb;
+    fileCb = null;
+    fileChooserPhoto = null;
+    fileChooserPhotoUri = null;
+    if (cb != null) cb.onReceiveValue(null);
+  }
+  // 安卓 13 起自带；11、12 看 Google Play 系统更新有没有把它带下来
+  private static boolean hasPhotoPicker() {
+    if (Build.VERSION.SDK_INT >= 33) return true;
+    return Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2;
+  }
+  private void openPhotos(FileAccept accept, boolean many) {
+    Intent pick = new Intent(MediaStore.ACTION_PICK_IMAGES);
+    if (accept.pickerType != null) pick.setType(accept.pickerType);
+    if (many) pick.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
+    try { startActivityForResult(pick, REQ_FILE); }
+    catch (ActivityNotFoundException e) { openDocuments(accept, many, null); }
+  }
+  private void openDocuments(FileAccept accept, boolean many, Intent cam) {
+    Intent pick = documentIntent(Intent.ACTION_OPEN_DOCUMENT, accept, many);
+    if (pick.resolveActivity(getPackageManager()) == null) pick = documentIntent(Intent.ACTION_GET_CONTENT, accept, many);
+    Intent chooser = Intent.createChooser(pick, cam != null ? Saver.t("选文件或拍照", "Choose files or take photo") : Saver.t("选文件", "Choose files"));
+    if (cam != null) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] { cam });
+    startActivityForResult(chooser, REQ_FILE);
+  }
+  private static Intent documentIntent(String action, FileAccept accept, boolean many) {
+    Intent pick = new Intent(action);
+    pick.addCategory(Intent.CATEGORY_OPENABLE);
+    pick.setType(accept.mimes.length == 1 ? accept.mimes[0] : "*/*");
+    if (accept.mimes.length > 1) pick.putExtra(Intent.EXTRA_MIME_TYPES, accept.mimes);
+    pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many);
+    return pick;
+  }
+  // 「拍照」要有相机权限（清单里声明了相机，没授权系统不让拉起）
+  private Intent cameraIntent() {
+    if (!hasPerm("camera") || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) return null;
+    Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+    if (cam.resolveActivity(getPackageManager()) == null) return null;
+    try {
+      ShareFiles.cleanupOld(this);
+      File photo = new File(ShareFiles.subDir(this, ShareFiles.DIR_CAMERA), "photo-" + System.currentTimeMillis() + ".jpg");
+      Uri photoUri = ShareFiles.uriFor(this, ShareFiles.DIR_CAMERA, photo);
+      cam.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
+      cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      cam.setClipData(ClipData.newRawUri("photo", photoUri));
+      fileChooserPhoto = photo;
+      fileChooserPhotoUri = photoUri;
+      return cam;
+    } catch (Exception e) { return null; }
+  }
+  private void remember(List<Uri> uris) {
+    String host = uploadHost();
+    synchronized (picked) {
+      for (Uri u : uris) {
+        String ref = "f" + Long.toString(System.currentTimeMillis(), 36) + "-" + (++pickSeq);
+        picked.put(ref, u);
+        pickedBy.put(ref, host);
+      }
+      java.util.Iterator<String> it = picked.keySet().iterator();
+      while (picked.size() > 300 && it.hasNext()) { pickedBy.remove(it.next()); it.remove(); }
+    }
+  }
+
+  // 任务归哪台电脑：配过对的用证书指纹；只走本机回环的（试用版经 adb reverse）用地址
+  private String uploadHost() {
+    if (!pin.isEmpty()) return pin;
+    return isLocalUrl(activeUrl) ? Uri.parse(activeUrl).getEncodedAuthority() : "";
+  }
+  // 只往现在连着的这台电脑传：跟页面同一个来源，本机回环之外还得是配过对的地址
+  private UploadEngine.Request uploadRequest(JSONObject o) {
+    UploadEngine.Request r = new UploadEngine.Request();
+    r.url = o.optString("url");
+    r.method = o.optString("method", "POST");
+    if (!r.method.matches("POST|PUT|DELETE")) throw new IllegalArgumentException("bad method");
+    String url = r.url.replace("{nonce}", "0");
+    Uri u = Uri.parse(url);
+    if (r.url.length() > 4000 || u.getEncodedUserInfo() != null || !ours(url) || activeUrl == null || !sameSite(u, Uri.parse(activeUrl))) throw new IllegalArgumentException("bad url");
+    try { new java.net.URL(url).toURI(); } catch (Exception e) { throw new IllegalArgumentException("bad url"); }
+    JSONObject h = o.optJSONObject("headers");
+    if (h != null) for (java.util.Iterator<String> it = h.keys(); it.hasNext(); ) {
+      String k = it.next(), v = h.optString(k);
+      if (!UploadEngine.headerOk(k, v)) throw new IllegalArgumentException("bad header");
+      r.headers.put(k, v);
+    }
+    return r;
+  }
+  private JSONObject startUploads(JSONObject p) throws Exception {
+    JSONArray items = p.optJSONArray("items");
+    if (items == null || items.length() == 0) throw new IllegalArgumentException("missing items");
+    String host = uploadHost();
+    if (host.isEmpty()) throw new IllegalArgumentException("bad url");
+    List<UploadEngine.Task> fresh = new ArrayList<>();
+    List<String> uris = new ArrayList<>();
+    for (int i = 0; i < items.length(); i++) {
+      JSONObject it = items.optJSONObject(i);
+      if (it == null) throw new IllegalArgumentException("missing items");
+      Uri source;
+      synchronized (picked) {
+        source = picked.get(it.optString("ref"));
+        if (!host.equals(pickedBy.get(it.optString("ref")))) source = null;
+      }
+      JSONObject what = source == null ? null : Uploads.describe(this, source);
+      if (what == null) throw new IllegalArgumentException("bad ref");
+      UploadEngine.Task t = new UploadEngine.Task();
+      t.id = UploadEngine.nonce();
+      t.host = host;
+      t.pin = pin;
+      t.uri = source.toString();
+      t.name = what.optString("name");
+      t.mime = what.optString("mime");
+      t.size = what.optLong("size", -1);
+      t.tag = it.optString("tag");
+      t.data = it.optString("data");
+      if (t.tag.length() > 200 || t.data.length() > 4000) throw new IllegalArgumentException("too large");
+      UploadEngine.Request send = uploadRequest(it);
+      t.send.url = send.url; t.send.method = send.method; t.send.headers.putAll(send.headers);
+      JSONObject abort = it.optJSONObject("abort");
+      if (abort != null) t.abort = uploadRequest(abort);
+      t.giveUpMs = Math.max(10, Math.min(86400, it.optLong("giveUpSeconds", 1800))) * 1000;
+      t.replyMs = Math.max(10, Math.min(3600, it.optLong("replySeconds", 120))) * 1000;
+      // 这台电脑的几个地址：页面用的那个排最前，断了换着试
+      t.origins.add(UploadEngine.originOf(new java.net.URL(t.send.url.replace("{nonce}", "0"))));
+      if (!pin.isEmpty()) for (String o : pairOrigins()) {
+        String origin = UploadEngine.originOf(new java.net.URL(o));
+        if (!t.origins.contains(origin)) t.origins.add(origin);
+      }
+      fresh.add(t);
+      uris.add(t.uri);
+    }
+    Uploads uploads = Uploads.get(this);
+    uploads.add(fresh);
+    if (!UploadService.start(this, uris)) {
+      for (UploadEngine.Task t : fresh) { uploads.engine.cancel(t); uploads.remove(t); }
+      throw new IllegalStateException("unavailable");
+    }
+    main.post(() -> { if (canAskNotify() && !prefs.getBoolean("asked_notify", false)) askNotify(); });
+    JSONArray out = new JSONArray();
+    for (UploadEngine.Task t : fresh) out.put(Uploads.view(t));
+    return new JSONObject().put("tasks", out);
+  }
+  private JSONObject uploadBridge(String method, JSONObject p) {
+    try {
+      Uploads uploads = Uploads.get(this);
+      switch (method) {
+        case "upload.picked": {
+          List<java.util.Map.Entry<String, Uri>> all;
+          String host = uploadHost();
+          synchronized (picked) {
+            all = new ArrayList<>();
+            for (java.util.Map.Entry<String, Uri> e : picked.entrySet()) if (host.equals(pickedBy.get(e.getKey()))) all.add(e);
+          }
+          JSONArray items = new JSONArray();
+          for (java.util.Map.Entry<String, Uri> e : all) {
+            JSONObject o = Uploads.describe(this, e.getValue());
+            if (o != null) items.put(o.put("ref", e.getKey()));
+          }
+          return okRes(new JSONObject().put("items", items));
+        }
+        case "upload.start": return okRes(startUploads(p));
+        case "upload.list": return okRes(new JSONObject().put("tasks", uploads.list(uploadHost(), p.optString("tag", ""))));
+        default: {
+          UploadEngine.Task t = uploads.find(p.optString("id", ""), uploadHost());
+          if (t == null) return errRes("not found");
+          if (method.equals("upload.cancel")) {
+            uploads.cancel(t);
+            if (uploads.busy()) UploadService.start(this, null);
+          } else if (method.equals("upload.retry")) {
+            uploads.retry(t);
+            if (!UploadService.start(this, Collections.singletonList(t.uri))) return errRes("unavailable");
+          } else if (!uploads.remove(t)) return errRes("still running");
+          return okRes(new JSONObject().put("task", Uploads.view(t)));
+        }
+      }
+    } catch (Exception e) { return errRes(e.getMessage()); }
+  }
+
   private void launchCameraCapture() {
     String reqId = pendingCamReqId;
     if (reqId == null) return;
@@ -1852,17 +2097,6 @@ public class MainActivity extends Activity {
   }
 
   @Override protected void onActivityResult(int code, int result, Intent data) {
-    if (code == REQ_SPEECH) {
-      if (result == RESULT_OK && data != null && web != null) {
-        ArrayList<String> got = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-        String text = got != null && !got.isEmpty() ? got.get(0) : "";
-        if (!text.isEmpty()) {
-          String js = "window.catboxSpeechResult && window.catboxSpeechResult(" + JSONObject.quote(text) + ")";
-          web.evaluateJavascript(js, null);
-        }
-      }
-      return;
-    }
     if (code == REQ_CAMERA) {
       final String reqId = pendingCamReqId;
       final File photo = pendingCamFile;
@@ -1950,6 +2184,7 @@ public class MainActivity extends Activity {
     } else if (camFile != null && camFile.length() == 0) {
       camFile.delete();
     }
+    remember(uris);
     cb.onReceiveValue(uris.isEmpty() ? null : uris.toArray(new Uri[0]));
   }
 
@@ -2013,7 +2248,7 @@ public class MainActivity extends Activity {
         "(() => { if (typeof window.catboxBack === 'function' && window.catboxBack()) return '1'; const d = document.querySelector('dialog[open]'); if (d) { d.close(); return '1'; } const m = document.getElementById('menu'); if (m && !m.hidden) { m.hidden = true; return '1'; } return ''; })()",
         v -> {
           if ("\"1\"".equals(v)) return;
-          if (web.canGoBack()) web.goBack();
+          if (web != null && web.canGoBack()) web.goBack();
           else MainActivity.super.onBackPressed();
         });
       return;

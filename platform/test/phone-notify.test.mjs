@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPhoneNotify, digest, STEP_MS } from '../core/phone-notify.mjs';
+import { aliasOf, createPhoneNotify, digest, STEP_MS } from '../core/phone-notify.mjs';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
 
@@ -13,7 +13,7 @@ const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = p => readFile(path.join(plat, p), 'utf8');
 const browser = await openBrowser();
 test.after(() => browser?.close());
-const memo = () => ({ done: new Map(), text: new Map() });
+const memo = () => ({ text: new Map() });
 const chat = (id, x = {}) => ({ id, name: `对话${id}`, phase: '', doneAt: 0, seenAt: 0, bg: false, ...x });
 const running = step => ({ phase: 'run', items: [{ k: 'me', text: '做' }, { k: 'tools', list: [step] }] });
 
@@ -34,7 +34,7 @@ test('常驻那条：空闲、一段在忙写到哪一步、几段在忙各一�
   assert.equal((await go([chat('a')], 'en')).status.text, 'Idle');
 });
 
-test('有事：等回答、干完没看、出错；看过了、又开始干活就收掉；对话进程收掉了还记着；后台还在跑不算干完', async () => {
+test('有事：等回答、干完没看、出错；看过了、又开始干活就收掉；后台还在跑不算干完', async () => {
   const m = memo();
   let reads = 0;
   const snap = { a: { items: [{ k: 'ask', id: 'q1', done: false, questions: [{ q: '选哪个？' }] }] }, b: { items: [{ k: 'ai', text: '**做好了**，见 [说明](/x)\n\n| 平台 | 状态 |\n|---|---|\n| 甲 | 好 |' }] }, c: { items: [{ k: 'note', text: '额度用完了' }] } };
@@ -52,8 +52,7 @@ test('有事：等回答、干完没看、出错；看过了、又开始干活�
   assert.deepEqual((await go([all[0]])).attention.map(a => [a.key, a.text]), [['a:ask:q2', '再选一个？']], '答完又问了一个（中间没看到）：算新的一件事');
   await go(all); reads = 0; await go(all); await go(all);
   assert.equal(reads, 2, '干完的正文只读一次，等回答的每次看是哪一问');
-  assert.deepEqual((await go([chat('b')])).attention.map(a => a.key), ['b:done:100'], '进程收掉了、还没看过：照样在');
-  assert.deepEqual((await go([chat('b', { seenAt: 100 })])).attention, [], '看过了就没了');
+  assert.deepEqual((await go([chat('b', { phase: 'done', doneAt: 100, seenAt: 100 })])).attention, [], '看过了就没了');
   assert.deepEqual((await go([chat('b', { phase: 'done', doneAt: 200, seenAt: 100, bg: true })])).attention, [], '后台还在跑，不算干完');
 });
 
@@ -74,7 +73,25 @@ test('挂着等：换了在忙的对话、有新的要看马上回；只是步�
   assert.ok(asked.took <= 5000, `有事马上回：${asked.took}`);
 });
 
-test('安卓 App：服务和权限声明齐；改设置的入口要钥匙；划掉 App 就停；在屏幕上不弹；头一次只记不弹', async () => {
+test('刚看过，手机紧接着来问：不拿存着的、也不拿正在算的旧结果', async () => {
+  let seenAt = 0, hold = null;
+  const n = createPhoneNotify({ list: async () => { const at = seenAt; await hold; return [chat('a', { phase: 'done', doneAt: 5, seenAt: at })]; }, snapshot: async () => ({ items: [] }), now: () => 1000 });
+  const count = async () => (await n.get()).attention.length;
+  assert.equal(await count(), 1);
+  seenAt = 5;
+  assert.equal(await count(), 1, '一秒内用存着的');
+  n.stale();
+  assert.equal(await count(), 0);
+  seenAt = 0; n.stale();
+  const go = Promise.withResolvers(); hold = go.promise;
+  const old = n.get();
+  seenAt = 5; n.stale();
+  const next = n.get();
+  go.resolve(); hold = null;
+  assert.deepEqual([(await old).attention.length, (await next).attention.length, await count()], [1, 0, 0]);
+});
+
+test('安卓 App：服务和权限声明齐；改设置的入口要钥匙；划掉 App 只停常驻的、系统定时那次照旧；在屏幕上不弹；头一次只记不弹', async () => {
   const manifest = await read('android/AndroidManifest.xml');
   for (const p of ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE_SPECIAL_USE', 'ACCESS_NETWORK_STATE', 'RECEIVE_BOOT_COMPLETED']) assert.match(manifest, new RegExp(`android.permission.${p}"`), `缺 ${p}`);
   assert.match(manifest, /android:name="\.Notify" android:exported="false" android:foregroundServiceType="specialUse"/);
@@ -85,6 +102,8 @@ test('安卓 App：服务和权限声明齐；改设置的入口要钥匙；划�
   assert.match(main, /@JavascriptInterface public String callSync\(/, '安卓通用桥暴露 callSync');
   assert.match(main, /@JavascriptInterface public void call\(/, '安卓通用桥暴露异步 call');
   assert.match(svc, /onTaskRemoved\(Intent root\) \{ stopSelf\(\); \}/);
+  assert.doesNotMatch(svc.slice(svc.indexOf('void onDestroy()'), svc.indexOf('private void poke()')), /JobScheduler|cancel\(JOB\)|clearEvents/, '常驻服务停了不动系统定时任务');
+  assert.match(svc, /if \(on\) schedule\(c, 30000\);/, '常驻模式也排着系统定时任务');
   assert.match(manifest, /<activity-alias android:name="\.Pair" android:targetActivity="local\.catbox\.workbench\.MainActivity" android:exported="true" android:permission="android\.permission\.DUMP"/, '配对入口别的 App 进不来');
   assert.match(main, /endsWith\("\.Pair"\)\) return false;\s*String direct/, '配对和本机地址只认那个入口');
   for (const m of [/borrowDev\(String to\) \{\s*if \(!ours\(to\)\)/, /spreadDev\(String from\) \{\s*if \(!ours\(from\)\)/, /giveKey\([^)]*\) \{\s*if \(!ours\(loaded\)\)/, /!loaded\.contains\("\/p\/"\) && ours\(loaded\)/, /isForMainFrame\(\) \|\| ours\(/]) assert.match(main, m, '凭据、钥匙只给配过的电脑，外链不在主页面开');
@@ -93,6 +112,7 @@ test('安卓 App：服务和权限声明齐；改设置的入口要钥匙；划�
   for (const [n, src] of [['MainActivity', main], ['Notify', svc]]) assert.deepEqual(src.split('\n').filter(l => /"[^"]*[\u4e00-\u9fa5][^"]*"/.test(l.replace(/\/\/.*$/, '')) && !/Saver\.t\(|Log\./.test(l)), [], `${n} 的中文都要配英文`);
   for (const f of ['scripts/build-android.sh', 'bin/phone.mjs']) assert.match(await read(f), /Pair/, `${f} 从配对入口带进去`);
   assert.match(svc, /if \(visible \|\| known == null \|\| known\.contains/);
+  assert.match(main, /void onStart\(\)[\s\S]{0,200}Notify\.tidy\(this, 0\)/); assert.match(main, /void onPause\(\)[\s\S]{0,300}Notify\.tidy\(this, 1500\)/, '打开、离开时看过的当场撤');
   assert.match(svc, /Saver\.pinned\(/, '自签证书只认配对时的指纹');
   assert.doesNotMatch(svc, /IMPORTANCE_DEFAULT|IMPORTANCE_HIGH/, '安卓通知通道全部静音无震动（IMPORTANCE_LOW）');
   assert.match(svc, /deleteNotificationChannel\(CH_EVENTS_OLD\)/, '升级时删掉旧的响铃震动通道');
@@ -136,8 +156,10 @@ test('设置 › 通用：安卓 App 里能三选一、系统没允许时给去�
     const sec = page.locator('#sec-notify'), on = () => sec.locator('[aria-checked="true"]').textContent();
     await sec.waitFor();
     assert.equal(await on(), 'Only when needed', '默认有事才通知');
+    assert.equal(await page.locator('#notify-swipe').isVisible(), false);
     await sec.getByRole('radio', { name: 'Always on' }).click();
     assert.equal(await on(), 'Always on');
+    assert.match(await page.locator('#notify-swipe').innerText(), /still be alerted/, '选了常驻才写明划掉以后怎样');
     assert.doesNotMatch(await sec.textContent(), /[\u4e00-\u9fa5]/);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, '不横向溢出');
     await sec.getByRole('button', { name: 'Allow' }).click();
@@ -150,4 +172,24 @@ test('设置 › 通用：安卓 App 里能三选一、系统没允许时给去�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('藏起了无痕对话的那台手机：照样提醒，只写「无痕对话」，不带名字、编号、正文和在做什么；没藏的照旧', async () => {
+  const list = [chat('a', { phase: 'done', doneAt: 5 }), chat('暗号甲', { phase: 'ask', hidden: true }), chat('暗号乙', { phase: 'done', doneAt: 5, hidden: true, notice: '暗号留痕' }), chat('暗号丙', { phase: 'run', hidden: true })];
+  let q = 'q1', lang = 'zh', clock = 1000;
+  const n = createPhoneNotify({ list: async () => list, snapshot: async id => (id === 'a' ? { items: [{ k: 'ai', text: '好了' }] } : { items: [{ k: 'ask', id: q, done: false, questions: [{ q: '暗号问题' }] }] }), now: () => clock, lang: async () => lang });
+  const ask = async on => { clock += 5000; let got; await n.handle({ req: { method: 'GET', headers: { cookie: `catbox_dev=ab; catbox_nohidden=${on}` } }, url: new URL('http://x/api/notify'), send: (_, d) => { got = d; } }); return got; };
+  const open = await ask(0);
+  assert.deepEqual(open.attention.map(x => [x.id, x.title, x.text]), [['a', '对话a：干完了', '好了'], ['暗号甲', '对话暗号甲：等你回答', '暗号问题'], ['暗号乙', '对话暗号乙：有事要看', '暗号留痕']]);
+  const veiled = await ask(1);
+  assert.doesNotMatch(JSON.stringify(veiled), /暗号/, '名字、编号、内容一个字都不露');
+  assert.deepEqual(veiled.attention.map(x => [x.id, x.title, x.text]), [['a', '对话a：干完了', '好了'], [aliasOf('暗号甲'), '无痕对话', ''], [aliasOf('暗号乙'), '无痕对话', '']]);
+  assert.equal(new Set([...open.attention, ...veiled.attention].map(x => x.id)).size, 5, '编号跟没藏时不一样：藏起前弹的、写着名字的那条会被撤掉');
+  assert.deepEqual(veiled.status, { title: '无痕对话', text: '3 段等你看', lines: ['无痕对话'] });
+  assert.equal(veiled.busy, 1);
+  q = 'q2';
+  assert.notEqual((await ask(1)).attention[1].key, veiled.attention[1].key, '又问了一个是新的一件事');
+  lang = 'en';
+  assert.deepEqual((await ask(1)).attention[1], { key: `${aliasOf('暗号甲')}:ask:q2`, id: aliasOf('暗号甲'), title: 'Incognito chat', text: '' });
+  assert.match(await read('web/shell.js'), /catbox_nohidden=\$\{showHidden \? 0 : 1\}/);
 });

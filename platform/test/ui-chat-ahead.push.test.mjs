@@ -96,6 +96,6 @@ test('出了结果先送到：开着的框当场画好，没开过的存在这�
     box.server.closeAllConnections?.();
     await box.close?.();
     await new Promise(r => box.server.close(r));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

@@ -2,14 +2,14 @@
 // 没变的不再问电脑，直接用存着的（见下面 fresh）：平台自己的页面、脚本、图标照外壳报来的代码版本认，带版本号（?v=）的图标照版本号认。
 // 别的同源 GET 先问电脑，拿到就存下来（旧的换掉）；电脑连不上就拿存着的（页面和静态文件等 4 秒、接口等 12 秒没回音也拿存着的，手机说没网或已经离线了就直接拿）。
 // 生成型页面（对话 .catbox/tabs/<页>/ 里的，比如旅行的行程页）开过一次，就把那一页文件夹里的东西整个存下（登机牌、票没点开过也有）。
-// 不存：实时推送（SSE）、对话的整段记录（外壳预取的，旧的会冒充刚出的结果；要留的存在 localStorage，跟着对话清）、正在跑什么（旧的会冒充现在的）、视频音频（分段取）、没配对或出错的回应、「页面还没生成」的占位页。
+// 不存：网页版密码和临时令牌、实时推送（SSE）、对话的整段记录（外壳预取的，旧的会冒充刚出的结果；要留的存在 localStorage，跟着对话清）、正在跑什么（旧的会冒充现在的）、视频音频（分段取）、没配对或出错的回应、「页面还没生成」的占位页。
 // 外壳（web/shell.js）只在用名字连进来的设备上注册（手机、iPad），本机桌面不用。
 const CACHE = 'catbox-offline-v1';
 const WAIT_MS = 4000, API_WAIT_MS = 12000, KEEP_MS = 60000;
 // 安卓 App 一打开带 ?boot=1：有存货直接 0ms 先给人看，后台同时问电脑刷新缓存（连电脑的事在右上角和离线浮层显示，不再闪错误页或整屏连接页）
 const BOOT_WAIT_MS = 0;
 let doubt = false;
-const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/cluster)\b/;
+const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/cluster|api\/devices\/web|api\/connections\/token|api\/page|page)\b/;
 const SKIP_PARAMS = ['_cb', 'v', 't', '_', 'boot'];
 // 对话页 HTML 静态内容与 id/tone/phone/hidden 无关，统一按 /term/chat 存一份，离线切换任何对话或深浅色都不漏缓存
 const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang', 'hidden'];
@@ -225,10 +225,18 @@ async function prefetchPage(url) {
 }
 
 // 没存过的页面离线时的说明页：语言跟外壳给的 ?lang=，深浅色跟皮肤（没存皮肤时跟系统）
+// 说明页自己等电脑回来：回到前台、网络恢复马上问，平时越问越慢（3 秒到 1 分钟），通了就重新打开
+const RECONNECT = `(() => { let step = 0, timer = 0, busy = false;
+const later = () => { clearTimeout(timer); timer = setTimeout(ask, [3000, 5000, 10000, 20000, 30000, 60000][Math.min(step++, 5)]); };
+async function ask() { if (busy || document.hidden) return; busy = true; clearTimeout(timer);
+const r = await fetch('/api/ping?probe=1', { cache: 'no-store', signal: AbortSignal.timeout(10000) }).catch(() => null); busy = false;
+if (r && (r.ok || r.status === 403)) location.reload(); else later(); }
+const now = () => { if (!document.hidden) { step = 0; void ask(); } };
+addEventListener('online', now); document.addEventListener('visibilitychange', now); later(); })();`;
 function notSaved(url) {
   const en = url.searchParams.get('lang') === 'en';
   const text = en ? "This page isn't saved on this device yet. Open it again once you're connected to your computer." : '这个页面还没存到这台设备上，连上电脑后再打开。';
-  const html = `<!doctype html><html lang="${en ? 'en' : 'zh-CN'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent);text-align:center}</style><link rel="stylesheet" href="/theme.css"><p id="catbox-not-saved">${text}</p></html>`;
+  const html = `<!doctype html><html lang="${en ? 'en' : 'zh-CN'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent);text-align:center}</style><link rel="stylesheet" href="/theme.css"><p id="catbox-not-saved">${text}</p><script>${RECONNECT}</script></html>`;
   return new Response(html, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 

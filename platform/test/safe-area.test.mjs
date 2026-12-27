@@ -49,7 +49,8 @@ function pagesWithParts() {
     for (const ext of ['', '.ts', '.tsx', '.js']) if (files.includes(near + ext)) return near + ext;
     // 服务里另起了网址的：按文件名先在自己的模板里找，再到别的模板里找
     const same = files.filter(f => path.posix.basename(f) === path.posix.basename(clean)), own = from.split('/').slice(0, 2).join('/') + '/';
-    return same.find(f => f.startsWith(own)) || (clean.startsWith('/') ? same[0] : '');
+    // 跨模板的网址（剪辑页的 /lang.js）是自媒体服务发的
+    return same.find(f => f.startsWith(own)) || (clean.startsWith('/') ? same.find(f => f.startsWith('templates/media/')) || same[0] : '');
   };
   const gather = (file, text) => {
     const parts = new Map([[file, text]]);
@@ -92,6 +93,29 @@ test('模板页的样式不单写 env(safe-area-inset-*)：iframe 里恒为 0，
     for (const [, side] of line.matchAll(/env\(safe-area-inset-(\w+)/g)) if (!line.includes(`var(--safe-${side}`)) { bad.push(`${f}:${i + 1}`); break; }
   });
   assert.deepEqual(bad, []);
+});
+
+test('每个模板页都收外壳换语言发的 { catbox: \'lang\' }，弹浮层的都报给外壳让返回键先关它', { skip: noTemplates }, () => {
+  const bad = [];
+  for (const { page, text } of pagesWithParts()) {
+    if (exempt(page)) continue;
+    if (!/catbox\s*(===|\?\.)\s*['"]lang['"]|catbox\s*===\s*['"]lang['"]/.test(text)) bad.push(`${page} 没收 { catbox: 'lang' }`);
+    if (/\.showModal\(|showPopover\(|popovertarget=|aria-modal="true"/.test(text) && !/catbox:\s*['"]overlay['"]/.test(text)) bad.push(`${page} 有浮层但没报 { catbox: 'overlay' }`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// 模板里起网页服务、又由 CatBox 起停或叫醒的那几个文件
+const SERVERS = ['templates/kidstudy/server.mjs', 'templates/life/tasks/server.mjs', 'templates/media/media/server.mjs', 'templates/vibecut/src/voice-recorder.mjs', 'templates/wechat/server.mjs'];
+
+test('模板的网页服务都带本套标识（tagResponse），也不许别的网站嵌（frame-ancestors）', { skip: noTemplates }, () => {
+  const bad = SERVERS.filter(f => { const s = readFileSync(path.join(repoRoot, f), 'utf8'); return !/tagResponse\(/.test(s) || !/frame-ancestors/.test(s); });
+  assert.deepEqual(bad, []);
+  // template.json 里声明了服务命令的模板都得在上面
+  const missing = tplFiles().length && execFileSync('git', ['ls-files', '-z', '--', 'templates/*/template.json'], { cwd: repoRoot, encoding: 'utf8' }).split('\0').filter(Boolean)
+    .filter(f => (JSON.parse(readFileSync(path.join(repoRoot, f), 'utf8')).services || []).some(x => x.command))
+    .filter(f => !SERVERS.some(x => x.startsWith(f.replace('template.json', ''))));
+  assert.deepEqual(missing, []);
 });
 
 // —— 真浏览器 ——
@@ -225,5 +249,13 @@ test('行程、健康、手机剪辑预览、手机录音、资料、数据：�
   } finally {
     if (server) await shut(server);
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('平台自己直接铺的页面（写稿、等服务、缺工具）全屏时也让开挖孔区', () => {
+  for (const [js, css] of [['write/write.js', 'write/write.css'], ['wait/wait.js', 'wait/index.html'], ['need/need.js', 'need/index.html']]) {
+    const read = f => readFileSync(path.join(repoRoot, 'platform', 'tabs', f), 'utf8');
+    assert.match(read(js), /catbox !== 'safe'/, js);
+    assert.match(read(css), /var\(--safe-top, 0px\)/, css);
   }
 });

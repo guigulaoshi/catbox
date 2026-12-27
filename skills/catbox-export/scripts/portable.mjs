@@ -86,12 +86,29 @@ export async function withFileLock(file, fn, { waitMs = 5000, staleMs = 10000 } 
       // Windows 上刚删掉的目录还在收尾时报 EPERM，跟有人拿着一样等
       if (e.code !== 'EEXIST' && !(IS_WIN && e.code === 'EPERM')) throw e;
       const at = (await stat(lock).catch(() => null))?.mtimeMs;
-      if (at && Date.now() - at > staleMs) { await rm(lock, { recursive: true, force: true }); continue; }
+      if (at && Date.now() - at > staleMs && await breakLock(lock, staleMs)) continue;
       if (Date.now() > until) throw Object.assign(new Error('文件正被占着，稍后再试'), { code: 'ELOCKED' });
       await new Promise(r => setTimeout(r, 30));
     }
   }
-  try { return await fn(); } finally { await rm(lock, { recursive: true, force: true }); }
+  const owner = path.join(lock, `${process.pid}-${Math.random().toString(36).slice(2)}`);
+  await mkdir(owner).catch(() => {});
+  // 自己占得太久、锁已经被别人接手的，不删别人的
+  try { return await fn(); } finally { if (await stat(owner).catch(() => null)) await rm(lock, { recursive: true, force: true }); }
+}
+// 清过期锁一次只许一个来：几个同时看到过期就各删各的话，后删的会删掉先删那个刚建的新锁
+async function breakLock(lock, staleMs) {
+  const guard = `${lock}.break`;
+  try { await mkdir(guard); } catch {
+    const at = (await stat(guard).catch(() => null))?.mtimeMs;
+    if (at && Date.now() - at > staleMs) await rm(guard, { recursive: true, force: true });
+    return false;
+  }
+  try {
+    const at = (await stat(lock).catch(() => null))?.mtimeMs;
+    if (at && Date.now() - at > staleMs) await rm(lock, { recursive: true, force: true });
+    return true;
+  } finally { await rm(guard, { recursive: true, force: true }); }
 }
 
 // 连同它开的子进程一起收：mac / Linux 收整个进程组（起的时候要 detached: true），Windows 用 taskkill /T（命令行程序收不到「请关闭」，只能 /F）
@@ -113,4 +130,24 @@ export function renameRetrySync(from, to, { tries = IS_WIN ? 10 : 1, doRename = 
     try { return doRename(from, to); }
     catch (e) { if (!['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) || i >= tries - 1) throw e; wait(Math.min(300, 30 * 2 ** i)); }
   }
+}
+
+// 同一台电脑装了第二套猫窝（CATBOX_PORT 不是 4500）时，模板服务的端口整体平移：偏移 = CATBOX_PORT − 4500，
+// CATBOX_SVC_OFFSET 盖过。单独独立运行时两个都没设，偏移 0。
+export function svcOffset(env = process.env) {
+  const own = String(env.CATBOX_SVC_OFFSET ?? '').trim();
+  if (!own) return (Number(env.CATBOX_PORT) || 4500) - 4500;
+  const n = Number(own);
+  if (!Number.isInteger(n)) throw new Error(`CATBOX_SVC_OFFSET 要是一个整数，现在是「${own}」`);
+  return n;
+}
+// 默认端口 base 在这一套里实际用哪个
+export function svcPort(base, env = process.env) {
+  const port = base + svcOffset(env);
+  if (port < 1024 || port > 65535) throw new Error(`端口 ${base} 平移后是 ${port}，超出范围（1024–65535）：设环境变量 CATBOX_SVC_OFFSET 换一个偏移`);
+  return port;
+}
+// 猫窝起的服务在回应里带上自己是哪一套的（CATBOX_SET），别的套看到就不连
+export function tagResponse(res, env = process.env) {
+  if (env.CATBOX_SET) res.setHeader('X-Catbox-Set', env.CATBOX_SET);
 }

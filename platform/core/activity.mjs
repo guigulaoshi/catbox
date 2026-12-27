@@ -3,7 +3,7 @@
 // 供左栏闪烁、对话页底条、详情弹窗、防误报卡住与手机通知统一读取，避免各处各自拼装导致漏报或不同步。
 import { busyInBackground, waitingDetail, waitingOf } from './waiting.mjs';
 
-export function createActivity({ cluster, liveTests = () => ({}), locks = () => [], onChange = () => {}, cacheMs = 4000, now = Date.now }) {
+export function createActivity({ cluster, liveTests = () => ({}), locks = () => [], namedLocks = locks, onChange = () => {}, cacheMs = 4000, now = Date.now }) {
   const claimed = new Map();
   let nodesCache = [], cacheAt = 0, inflight = null;
 
@@ -35,12 +35,12 @@ export function createActivity({ cluster, liveTests = () => ({}), locks = () => 
 
   async function itemsFor(id) {
     const snap = await cluster.snapshot(id).catch(() => ({ nodes: [] }));
-    return waitingOf(snap.nodes, id, liveTests(), locks(), claimedList());
+    return waitingOf(snap.nodes, id, liveTests(), await namedLocks(), claimedList());
   }
 
   async function detailFor(id, { fg = null, expect = null, brief = false } = {}) {
     const snap = await cluster.snapshot(id).catch(() => ({ nodes: [] }));
-    return waitingDetail({ nodes: snap.nodes, id, liveTests: liveTests(), now: now(), fg, expect, brief, locks: locks(), extra: claimedList() });
+    return waitingDetail({ nodes: snap.nodes, id, liveTests: liveTests(), now: now(), fg, expect, brief, locks: await namedLocks(), extra: claimedList() });
   }
 
   return { claim, release, claimedList, busyChats, itemsFor, detailFor };

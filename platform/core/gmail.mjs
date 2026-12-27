@@ -1,3 +1,4 @@
+// Gmail 连接：查未读、搜邮件、读正文与附件、按编号标已读；凭证由平台保管
 const ROOT = 'https://gmail.googleapis.com/gmail/v1/users/me/';
 const PART = /^[a-zA-Z0-9_-]+$/;
 

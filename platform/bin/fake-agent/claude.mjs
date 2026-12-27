@@ -15,7 +15,7 @@ function turn(all) {
   if (text.includes('慢')) {
     let n = 0;
     const step = () => { if (++n > 60) { say([{ type: 'text', text: '示例：慢活干完了。' }]); return end(); } say([{ type: 'tool_use', id: `t${n}`, name: 'Read', input: { file_path: `/示例/第 ${n} 步.md` } }]); };
-    step(); timer = setInterval(step, 2000);
+    clearInterval(timer); step(); timer = setInterval(step, 2000);   // 忙着时又来一句「慢」：旧的那串收掉，不然它永远停不下来
   } else if (text.includes('问')) {
     asked = randomUUID();
     out({ type: 'control_request', request_id: asked, request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: '示例问题：选哪个？', header: '示例', multiSelect: false, options: [{ label: '甲', description: '第一个' }, { label: '乙', description: '第二个' }] }] } } });

@@ -74,6 +74,6 @@ test('清扫临时进程（runs.sweep）调用 busyOrWaiting 正确 await activi
     assert.equal((await box.activity.busyChats([])).has('catbox'), true, '传入实时 nodes 仍包含 claimed 任务');
   } finally {
     box.server.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

@@ -11,7 +11,8 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { agyScanner, claudeScanner } from '../lib/agent/phase.mjs';
 import { toolLabel } from '../lib/agent/transcript.mjs';
-import { claudeTaskRoots, cwdTable, processTable } from '../lib/os.mjs';
+import { claudeTaskRoots, cwdTable, IS_WIN, processRows, processTable } from '../lib/os.mjs';
+import { claudeDir as claudeHome } from '../lib/agent/dirs.mjs';
 
 const AGENT_BIN = /(?:^|\/)(claude|codex|agy|antigravity|goose|codebuddy|gemini|cursor-agent|copilot|kiro-cli|qoder)(?:\s|$)/;
 const AUX_PROC = /(?:playwright-mcp|mcp-server|@modelcontextprotocol|chrome-headless-shell|Google Chrome|catbox-run\.mjs|language_server|esbuild)/i;
@@ -35,7 +36,7 @@ const cut = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return 
 const encodeDir = d => d.replace(/[^A-Za-z0-9]/g, '-');
 // ps 的 etime：[[dd-]hh:]mm:ss → 毫秒
 const etimeMs = e => { const [d, rest] = e.includes('-') ? e.split('-') : ['0', e]; return (rest.split(':').map(Number).reduce((s, x) => s * 60 + x, 0) + Number(d) * 86400) * 1000; };
-const JOB_NAMES = { Bash: '后台命令', Monitor: '盯着', Workflow: '工作流' };
+const JOB_NAMES = { Bash: '后台命令', PowerShell: '后台命令', Monitor: '盯着', Workflow: '工作流' };
 
 // 命令行里交给它的那句话：跳过开关和开关的值，剩下的就是任务
 function taskOfCmd(cmd) {
@@ -136,6 +137,17 @@ async function followNow(cache, file, since, make) {
     return c.sc;
   } finally { await fh.close(); }
 }
+// 被停掉（TaskStop、用户按停）的子 Agent，Claude 不给 meta 写 finished，只在它记录末尾留一句「被打断」；之后又叫它接着做的，末尾就不是这句了
+export function interrupted(text) {
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let j; try { j = JSON.parse(lines[i]); } catch { continue; }
+    if (j?.type !== 'user' && j?.type !== 'assistant') continue;
+    const c = j.message?.content, first = typeof c === 'string' ? c : Array.isArray(c) && c.length === 1 ? c[0]?.text : '';
+    return j.type === 'user' && String(first || '').startsWith('[Request interrupted by user');
+  }
+  return false;
+}
 function lastStep(text) {
   const lines = text.split('\n').filter(Boolean).reverse();
   for (const l of lines) {
@@ -154,20 +166,25 @@ function lastStep(text) {
 // 拿不到子进程（cmds 为空值）或没有命令（Monitor 的 ws）时只能信记录
 export function running(job, cmds) {
   const cmd = job?.input?.command;
-  if (!Array.isArray(cmds) || typeof cmd !== 'string' || !['Bash', 'Monitor'].includes(job.name)) return true;
+  if (!Array.isArray(cmds) || typeof cmd !== 'string' || !['Bash', 'PowerShell', 'Monitor'].includes(job.name)) return true;
+  // Windows 的 PowerShell 工具：命令经环境变量传，命令行里只看得到它的输出文件；前台跑超时挪到后台的连这个也没有，只能信记录
+  if (job.name === 'PowerShell') return !job.input.run_in_background || cmds.some(c => c.includes(`${job.id}.output`));
   const first = cmd.split('\n').map(l => l.trim()).find(Boolean);
   if (!first) return true;
   const probe = first.slice(0, 80), quoted = first.replace(/'/g, "'\\''").slice(0, 80);
-  return cmds.some(c => c.includes(quoted) || c.includes(probe));
+  if (cmds.some(c => c.includes(quoted) || c.includes(probe))) return true;
+  // Windows 的命令行里引号、反斜杠多转一道：都去掉再比
+  const bare = t => t.replace(/[\\"'\s]+/g, ''), want = bare(probe);
+  return !!want && cmds.some(c => bare(c).includes(want));
 }
 
-export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), '.claude', 'projects'), agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'), now = Date.now, ps = processTable, cwdOf = cwdTable, phases = async () => new Map(), sessions = null, waits = async () => [] }) {
+export function createCluster({ tree, selfDir, claudeDir = path.join(claudeHome(), 'projects'), agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'), now = Date.now, ps = null, rowsOf = !ps && IS_WIN ? processRows : null, cwdOf = cwdTable, phases = async () => new Map(), sessions = null, waits = async () => [] }) {
   const chatServer = path.join(selfDir, 'chat-server.mjs');
   const real = p => realpath(p).catch(() => path.resolve(p));
   const followed = new Map();
 
   async function processes(byDir) {
-    const rows = (await ps()).split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter(Boolean)
+    const rows = (await (ps || processTable)()).split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter(Boolean)
       .map(m => ({ pid: +m[1], ppid: +m[2], etime: m[3], cmd: m[4] }));
     const server = rows.find(r => r.cmd.includes(chatServer));
     if (!server) return { agents: [], live: [], alive: new Set() };
@@ -226,6 +243,16 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
     return { agents: out, live, alive: new Set(talkOf.values()), bgProcs, cmdsByTalk };
   }
 
+  // Windows 查不到别的进程的工作目录，从进程树对不回是哪段对话：活着的对话照对话服务报的算，后台命令还在不在拿整张进程表核对。
+  // 查进程表要起 PowerShell，记录里真有后台任务才查，一次快照里共用一份；没拿到就报错，不当成后台没活
+  function reported(liveSessions, nodes) {
+    if (!liveSessions) throw new Error('对话清单没拿到');
+    const ids = new Set(nodes.map(n => n.id)), mine = liveSessions.filter(s => ids.has(s.id));
+    let table = null;
+    const cmds = () => (table ||= rowsOf().then(rows => { if (!rows.length) throw new Error('进程表没拿到'); return rows.map(r => r.cmd); }));
+    return { agents: [], alive: new Set(mine.map(s => s.id)), live: mine.filter(s => s.agent === 'claude' && s.native).map(s => ({ talk: s.id, sid: s.native, startedAt: Number(s.startedAt) || 0, cmds })) };
+  }
+
   // 活着的对话挂着的后台任务：读它那份 Claude 记录的尾部
   async function jobs(live, nodes) {
     const out = [];
@@ -239,9 +266,10 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
       // 输出文件：回话里写了的照写；Monitor 这类没写的，到同一个任务目录里按编号找
       const dirs = [...new Set([...list.filter(j => j.out).map(j => path.dirname(j.out)), ...claudeTaskRoots().map(r => path.join(r, encodeDir(n.dir), sid, 'tasks'))])];
       const outOf = async j => { if (j.out) return j.out; for (const d of dirs) { const f = path.join(d, `${j.id}.output`); if (await stat(f).catch(() => null)) return f; } return ''; };
+      const have = typeof cmds === 'function' ? (list.length ? await cmds() : null) : cmds;
       for (const j of list) {
         if (j.name === 'Agent' || j.name === 'Task') continue; // 后台子 Agent 在上面按 subagents 记录列了
-        if (!running(j, cmds)) continue;
+        if (!running(j, have)) continue;
         const i = j.input || {};
         out.push({ id: `j${j.id}`, kind: 'job', parent: talk, talk, name: JOB_NAMES[j.name] || j.name, task: cut(i.description || i.command || toolLabel(j.name, i), 60), phase: 'run', at: j.at, out: await outOf(j) });
       }
@@ -257,8 +285,9 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
     const since = new Map(live.map(l => [l.sid, l.startedAt]));
     for (const n of nodes) {
       if (!n.dir) continue;
-      const base = path.join(claudeDir, encodeDir(n.dir));
-      for (const sess of await readdir(base).catch(() => [])) {
+      // 记录按真实路径归目录，对话目录经软链时两个名字都看
+      const bases = [...new Set([await real(n.dir), n.dir].map(d => path.join(claudeDir, encodeDir(d))))];
+      for (const [base, sess] of (await Promise.all(bases.map(async b => (await readdir(b).catch(() => [])).map(x => [b, x])))).flat()) {
         const dir = path.join(base, sess, 'subagents');
         for (const f of (await readdir(dir).catch(() => [])).filter(x => x.endsWith('.jsonl'))) {
           const file = path.join(dir, f), st = await stat(file).catch(() => null);
@@ -268,7 +297,9 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
           let meta = {};
           try { meta = JSON.parse(await readFile(file.replace(/\.jsonl$/, '.meta.json'), 'utf8').catch(() => '{}')) || {}; } catch { meta = {}; }
           if (meta.finished) continue;
-          out.push({ id: `s${f.replace(/^agent-|\.jsonl$/g, '')}`, kind: 'agent', parent: n.id, talk: n.id, agent: 'claude', name: meta.agentType || '子 Agent', task: cut(meta.description, 60), step: lastStep(await tail(file)), model: meta.model || '', phase: 'run', at: st.mtimeMs, file });
+          const end = await tail(file);
+          if (interrupted(end)) continue;
+          out.push({ id: `s${f.replace(/^agent-|\.jsonl$/g, '')}`, kind: 'agent', parent: n.id, talk: n.id, agent: 'claude', name: meta.agentType || '子 Agent', task: cut(meta.description, 60), step: lastStep(end), model: meta.model || '', phase: 'run', at: st.mtimeMs, file });
         }
       }
     }
@@ -326,10 +357,11 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
     const nodes = scope === 'catbox' ? all : all.filter(n => n.id === scope || n.id.startsWith(`${scope}.`));
     const byDir = new Map();
     for (const n of nodes) if (n.dir) byDir.set(await real(n.dir), n.id);
-    const [procRes, liveSessions] = await Promise.all([
-      processes(byDir),
-      sessions ? sessions().catch(() => []) : Promise.resolve([]),
+    const [got, listed] = await Promise.all([
+      rowsOf ? null : processes(byDir),
+      sessions ? sessions().catch(() => null) : [],
     ]);
+    const procRes = got || reported(listed, nodes), liveSessions = listed || [];
     const { agents: procs, live, alive, bgProcs = [], cmdsByTalk = new Map() } = procRes;
     const [subs, claudeJobs, agyItems] = await Promise.all([subagents(nodes, live), jobs(live, nodes), agyJobs(liveSessions, nodes, alive, cmdsByTalk)]);
     const hasTrackedJob = new Set([...claudeJobs, ...agyItems].filter(x => x.kind === 'job').map(x => x.talk));
@@ -352,7 +384,7 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(homedir(), 
     if (!sessions) return out;
     const [nodes, liveSessions] = await Promise.all([
       tree.nodes().then(ns => ns.filter(n => !n.missing)).catch(() => []),
-      sessions().catch(() => []),
+      sessions().then(l => l || [], () => []),
     ]);
     const allowed = new Set(nodes.map(n => n.id));
     for (const s of liveSessions) {

@@ -35,5 +35,5 @@ test('Token 页：999 600 写 1.00M 不写 1000K；读不到时说没连上，�
     // 旧页面上环形图也有「暂无数据」的空块：等整页换成没连上那一句再比
     await page.waitForFunction(() => [...document.querySelectorAll('#body .empty')].some(e => e.textContent === '没连上，稍后再试'), null, { timeout: 5000 }).catch(() => {});
     assert.deepEqual(await page.$$eval('#body .empty', l => l.map(e => e.textContent)), ['没连上，稍后再试']);
-  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

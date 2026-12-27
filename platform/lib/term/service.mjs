@@ -5,6 +5,7 @@
 // 单独一个进程：和主服务互不拖累（重启主服务不打断对话）。只听 127.0.0.1，要口令（运行目录 term.json，只有本人读得到）。
 // 这个进程要由CatBox应用带起来（scripts/start.sh）：macOS 的“辅助功能”“屏幕录制”权限是按“谁带起来的”算的，
 // 从别的程序里起它，里面的 Agent 操作电脑的权限就算到那个程序头上（实测）。
+import { isolated, isolateLine, isolationEnv } from '../agent-isolate.mjs';
 import { agentPath, lockEnv } from '../agent/proc.mjs';
 import http from 'node:http';
 import { execFile, spawn } from 'node:child_process';
@@ -19,8 +20,11 @@ import path from 'node:path';
 import { readJson, writeJson } from '../agent/jsonfile.mjs';
 import { hasPty, interactiveShell, toJpeg, withPath } from '../os.mjs';
 import { createAgentHost } from '../agent/host.mjs';
+import { explainError } from '../agent/plain.mjs';
+import { NAMES } from '../agent/session.mjs';
 import { etagOf, sameTag } from '../slim.mjs';
 import { createVoiceTranscriber } from './voice.mjs';
+import { loginEnv, resetLogin, sessionVar } from '../login-env.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FILES = { '/term': ['term.html', 'text/html; charset=utf-8'], '/chat': ['../agent/chat.html', 'text/html; charset=utf-8'], '/chat.js': ['../agent/chat.js', 'text/javascript; charset=utf-8'], '/chat.css': ['../agent/chat.css', 'text/css; charset=utf-8'], '/term.js': ['term.js', 'text/javascript; charset=utf-8'], '/term.css': ['term.css', 'text/css; charset=utf-8'], '/vendor/xterm.js': ['vendor/xterm.js', 'text/javascript; charset=utf-8'], '/vendor/xterm.css': ['vendor/xterm.css', 'text/css; charset=utf-8'] };
@@ -55,10 +59,10 @@ const apiOf = base => `http://127.0.0.1:${base.CATBOX_PORT || 4500}`;
 export function sessionEnv(base, extra) {
   const env = {};
   for (const [k, v] of Object.entries(base)) {
-    if (/^(CLAUDE|ANTHROPIC)_/.test(k) || ['CLAUDECODE', 'AI_AGENT', 'BAGGAGE', 'CLAUDE_PID', 'ELECTRON_RUN_AS_NODE'].includes(k) || INSTANCE_ENV.test(k)) continue;
+    if (sessionVar(k) || ['CLAUDECODE', 'AI_AGENT', 'BAGGAGE', 'CLAUDE_PID', 'ELECTRON_RUN_AS_NODE'].includes(k) || INSTANCE_ENV.test(k)) continue;
     env[k] = v;
   }
-  return { ...withPath(env, { first: agentPath(base) }), CATBOX_API: apiOf(base), ...lockEnv(base), TERM: 'xterm-256color', LANG: env.LANG || 'zh_CN.UTF-8', LC_CTYPE: env.LC_CTYPE || 'zh_CN.UTF-8', ...extra };
+  return { ...loginEnv(withPath(env, { first: agentPath(base) })), CATBOX_API: apiOf(base), ...lockEnv(base), ...isolationEnv(base), TERM: 'xterm-256color', LANG: env.LANG || 'zh_CN.UTF-8', LC_CTYPE: env.LC_CTYPE || 'zh_CN.UTF-8', ...extra };
 }
 
 // 用的一方交进来：idOk 认一条的编号；resolve(id) 回这一条在哪个目录、开起来打什么命令；onNative 对话里新开了一段时报一声；uploadDir(cwd) 贴进来的文件存哪（回空存运行目录）
@@ -77,15 +81,15 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
   const file = path.join(runtimeDir, 'term.json');
   const saved = await readJson(file, {});
   const token = /^[0-9a-f]{32,}$/.test(saved.token || '') ? saved.token : randomBytes(24).toString('hex');
-  const sessions = new Map(), fails = new Map();
+  const sessions = new Map(), fails = new Map(), whys = new Map();   // whys：上一次没起来的原因
   // 对话（不是终端）的会话：见 platform/agent/host.mjs。一条要么是终端、要么是对话
-  const agents = createAgentHost({ runtimeDir, archiveDir, onNative, onLimit, stillWaiting, ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
+  const agents = createAgentHost({ runtimeDir, archiveDir, onNative, onLimit, stillWaiting, refresh: id => resolve(id), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
   const ptyOpen = id => { const s = sessions.get(id); return !!s && !s.exited; };
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
   // 替人打的话命令一结束就露出 shell 提示符，页面上的鼠标位置码还会混进命令里。命令结束会话就结束，页面自己再接（见 /api/open）。
   function open(id, cwd, command, cols = 100, rows = 30, more = {}) {
-    const child = spawn(python, [bridge, String(cols), String(rows), ...shell, '-c', command], { cwd, env: sessionEnv(process.env, { ...more, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: cwd }), stdio: ['pipe', 'pipe', 'ignore', 'pipe'] });
+    const child = spawn(python, [bridge, String(cols), String(rows), ...shell, '-c', isolated(process.env) ? isolateLine(command) : command], { cwd, env: sessionEnv(process.env, { ...more, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: cwd }), stdio: ['pipe', 'pipe', 'ignore', 'pipe'] });
     const s = { id, cwd, child, chunks: [], size: 0, clients: new Set(), cols, rows, exited: false, startedAt: Date.now(), activeAt: Date.now(), outAt: 0, quiet: Date.now() + 20000, calm: 0 };
     // outAt：最近一次“有新东西”的时间，剪辑页左栏的黄点按它亮（黄点表示有新东西，不是会话开着）。
     // 刚开会话（接上对话时整段重画）、窗口改大小（程序整屏重画）、终端只报了焦点或鼠标（切到这一页、点一下、滚一下，程序跟着重画）之后几秒的输出不算新东西。
@@ -227,7 +231,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
       res.end(body);
     };
     let url;
-    try { url = new URL(req.url || '/', 'http://127.0.0.1'); } catch { return send(400, { error: '请求格式不正确' }); }
+    try { url = new URL(String(req.url || '/').startsWith('/') ? `http://127.0.0.1${req.url}` : req.url); } catch { return send(400, { error: '请求格式不正确' }); }
     try {
       // 只认本机地址（挡住别的网站借域名解析绕进来）；改东西的请求只认自己这个来源发的
       const actual = server.address().port;
@@ -272,11 +276,13 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         const j = await readJsonBody(req, 4096);
         const targetId = String(j.id ?? url.searchParams.get('id') ?? '');
         const reason = String(j.reason || '').slice(0, 120);
+        const tell = String(j.tell || '').slice(0, 500);
         if (targetId) {
           if (!idOk(targetId)) return send(400, { error: '编号不对' });
-          return send(200, { ok: true, ...agents.reload(targetId, reason) });
+          return send(200, { ok: true, ...agents.reload(targetId, reason, tell) });
         }
-        return send(200, { ok: true, ...agents.reloadAll({ agent: String(j.agent || ''), reason }) });
+        resetLogin();
+        return send(200, { ok: true, ...agents.reloadAll({ agent: String(j.agent || ''), reason, tell }) });
       }
 
       const id = url.searchParams.get('id') ?? '';
@@ -289,11 +295,12 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         const had = chat ? agents.get(id) : sessions.get(id);
         // 终端页来开、这一条却是对话：叫它跳到对话页（终端页开着时别人换成了对话）
         if (chat && size.page === 'term') return send(409, { chat: true });
-        if (chat && had && had.phase !== 'gone') return send(200, { id, kind: 'chat', startedAt: had.startedAt, warming: !!had.warming, cached: had.cachedCount || 0 });
+        // 还在起的：不是界面接上（bg）的要等它真起来，起不来得让调用方知道（换 Agent 靠这个退回原来的）
+        if (chat && had && had.phase !== 'gone' && (size.bg || !had.warming)) return send(200, { id, kind: 'chat', startedAt: had.startedAt, warming: !!had.warming, cached: had.cachedCount || 0 });
         if (!chat && had && !had.exited) return send(200, { id, kind: 'term', startedAt: had.startedAt });
         // 两分钟里起来就结束了三次：不再自己重开，页面上让人点「再试一次」（retry）
         if (size.retry) fails.delete(id);
-        if ((fails.get(id) || []).filter(t => Date.now() - t < 120000).length >= 3) return send(503, { stuck: true });
+        if ((fails.get(id) || []).filter(t => Date.now() - t < 120000).length >= 3) return send(503, { stuck: true, why: whys.get(id) || '' });
         const where = await resolve(id);
         if (!where) return send(404, { error: '清单里没有这一条' });
         // 这段对话刚刚还在 Claude 应用里聊着：同一段对话不能两边同时聊，等人点「接过来」（take）再接
@@ -304,7 +311,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
           else {
             if (ptyOpen(id)) close(id);
             try { const s = await agents.open(id, where, { background: !!size.bg }); return send(200, { id, kind: 'chat', startedAt: s.startedAt, warming: !!s.warming, cached: s.cachedCount || 0 }); }
-            catch (e) { fails.set(id, [...(fails.get(id) || []).filter(t => Date.now() - t < 120000), Date.now()]); return send(502, { error: String(e?.message || e).slice(0, 300) }); }
+            catch (e) { fails.set(id, [...(fails.get(id) || []).filter(t => Date.now() - t < 120000), Date.now()]); whys.set(id, explainError(e?.message || e, { agent: NAMES[where.spec.agent] || where.spec.agent })); return send(502, { error: String(e?.message || e).slice(0, 300), why: whys.get(id) }); }
           }
           if (size.page === 'chat') return send(409, { term: true });
         }

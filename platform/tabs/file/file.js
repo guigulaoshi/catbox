@@ -52,8 +52,17 @@ function renderCode(text, ext, lines) {
   return wrap;
 }
 
+// 网页只在系统浏览器里开（core/out-pages.mjs）：交给外壳；没有外壳时自己开新标签页
+const IS_PAGE = p => /\.html?$/i.test(p.replace(/#.*$/, '')) && !/#L\d+(?:-L?\d+)?$/i.test(p);
+function openOut(p, out = true) {
+  if (window.parent !== window) window.parent.postMessage({ catbox: 'popup', out, title: p.split(/[\\/]/).pop(), url: `/raw/catbox/tabs/file/index.html?path=${encodeURIComponent(p)}` }, '*');
+  else window.open(`/api/page/go?path=${encodeURIComponent(p)}`, '_blank', 'noopener');
+}
+$('out').onclick = () => openOut(curPath.replace(/#L\d+(?:-L?\d+)?$/i, ''));
+
 async function openFile(filePath) {
   curPath = filePath;
+  $('out').hidden = true;
   const cleanDisplay = filePath.replace(/#.*$/, '');
   $('path').textContent = cleanDisplay;
   $('path').title = cleanDisplay;
@@ -79,10 +88,12 @@ async function openFile(filePath) {
   if (!res.ok || !j) { box.replaceChildren(el('div', 'blank', '没连上，稍后再试')); return; }
   $('path').textContent = j.path;
   $('path').title = j.path;
+  $('out').hidden = !/^\.html?$/.test(j.ext || '');
   if (j.kind === 'image') {
     const wrap = el('div', 'picwrap');
     const img = document.createElement('img');
     img.src = j.rawUrl; img.alt = j.name;
+    img.onerror = () => { if (curPath === filePath) box.replaceChildren(el('div', 'blank', '这张图打不开')); };
     wrap.append(img);
     box.replaceChildren(wrap);
     return;
@@ -121,7 +132,8 @@ async function openFile(filePath) {
         a.onclick = e => {
           e.preventDefault();
           const next = resolveRel(j.dir || '', h);
-          if (next) void openFile(next);
+          if (next && IS_PAGE(next)) openOut(next, false);   // 是不是对话目录里的由外壳判断
+          else if (next) void openFile(next);
         };
       }
     }

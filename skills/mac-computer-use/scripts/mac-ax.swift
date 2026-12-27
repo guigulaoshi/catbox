@@ -565,7 +565,8 @@ func resolveElement(
                 }
             }
             let fresh = collectTree(root: root, includeAll: true, maxDepth: defaultMaxDepth, maxNodes: 500, filterText: nil)
-            if let matched = fresh.first(where: {
+            // 名字和编号都空的认不出是哪一个，不随手拿第一个同类的
+            if !(cached.label.isEmpty && cached.identifier.isEmpty), let matched = fresh.first(where: {
                 $0.role == cached.role && $0.label == cached.label && $0.identifier == cached.identifier
             }), let el = elementAtPath(root: root, path: matched.path) {
                 return (el, matched)
@@ -704,7 +705,7 @@ func performSet(element: AXUIElement, info: NodeInfo, value: String) -> (ok: Boo
     let err2 = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, value as CFTypeRef)
     if err2 == .success {
         let readBack = axString(element, kAXValueAttribute)
-        if isSecure || readBack == value || readBack.contains(value) {
+        if isSecure || readBack == value {
             return (true, "set \(info.uid) \(info.shortRole) \"\(escapeInline(info.label))\" via AXSelectedText (verified, clipboard untouched)")
         }
     }
@@ -885,16 +886,22 @@ func runVisionOCR(image: CGImage, coordinateSpace: CGRect, languages: [String]) 
     try handler.perform([request])
     if let err = ocrError { throw err }
 
-    items.sort { a, b in
-        if abs(a.frame.y - b.frame.y) > 10 { return a.frame.y < b.frame.y }
-        return a.frame.x < b.frame.x
+    // 先按上下排，高度差 10 以内的算一行，行内按左右排（直接带容差比较不成序）
+    items.sort { $0.frame.y < $1.frame.y }
+    var start = 0
+    while start < items.count {
+        var next = start + 1
+        while next < items.count && items[next].frame.y - items[start].frame.y <= 10 { next += 1 }
+        items[start..<next].sort { $0.frame.x < $1.frame.x }
+        start = next
     }
     return items.enumerated().map { idx, it in
         OCRItem(uid: "@o\(idx + 1)", text: it.text, confidence: it.confidence, frame: it.frame)
     }
 }
 
-func saveCGImage(_ image: CGImage, toPath: String, maxDim: Int?) throws {
+@discardableResult
+func saveCGImage(_ image: CGImage, toPath: String, maxDim: Int?) throws -> (Int, Int) {
     var outImg = image
     if let limit = maxDim, limit > 0 {
         let maxSide = max(image.width, image.height)
@@ -931,6 +938,7 @@ func saveCGImage(_ image: CGImage, toPath: String, maxDim: Int?) throws {
     if !CGImageDestinationFinalize(dest) {
         throw NSError(domain: "mac-ax", code: 4, userInfo: [NSLocalizedDescriptionKey: "failed to write image to \(toPath)"])
     }
+    return (outImg.width, outImg.height)
 }
 
 // MARK: - CLI Argument Parser
@@ -948,6 +956,7 @@ func parseArgs(_ raw: [String], valueOptions: Set<String>) -> ParsedArgs {
     var i = 0
     while i < raw.count {
         let arg = raw[i]
+        if arg == "--" { pos.append(contentsOf: raw[(i + 1)...]); break }   // 后面的原样当内容（以 -- 开头的文字）
         if arg.hasPrefix("--") {
             if let eq = arg.firstIndex(of: "=") {
                 let k = String(arg[..<eq])
@@ -1085,7 +1094,7 @@ struct MacAXCLI {
 
             if prompt {
                 if wantAX && !axOK {
-                    print("hint: 已自动将「\(hostLabel)」登记进系统设置列表，请直接在打开的「辅助功能」里拨开开关（无需手动点 + 找应用）")
+                    print("hint: 已自动将「\(hostLabel)」登记进系统设置列表，请在「系统设置 › 隐私与安全性 › 辅助功能」里拨开开关（无需手动点 + 找应用）")
                 }
                 if wantScreen && !screenOK {
                     if wantAX && !axOK {
@@ -1384,6 +1393,9 @@ struct MacAXCLI {
                         nodes: prev.nodes,
                         ocr: ocrItems
                     ))
+                } else {
+                    // 没跑过快照也记下这批，按 @oN 操作时读得到（窗口记 -1：不拿它做差异）
+                    saveRefCache(RefCache(pid: app.processIdentifier, appName: app.localizedName ?? "", windowIndex: -1, windowTitle: prefTitle ?? "", updatedAt: Date().timeIntervalSince1970, nodes: [], ocr: ocrItems))
                 }
                 if parsed.flags.contains("--json") {
                     let enc = JSONEncoder()
@@ -1459,9 +1471,9 @@ struct MacAXCLI {
             let maxDim = Int(parsed.options["--max-dim"] ?? "")
             do {
                 let (img, frame) = try await captureAppWindowImage(pid: app.processIdentifier, preferredTitle: prefTitle, preferredFrame: prefFrame)
-                try saveCGImage(img, toPath: outPath, maxDim: maxDim)
+                let size = try saveCGImage(img, toPath: outPath, maxDim: maxDim)
                 let fbox = RectBox(x: Int(frame.origin.x), y: Int(frame.origin.y), w: Int(frame.width), h: Int(frame.height))
-                print("ok: saved \(outPath) (\(img.width)x\(img.height) px, window [\(fbox.short)])")
+                print("ok: saved \(outPath) (\(size.0)x\(size.1) px, window [\(fbox.short)])")
                 exit(0)
             } catch {
                 stderrPrint("error: \(error.localizedDescription)")
@@ -1498,7 +1510,7 @@ struct MacAXCLI {
                 exit(1)
             }
 
-            var lastNodes = loadRefCache(pid: app.processIdentifier)?.nodes ?? []
+            var lastNodes = loadRefCache(pid: app.processIdentifier).flatMap { $0.windowIndex == win.index ? $0.nodes : nil } ?? []
             for (idx, step) in steps.enumerated() {
                 let op = step.op.lowercased()
                 switch op {

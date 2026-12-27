@@ -17,7 +17,7 @@ test('screen-overlay：纯函数解析锁持有者、右上角定位与中英文
     const res = await lockResources({ home: top, adb: async () => [] });
     assert.ok(res.some(r => r.name === 'screen' && r.label === '电脑屏幕'), '独享资源清单包含电脑屏幕 screen');
   } finally {
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 
   assert.equal(pickScreenHolder({ locks: [{ name: 'chrome', holder: { chat: 'a', what: 'x' } }] }), null);
@@ -90,7 +90,7 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
     removeListener() {},
   };
 
-  const ctl = startScreenOverlay({ home: base, BrowserWindow: FakeBrowserWindow, screen: fakeScreen, headless: false, isRemote: () => false, isMac: true });
+  const ctl = startScreenOverlay({ home: base, BrowserWindow: FakeBrowserWindow, screen: fakeScreen, headless: false, isRemote: () => false });
   try {
     await ctl.sync();
     assert.equal(instances.length, 0, '无 screen 锁时不创建浮窗');
@@ -110,10 +110,10 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
     assert.equal(w.showInactiveCount, 1, '使用 showInactive 不抢前台焦点');
     assert.equal(w.opts.focusable, false, '浮窗不可聚焦');
     assert.equal(w.opts.skipTaskbar, true, '不占任务栏/程序坞');
-    assert.equal(w.opts.type, 'panel', 'macOS 浮窗使用 panel，避免干扰主应用窗口层级');
+    assert.equal(w.opts.type, process.platform === 'darwin' ? 'panel' : undefined, 'macOS 浮窗使用 panel，避免干扰主应用窗口层级');
     assert.equal(w.ignoreMouse?.flag, true, '浮窗鼠标穿透，不挡点击');
     assert.equal(w.alwaysOnTop?.flag, true, '浮窗始终置顶');
-    assert.deepEqual(w.allWorkspaces, { flag: true, opts: { visibleOnFullScreen: true, skipTransformProcessType: true } }, 'macOS 必须传 skipTransformProcessType: true，禁止把主应用降级为 Accessory 导致全屏菜单栏/Dock 卡死');
+    assert.deepEqual(w.allWorkspaces, process.platform === 'darwin' ? { flag: true, opts: { visibleOnFullScreen: true, skipTransformProcessType: true } } : false, 'macOS 必须传 skipTransformProcessType: true，禁止把主应用降级为 Accessory 导致全屏菜单栏/Dock 卡死');
     const decoded = decodeURIComponent(w.lastUrl);
     assert.match(decoded, /请勿操作键鼠/);
     assert.match(decoded, /示例对话/);
@@ -133,4 +133,46 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('screen-overlay：放锁后旧的一次回得晚不再把浮窗亮出来；正在退出不新开窗口', async t => {
+  const made = [];
+  class Win {
+    constructor() { made.push(this); this.visible = false; }
+    on() {} setIgnoreMouseEvents() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} setBounds() {} destroy() {}
+    isDestroyed() { return false; } isVisible() { return this.visible; }
+    showInactive() { this.visible = true; } hide() { this.visible = false; }
+    async loadURL() {}
+  }
+  const screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1000, height: 800 } }), on() {}, removeListener() {} };
+  const held = { locks: [{ name: 'screen', holder: { chat: '', what: 'x' } }] };
+  let answers = [], calls = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!String(url).endsWith('api/locks')) return { ok: false };
+    calls++;
+    const body = await answers.shift();
+    return { ok: true, json: async () => body };
+  });
+  // 轮询定时器是假的、事件订阅连不上：问几次全由这里叫
+  const start = () => startScreenOverlay({ home: 'http://x/', BrowserWindow: Win, screen });
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+
+  const slow = Promise.withResolvers();
+  answers = [slow.promise, { locks: [] }, { locks: [] }];
+  const ov = start();                  // 起来就问一次（慢的那次，锁还占着）
+  const second = ov.sync();            // 这时锁已经放了
+  slow.resolve(held);
+  await second;
+  assert.equal(made.at(-1)?.visible ?? false, false);
+  ov.stop();
+
+  const late = Promise.withResolvers();
+  answers = [late.promise];
+  made.length = 0;
+  const ov2 = start();
+  const run = ov2.sync();
+  ov2.stop();
+  late.resolve(held);
+  await run;
+  assert.equal(made.length, 0);
 });

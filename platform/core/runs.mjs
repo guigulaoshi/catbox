@@ -185,6 +185,8 @@ export function createRuns({
     const had = Object.values(runs).find(r => r.pid === pid);
     if (had) return had;
     const row = (await rows()).find(r => r.pid === pid);
+    // 系统自带的程序不认领：认了就会跟着对话一起收掉（端口上查到的进程号可能是系统服务）
+    if (row && systemProgram(row.cmd.split(/\s+/)[0])) throw new Error(`进程 ${pid} 是系统自带的程序，不认领`);
     const id = `r${now().toString(36)}${randomBytes(2).toString('hex')}`;
     runs[id] = { id, from: String(from), name: String(name || row?.cmd.slice(0, 40) || pid), command: row?.cmd || '', cwd: (await cwds([pid])).get(pid) || '', port: 0, pid, idle: Math.max(0, Number(idle ?? IDLE_MIN)), at: now(), reg: Date.now(), adopted: true };
     await writeJson(book, runs);

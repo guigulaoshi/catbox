@@ -54,8 +54,8 @@ description: 把 CatBox 的平台、某个模板（Template）或全局技能（
    - 有服务的给出独立启动方式（`--dir <项目目录> --port <端口>`），不依赖平台 `4500` 的接口，自带语言文件。
    - 脚本的「是不是直接运行」判断要用真实路径：`import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href`。技能常被软链进 `~/.claude/skills/`，用 `path.resolve(argv[1])` 比较会静默什么都不做。
    - 生成的静态页如果要双击 `file://` 打开，构建后把 `<script type="module" crossorigin src>` 和 `crossorigin` 样式内联进页面，否则浏览器会拦掉，页面一片空白。
-5. **兼容代码单独放**：为别的 Agent App 写的东西只放模板的 `compat/`（做法照平台 `AGENTS.md`「兼容代码单独放」，样板是 `templates/vibecut/compat/`），核心代码不为某一家改。
-6. **第一步打开界面**：每个模板的界面是它的精华。`SKILL.md` 第一个 `##` 小节写「第一步：打开「<页签>」页（每次都做）」，分两条，照平台 `AGENTS.md`「模板一律打开自己的界面」：
+5. **兼容代码单独放**：为别的 Agent App 写的东西只放模板的 `compat/`（做法照 `platform/docs/templates.md`「兼容代码单独放」，样板是 `templates/vibecut/compat/`），核心代码不为某一家改。
+6. **第一步打开界面**：每个模板的界面是它的精华。`SKILL.md` 第一个 `##` 小节写「第一步：打开「<页签>」页（每次都做）」，分两条，照 `platform/docs/templates.md`「模板一律打开自己的界面」：
    - CatBox：切到右栏对应页签。写明判断方法：只有系统提示里写明在 CatBox 工作台的对话里才算；项目文件夹叫 CatBox、本机开着 CatBox 服务都不算，否则别的 App 里的 Agent 会以为在 CatBox 里而跳过打开界面。
    - 别的 Agent App：跑 `compat/open-ui.mjs`（一条命令起好界面并打印各家打开方法）；各家怎么开到侧边栏、预览或浏览器（Claude 桌面 App 的 `launch.json` 与 `preview_start`、豆包的 `present_files` 等）写在 `compat/README.md` 和 `open-ui.mjs` 里，不写进 `SKILL.md`。静态页也走本机服务，别直接开 `file://`。
    简介（frontmatter `description`）里也写一句「第一步永远是把某页打开给用户看」。平台测试 `platform/test/template-ui-first.test.mjs` 会拦下没写的模板。
@@ -100,6 +100,7 @@ node platform/bin/release.mjs                 # 本机导出克隆（runtime/oss
 node platform/bin/release.mjs export          # 锁住 main 现在的提交，在独立工作树里导进 runtime/oss/<仓库> 并跑完整导出测试（第 4 步，含 Windows 实机自测）
 node platform/bin/release.mjs publish         # 只列要发哪些仓库、什么版本和各自的发版说明
 node platform/bin/release.mjs publish --yes   # 提交、先合线上的改动、打附注标签、推送、核对标签、建 Release（猫窝仓库自动附带零依赖桌面发行版 CatBox-macOS-arm64.dmg / CatBox-Windows-x64.zip 与正式签名 CatBox.apk），再从 GitHub 全新克隆复查
+node platform/bin/release.mjs abort           # 放弃没发完的这一版（某步一直失败时）：只改本机状态，不推送、不删线上东西；之后重新 export
 ```
 
 1. **导出**：跑 `export`。导出测试的「Windows 实机自测」一步连的是这台机器 `runtime/release/windows.json` 里写的电脑（`{ "ssh": "用户@地址", "key": "私钥路径" }`，那台开 OpenSSH 服务、公钥放进 `administrators_authorized_keys`）；没配就跳过并提示；有 Windows 电脑就配上，每次导出都在上面跑，Windows 上过了再推，不靠推上去等 CI。没全过的回源码修、合回 `main`，再把修复补到锁定的提交上（在锁定提交上 `cherry-pick` 修复，`export --at <补好的提交>`），不换成更新的 `main`。逐文件审查只是兜底：脚本查得出的不靠它。

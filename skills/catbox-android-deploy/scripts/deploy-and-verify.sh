@@ -67,6 +67,8 @@ for dev in $devs; do
     const ws = new WebSocket(wsUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
     let seq = 0; const pending = new Map();
+    // 验到一半 App 崩了、连接断了：在等的要报错，不然 node 没事可做、以退出码 0 走掉，当成验过了
+    ws.onclose = () => { for (const p of pending.values()) p.rej(new Error("调试连接断开")); pending.clear(); };
     ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } };
     const send = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params })); });
 

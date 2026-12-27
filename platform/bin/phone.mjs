@@ -69,7 +69,7 @@ if (!apk) {
 }
 
 // 装（同一把钥匙签的直接覆盖升级，配对还在）
-const inst = await withLock(`adb:${serial}`, '装安卓 App', () => run(adb, ['-s', serial, 'install', '-r', apk]));
+const inst = await withLock(`adb:${serial}`, '装安卓 App', () => run(adb, ['-s', serial, 'install', '-r', apk])).catch(e => fail(e.message, 75));
 if (!inst.ok || !/Success/.test(inst.out + inst.err)) {
   const why = inst.out + inst.err;
   if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match/i.test(why)) fail(`手机上已经有一个签名不同的猫窝 App。先卸掉它再装（配对要重新来）：\n  adb -s ${serial} uninstall ${APP}`);

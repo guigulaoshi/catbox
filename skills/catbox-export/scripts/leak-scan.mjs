@@ -18,7 +18,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--min') opt.min = Number(args[++i]) || 4;
   else if (!target) target = a;
 }
-if (!target) { console.error('用法：node leak-scan.mjs <导出目录> --words <私人词.txt> [--corpus <目录>]... [--dict <文件>]... [--ignore <文件>]'); process.exit(2); }
+if (!target || !opt.words.length) { console.error('用法：node leak-scan.mjs <导出目录> --words <私人词.txt> [--corpus <目录>]... [--dict <文件>]... [--ignore <文件>]'); process.exit(2); }
 
 const SKIP = new Set(['.git', 'node_modules', '.cache', 'dist', 'build', '.next', '.venv', '__pycache__']);
 const DOC = /\.(md|txt|srt|vtt|html?|csv|json)$/i, CORPUS_SKIP = new Set([...SKIP, 'history', '.local', 'logs', 'tmp']);

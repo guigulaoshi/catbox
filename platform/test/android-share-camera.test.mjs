@@ -30,6 +30,7 @@ test('安卓壳清单与原生源码：声明系统分享入口、ShareFiles Pro
   assert.match(mainJava, /"camera\.capture"/, '通用桥暴露 camera.capture');
   assert.match(mainJava, /EXTRA_INITIAL_INTENTS/, '文件选择器支持同时拉起系统相机拍照');
   const share = mainJava.slice(mainJava.indexOf('private void acceptShareIntent'), mainJava.indexOf('private String queryDisplayName'));
+  assert.match(share, /if \(!"content"\.equals\(u\.getScheme\(\)\)\) continue;/, '别的 App 给的 file:// 不读');
   assert.match(share, /Math\.min\(maxEach, room\)/, '分享进来的合计也有上限');
   assert.match(share, /catch \(Exception \| OutOfMemoryError e\) \{ skipped\.add\(name\); \}/, '内存不够、读不了的算没带上，不闪退');
   assert.doesNotMatch(share, /if \([^)]*(?:tooBig|in == null|files\.length\(\) >= 10)[^)]*\) continue;/, '没带上的都记下来');
@@ -85,4 +86,13 @@ test('对话页接收系统分享：incoming-share 送入文字与图片附件�
     await page.close();
     srv.server.closeAllConnections?.(); srv.server.close();
   }
+});
+
+test('安卓通用桥：不带配对钥匙只能读几样无害状态、设外观；页面只拿得到一个桥对象、三个方法', async () => {
+  const java = await (await import('node:fs/promises')).readFile(new URL('../android/src/local/catbox/workbench/MainActivity.java', import.meta.url), 'utf8');
+  const body = java.slice(java.indexOf('private JSONObject dispatchBridge('));
+  const open = [...body.slice(0, body.indexOf('if (!keyOk(k))')).matchAll(/case "([\w.]+)"/g)].map(m => m[1]);
+  assert.deepEqual(open.sort(), ['app.info', 'notify.state', 'permission.check', 'ui.setTheme', 'update.state', 'web.debugGet']);
+  assert.equal(java.match(/@JavascriptInterface/g).length, 3);
+  assert.equal(java.match(/addJavascriptInterface\(/g).length, 1);
 });

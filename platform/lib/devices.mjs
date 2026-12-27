@@ -152,8 +152,11 @@ export function createDevices({ file, now = Date.now, onChange = null, onCode = 
   }
   async function pairPassword(input, name, opts) {
     const t = now();
-    if (pwLockedUntil > t) return { ok: false, locked: true, retryAfter: Math.ceil((pwLockedUntil - t) / 1000) };
+    const locked = () => (pwLockedUntil > t ? { ok: false, locked: true, retryAfter: Math.ceil((pwLockedUntil - t) / 1000) } : null);
+    if (locked()) return locked();
     const info = await webInfo();
+    // 读设置的工夫里同时来的别的尝试可能已经把次数用完：再看一次，不然一次并发发多少个就能试多少个
+    if (locked()) return locked();
     if (!info.enabled || !info.password) return { ok: false };
     const a = sha(normPw(input)), b = sha(normPw(info.password));
     if (!normPw(input) || !timingSafeEqual(a, b)) {

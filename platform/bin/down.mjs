@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { alive, ancestors, cwdMap, descendants, killTree, portPids, processRows } from '../lib/os.mjs';
 import { findOrphans } from '../core/runs.mjs';
 import { askChatQuit, bookedPids, ownDirs, pruneBook, runsFrom, serviceTargets } from '../core/down-plan.mjs';
-import { foreign } from '../lib/own-port.mjs';
+import { ownPids } from '../lib/own-port.mjs';
 import net from 'node:net';
 import { homeDir, defaultHome } from '../lib/home.mjs';
 
@@ -41,7 +41,6 @@ async function kill(pids, why) {
   console.log(`${why}：收了 ${list.length} 个进程`);
   return list.length;
 }
-const onPorts = async ports => (await Promise.all(ports.map(p => portPids(p).catch(() => [])))).flat();
 // 登记过的：只收还对得上的（进程号会被系统复用，见 core/proc-id.mjs）
 const booked = async file => bookedPids({ home, file, rows: await rowsNow() });
 
@@ -49,7 +48,7 @@ const booked = async file => bookedPids({ home, file, rows: await rowsNow() });
 // Windows 上从外面只能硬杀，它自己的收尾跑不到，重启后就接不上被打断的对话；没走成的照常收
 const isUp = p => new Promise(r => { const s = net.connect({ host: '127.0.0.1', port: p }); const done = ok => { s.destroy(); r(ok); }; s.setTimeout(800, () => done(false)); s.once('connect', () => done(true)); s.once('error', () => done(false)); });
 if (await askChatQuit({ home, port: CHAT, isUp })) console.log('对话服务：自己退了');
-const mineOn = async (port, kind) => (await foreign(port, { home, plat: here, kind }) ? [] : onPorts([port]));
+const mineOn = async (port, kind) => await ownPids(port, { home, plat: here, kind }) || [];
 await kill(await mineOn(CHAT, 'chat'), '对话服务');
 await kill(await mineOn(PORT, 'main'), '主服务');
 // 另一套（试用版、测试，数据目录不是默认那个）只收自己 procs.json 记着的：模板声明的端口上在听的多半是正式版起的，不归它收

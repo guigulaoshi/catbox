@@ -63,6 +63,22 @@ test('额度用完：同一家换模型当场换；选了停下的什么都不�
   b.limits.stop();
 });
 
+test('额度用完：排上续跑以后改成「停下不动」，到点不发', async () => {
+  const at = Date.now();
+  let mode = 'wait', due = null;
+  const sent = [], sessions = [{ id: 'p1', phase: 'error', limit: { at, resetAt: 0 } }];
+  const real = global.setTimeout;
+  const chat = { term: async (api, o = {}) => (api === 'sessions' ? { ok: true, json: async () => ({ sessions }) } : api === 'agent/send' ? (sent.push(o.id), { ok: true, json: async () => ({}) }) : null), ensure: async () => ({ ok: true }) };
+  const limits = createLimits({ chat, agents: { onLimit: async () => ({ mode, fallbacks: [] }) }, switcher: {}, store: {}, log: () => {} });
+  global.setTimeout = (fn, ms) => (ms > 60e3 ? (due = fn, { unref() {} }) : real(fn, ms));
+  try { await limits.check(); } finally { global.setTimeout = real; }
+  assert.ok(due, '先照默认排上了');
+  mode = 'stop';
+  await due();
+  assert.deepEqual(sent, []);
+  limits.stop();
+});
+
 test('额度用完：主服务重启后照落盘的时间接着做，同一次停下不再重复处理', async () => {
   const { mkdtemp, readFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');

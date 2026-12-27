@@ -12,7 +12,7 @@ export function ownRepo(dir) {
 export function publishFiles(dir) {
   if (existsSync(path.join(dir, '.git'))) {
     const out = execFileSync('git', ['-C', dir, 'ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8', maxBuffer: 256 << 20, windowsHide: true });
-    return out.split('\0').filter(Boolean).filter(f => existsSync(path.join(dir, f)));
+    return out.split('\0').filter(Boolean).filter(f => lstatSync(path.join(dir, f), { throwIfNoEntry: false }));   // 指向不存在的地方的软链也会发出去
   }
   const files = [];
   const walk = (d, rel) => {

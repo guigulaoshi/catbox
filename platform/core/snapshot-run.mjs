@@ -3,20 +3,22 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { IS_WIN, killTree } from '../lib/os.mjs';
 
 const script = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'bin', 'snapshot.mjs');
 const running = new Map();
 
-export function runSnapshot(args, { env = process.env, timeoutMs = 30 * 60e3 } = {}) {
+export function runSnapshot(args, { env = process.env, timeoutMs = 30 * 60e3, file = script } = {}) {
   const key = args.join('\0');
   if (running.has(key)) return running.get(key);
   const job = new Promise(resolve => {
-    const p = spawn(process.execPath, [script, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const p = spawn(process.execPath, [file, ...args], { env, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
     p.stdout.setEncoding('utf8'); p.stderr.setEncoding('utf8');
     p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err += d; });
-    const t = setTimeout(() => p.kill(), timeoutMs);
+    // 超时连它起的 restic、rclone 一起收：只杀脚本的话它们接着跑、占着仓库的锁
+    const t = setTimeout(() => killTree(p.pid), timeoutMs);
     p.on('error', e => { clearTimeout(t); resolve({ ok: false, out, error: e.message }); });
     p.on('close', code => { clearTimeout(t); resolve({ ok: code === 0, out, error: code === 0 ? '' : (err.trim().split('\n').at(-1) || `退出码 ${code}`) }); });
   }).finally(() => running.delete(key));

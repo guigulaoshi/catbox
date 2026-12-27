@@ -4,7 +4,8 @@ import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SANDBOX_CSP } from '../lib/csp.mjs';
+import { sandboxCsp } from '../lib/csp.mjs';
+import { HTML, createOutPages, framedPage, inFrame } from './out-pages.mjs';
 import { isClaudeTaskOutput, strayNetPath } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
 import { sendFile } from '../lib/send-file.mjs';
@@ -17,7 +18,7 @@ const TYPES = {
   '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
   '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
-  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.wasm': 'application/wasm', '.avif': 'image/avif', '.ico': 'image/x-icon',
 };
 // 看着像文字的按文字给（代码、配置这些没有登记后缀的）
 const TEXTY = /\.(mjs|cjs|ts|tsx|jsx|py|sh|rb|go|rs|java|kt|swift|c|h|cpp|yml|yaml|toml|ini|env|xml|log|sql|gitignore|otio|output)$/i;
@@ -43,7 +44,7 @@ ${swap(name)}</body></html>`;
 export const RUNTIME_OPEN = new Set(['logs', 'uploads', 'handoffs', 'browser-output']);
 const SECRET = /(^|\/)(\.local|\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|sqlite3(-wal|-shm)?)$|(^|\/)(?:(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|credentials|bili-live-open|youtube-client|client_secret[^/]*)\.json|(?:tablet|phone)-key)$/i;
 // 「私有文件」（对话 .local/）只看本机非敏感文件，钥匙、凭据、令牌、环境变量和数据库一律屏蔽
-const KEY_FILE = /(^|\/)(\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|pass|sqlite|sqlite3(-wal|-shm)?|db)$|(^|\/)(?:.*(?:secret|credential|oauth).*|(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|bili-live-open|youtube-client)\.json|(?:tablet|phone)-key)$/i;
+const KEY_FILE = /(^|\/)(\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|pass|(sqlite3?|db)(-wal|-shm|-journal)?)$|(^|\/)(?:.*(?:secret|credential|oauth).*|(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|bili-live-open|youtube-client)\.json|(?:tablet|phone)-key)$/i;
 const closed = rel => { const [a, b] = rel.split('/'); return (a === 'runtime' && (!RUNTIME_OPEN.has(b) || KEY_FILE.test(rel))) || a === 'signing' || SECRET.test(rel); };
 // 「文件」页专用规则：根目录允许看到 runtime 文件夹本身（点进去只列 RUNTIME_OPEN）、各对话允许看到非敏感 .local，钥匙/令牌/环境变量/数据库一律拦下
 const scopeClosed = (rel, { allowRuntimeDir = false, allowLocal = false } = {}) => {
@@ -91,7 +92,7 @@ const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
 const shortHome = p => tildify(p);
 
 // code：内置页面所在的代码目录（猫窝的系统页在平台代码里，不在它的数据目录），/raw 读不到时再到这里找
-export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir = '', agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain') }) {
+export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir = '', agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'), deviceAlive }) {
   async function insideDir(baseDir, rel, opts = null) {
     const top = await realpath(baseDir).catch(() => ''), real = top && await realpath(path.join(top, rel || '.')).catch(() => '');
     if (!real || !(real === top || real.startsWith(top + path.sep))) return null;
@@ -290,7 +291,45 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     await walk(at.real, 0);
     return out;
   }
-  async function handle({ req, res, url, send }) {
+  // /raw/<对话>/<路径> 指的文件；目录给里面的 index.html
+  async function rawFile(pathname) {
+    const m = /^\/raw\/([^/]+)\/([^?#]*)/.exec(pathname || '');
+    if (!m) return null;
+    let id, rel; try { id = decodeURIComponent(m[1]); rel = decodeURIComponent(m[2]); } catch { return null; }
+    let at = await inside(id, rel, { fallback: true });
+    if (at && (await stat(at.real).catch(() => null))?.isDirectory()) at = await inside(id, path.join(rel, 'index.html'), { fallback: true });
+    return at && (await stat(at.real).catch(() => null))?.isFile() ? at : null;
+  }
+  // 网页算不算自己的（在右栏、弹窗里照常开，跟平台同源）：平台代码里的；各对话的页声明的那个文件，和它同文件夹里的
+  // （声明的文件就在对话目录最上层时只认它自己，不然整段对话目录都成了自己的）。别的一律只在外部浏览器里隔离着开
+  async function isOwnPage(real) {
+    for (const d of Object.values(code)) { const top = d && await realpath(d).catch(() => ''); if (top && real.startsWith(top + path.sep)) return true; }
+    const nodes = await tree.nodes().catch(() => []);
+    const tops = new Set((await Promise.all(nodes.map(n => n?.dir && realpath(n.dir).catch(() => '')))).filter(Boolean));
+    for (const n of nodes) for (const u of n?.tabs || n?.ui || []) {
+      const at = await rawFile(u.url);
+      if (!at) continue;
+      const dir = path.dirname(at.real);
+      if (at.real === real || (!tops.has(dir) && real.startsWith(dir + path.sep))) return true;
+    }
+    return false;
+  }
+  // 上传的附件、浏览器抓下来的、聊天记录里存的文件是外面来的：里面的脚本不许跑
+  const strictRel = rel => /^runtime\/|(^|\/)\.catbox\/history\//.test(rel);
+  async function strictReal(real) {
+    const top = home && await realpath(home).catch(() => '');
+    return !!(top && real.startsWith(top + path.sep)) || strictRel(real.split(path.sep).join('/'));
+  }
+  const outPages = createOutPages({
+    deviceAlive,
+    find: async ({ path: p, url: u }) => {
+      const real = p ? (await resolveAllowed(p))?.real : (await rawFile(u))?.real;
+      if (!real || !HTML.test(real) || !(await stat(real).catch(() => null))?.isFile()) return null;
+      return { real, own: await isOwnPage(real), strict: await strictReal(real) };
+    },
+    sendRaw: (req, res, real, info, headers, { strict = false } = {}) => sendFrom(req, res, real, info, { ...(/svg/i.test(typeOf(real)) || strict ? { 'Content-Security-Policy': sandboxCsp(true) } : {}), ...headers }),
+  });
+  async function handle({ req, res, url, send, remote = false, deviceId = '' }) {
     if (req.method !== 'GET') return false;
     if (url.pathname === '/api/offline/files') { send(200, { files: await offlineFiles(url.searchParams.get('page') || '') }); return true; }
     if (url.pathname === '/api/files/scopes') {
@@ -311,7 +350,7 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       if (url.searchParams.get('raw') === '1') {
         const type = TYPES[ext] || (TEXTY.test(hit.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
         const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}` };
-        if (/svg|html|xml/i.test(type)) headers['Content-Security-Policy'] = SANDBOX_CSP;
+        if (/svg|html|xml/i.test(type)) headers['Content-Security-Policy'] = sandboxCsp(remote);
         streamFile(hit.real, res, 200, headers, info.size);
         return true;
       }
@@ -356,26 +395,37 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       send(404, { error: '没有这个文件' });
       return true;
     }
-    const ext = path.extname(at.real).toLowerCase(), type = TYPES[ext] || (TEXTY.test(at.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+    const type = typeOf(at.real), page = /html|xml/i.test(type) && !/svg/i.test(type), strict = page && (strictRel(path.relative(at.top, at.real).split(path.sep).join('/')) || await strictReal(at.real));
+    if (page && (strict || !await isOwnPage(at.real))) {
+      const name = path.basename(at.real), more = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      if (inFrame(req)) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Catbox-Missing': '1', ...more }); res.end(framedPage(name)); return true; }
+      if (!strict) { res.writeHead(302, { Location: `${outPages.issue(at.real, { remote, deviceId })}${url.search}`, ...more }); res.end(); return true; }
+    }
+    // 外面来的网页 304 也带上隔离的头，不然浏览器会拿默认的头换掉存着的。
+    // SVG 不管放在哪都当图片：待办配图、下载的附件、解开的包里都可能是外面来的，直接打开时一样不许跑
+    sendFrom(req, res, at.real, info, /svg/i.test(type) || strict ? { 'Content-Security-Policy': sandboxCsp(remote) } : {});
+    return true;
+  }
+  const typeOf = real => { const ext = path.extname(real).toLowerCase(); return TYPES[ext] || (TEXTY.test(real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream'); };
+  function sendFrom(req, res, real, info, more = {}) {
     // 视频、音频要能拖进度：支持分段取
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     // 没变的不重发
     const tag = `W/"${info.size.toString(36)}-${Math.round(info.mtimeMs * 1000).toString(36)}"`;
-    if (!range && sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
-    const head = { ETag: tag, 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes' };
+    if (!range && sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache', ...more }); res.end(); return; }
+    const head = { ETag: tag, 'Content-Type': typeOf(real), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes', ...more };
     if (range && (range[1] || range[2])) {
       const start = range[1] ? Number(range[1]) : Math.max(0, info.size - Number(range[2])), end = range[1] && range[2] ? Math.min(Number(range[2]), info.size - 1) : info.size - 1;
-      if (start > end || start >= info.size) { res.writeHead(416, { 'Content-Range': `bytes */${info.size}` }); res.end(); return true; }
-      streamFile(at.real, res, 206, { ...head, 'Content-Range': `bytes ${start}-${end}/${info.size}`, 'Content-Length': end - start + 1 }, end + 1, start);
-      return true;
+      if (start > end || start >= info.size) { res.writeHead(416, { 'Content-Range': `bytes */${info.size}` }); res.end(); return; }
+      streamFile(real, res, 206, { ...head, 'Content-Range': `bytes ${start}-${end}/${info.size}`, 'Content-Length': end - start + 1 }, end + 1, start);
+      return;
     }
-    streamFile(at.real, res, 200, { ...head, 'Content-Length': info.size }, info.size);
-    return true;
+    streamFile(real, res, 200, { ...head, 'Content-Length': info.size }, info.size);
   }
   // 只发到 until：文件正在变长（日志、下载中的）时，发出去的不能比说好的长度多
   function streamFile(file, res, status, headers, until, start = 0) {
     if (until <= start) { res.writeHead(status, headers); res.end(); return; }
     sendFile(res, file, { status, headers, start, end: until - 1, onMissing: () => { res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: '文件读不了' })); } });
   }
-  return { handle, list, scopesOf, inside, offlineFiles };
+  return { handle, list, scopesOf, inside, offlineFiles, outPages, isOwnPage };
 }

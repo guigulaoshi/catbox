@@ -48,6 +48,6 @@ test('配对设备新建对话：跟本机一样能挑 CatBox 以外的目录，
     box.server.closeAllConnections?.(); box.site.closeAllConnections?.();
     await new Promise(r => box.site.close(r));
     await new Promise(r => box.server.close(r));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

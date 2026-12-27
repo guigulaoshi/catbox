@@ -5,7 +5,7 @@
 // 项目可以在这个进程里挂自己的外壳程序（catbox.json 的 app，见下面 makeCtx），开页面做不了的网页（直播间、平台后台）、听麦克风。
 // 试用版：CATBOX_PORT 指到试用版的服务，CATBOX_APP_DATA 换一个应用数据目录（和正式版的应用同时开着互不干扰）。
 // 程序在哪：打包好的应用读 Resources/repo.json（打包时记下的），直接 electron . 跑的就是上一级目录。
-import { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, systemPreferences, Tray, WebContentsView, webFrameMain } from 'electron';
+import { app, BaseWindow, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, session, shell, systemPreferences, Tray, WebContentsView, webFrameMain } from 'electron';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { hostname } from 'node:os';
@@ -13,13 +13,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import net from 'node:net';
 import { migrateWebPartition, startWebLogins, WEB_PARTITION } from './web-logins.mjs';
 import { startScreenOverlay } from './screen-overlay.mjs';
+import { createAutoRetry, failKind } from './retry.mjs';
 import { certFingerprint, createHostStore, LOCAL_ID, parsePairInput } from './hosts.mjs';
 import { quitLines } from './quit.mjs';
 import { frameNav } from './nav-guard.mjs';
 import { createLang } from './lang.mjs';
 import { attachContextMenu } from './context-menu.mjs';
 import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit, startLogs, tailFile } from './crash-watch.mjs';
-import { appToken, IS_MAC, makeTray, menuHead, nodeBin, nodeEnv, openExternal as openOut, packed, resolveRepoDir, retitle, runStart, userAgent, windowStyle } from './os-shell.mjs';
+import { appToken, makeTray, menuHead, nodeBin, nodeEnv, openExternal as openOut, packed, permissionMenu, resolveRepoDir, retitle, runStart, shellStartsServices, userAgent, windowStyle } from './os-shell.mjs';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -58,7 +59,7 @@ function ensureWebLogins() {
 }
 function ensureScreenOverlay() {
   if (screenOverlay || HEADLESS) return;
-  screenOverlay = startScreenOverlay({ home: HOME, BrowserWindow, screen, headless: HEADLESS, isRemote: isRemoteMode, isMac: IS_MAC, log: (what, err) => logTo(app.getPath('userData'), what, err) });
+  screenOverlay = startScreenOverlay({ home: HOME, BrowserWindow, screen, headless: HEADLESS, isRemote: isRemoteMode, log: (what, err) => logTo(app.getPath('userData'), what, err) });
 }
 let pendingTrustOrigin = '', pendingPin = null;
 const certPrompts = new Map();
@@ -98,7 +99,7 @@ async function startWatchdog() {
   const { homeDir } = await import(pathToFileURL(path.join(repo, 'lib', 'home.mjs')).href);
   const runtimeDir = homeDir(repo);
   // 命令行、对话里的重启停掉旧服务后，由外壳来起：权限（辅助功能、屏幕录制）才归 CatBox
-  if (IS_MAC) {
+  if (shellStartsServices) {
     const { openDesk } = await import(pathToFileURL(path.join(repo, 'lib', 'start-desk.mjs')).href);
     closeDesk = openDesk({ home: runtimeDir, start: () => { if (!quitting) { restartingUntil = Date.now() + 30000; services(''); } } });
   }
@@ -223,7 +224,9 @@ const hideLocalFrames = () => {
   frameInfo.clear();
   for (const fn of frameFns) { try { fn(frameInfo); } catch { /* 忽略 */ } }
 };
-const failUrlFor = (h, err = '') => `${FAIL_URL}?${new URLSearchParams({ name: h?.name || '', url: h?.origin || '', err: String(err || ''), lang: lang.cur })}`;
+const failUrlFor = (h, why = '') => `${FAIL_URL}?${new URLSearchParams({ name: h?.name || '', url: h?.origin || '', why: String(why || ''), lang: lang.cur })}`;
+// 连不上远端那一页的自动重试（retry.mjs）：载出来了、切回本机就停
+const autoRetry = createAutoRetry({ reload: () => loadActiveHost() });
 let navSeq = 0;
 async function loadActiveHost({ pairPath = '', digits = '' } = {}) {
   const seq = ++navSeq;
@@ -232,7 +235,9 @@ async function loadActiveHost({ pairPath = '', digits = '' } = {}) {
   setMenu();
   const wc = page?.webContents;
   if (!wc || wc.isDestroyed()) return;
+  autoRetry.pause();
   if (cur.local) {
+    autoRetry.stop();
     pendingTrustOrigin = '';
     pendingPin = null;
     ensureWebLogins();
@@ -328,8 +333,14 @@ async function open() {
   wc.on('did-fail-load', (_, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3 || isFailPage(validatedURL)) return;
     if (!isRemoteMode()) { if (validatedURL.startsWith(HOME)) void healLocal(); return; }
-    void wc.loadURL(failUrlFor(activeHost(), errorDescription || `ERR_${errorCode}`)).catch(() => {});
+    const h = activeHost(), why = failKind(errorDescription);
+    logTo(app.getPath('userData'), `连不上远端 ${h.origin}：${errorDescription || ''}（${errorCode}）`);
+    if (why === 'cert') autoRetry.stop(); else autoRetry.fail(h.origin);
+    void wc.loadURL(failUrlFor(h, why)).catch(() => {});
   });
+  // 页面真载出来了（错误页不算）：停掉自动重试
+  wc.on('did-navigate', (_, url) => { if (!isFailPage(url) && url !== waiting()) autoRetry.stop(); });
+  win.on('focus', () => void autoRetry.wake());
   wc.on('render-process-gone', (_, d) => {
     const hit = breaker.hit('renderer');
     if (hit.repeated) return;
@@ -359,6 +370,7 @@ async function open() {
   wc.on('did-finish-load', () => {
     full();
     const curUrl = wc.getURL();
+    if (!isFailPage(curUrl)) breaker.revive('renderer');
     if (isActiveOrigin(curUrl)) void wc.executeJavaScript('document.documentElement.lang').then(tag => { if (lang.set(String(tag || ''))) relabel(); }).catch(() => {});
     if (!isRemoteMode() && curUrl.startsWith(HOME)) void loadApps();
     if (pendingPin && curUrl.startsWith(pendingPin.origin)) {
@@ -392,29 +404,12 @@ function logTo(dir, what, err) {
   console.error(`[CatBox] ${what}${why ? `：${why}` : ''}`);
   try { mkdirSync(dir, { recursive: true }); appendFileSync(path.join(dir, 'app.log'), `${new Date().toISOString()} ${what}${why ? `：${why}` : ''}\n`); } catch { /* 只剩 stderr */ }
 }
-// 主动触发 macOS 辅助功能 / 录屏权限登记（把 CatBox.app 写进系统设置列表），再直接打开对应设置页，用户只需拨开关
-async function openMacPermission(kind) {
-  if (!IS_MAC) return;
-  if (kind === 'accessibility') {
-    try { systemPreferences.isTrustedAccessibilityClient(true); } catch { /* 忽略 */ }
-    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
-  } else if (kind === 'screen') {
-    try { await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }); } catch { /* 忽略 */ }
-    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
-  }
-}
 // 菜单里的刷新、缩放、开发者工具对着 CatBox 的页面（窗口是 BaseWindow，自己没有网页，系统自带的那几项找不到对象）
 const onPage = fn => { const w = page?.webContents; if (w && !w.isDestroyed()) fn(w); };
 // 界面语言换了：菜单、托盘、窗口标题跟着换字
 function relabel() { setMenu(); tray?.relabel?.(); if (win && !win.isDestroyed()) win.setTitle(windowTitle()); }
 function setMenu() {
-  const permMenu = IS_MAC ? [{
-    label: t('系统权限', 'Permissions'),
-    submenu: [
-      { label: t('辅助功能…', 'Accessibility…'), click: () => { void openMacPermission('accessibility'); } },
-      { label: t('录屏与系统录音…', 'Screen & System Audio Recording…'), click: () => { void openMacPermission('screen'); } },
-    ],
-  }] : [];
+  const permMenu = permissionMenu({ t, shell, systemPreferences, desktopCapturer });
   const { current, list } = hostStore.list();
   const hostMenu = (STAGING || HEADLESS) ? [] : [{
     label: t('电脑', 'Computers'),
@@ -551,11 +546,15 @@ else {
         setMenu();
       }
     });
-    ipcMain.handle('catbox:hosts-retry', e => {
+    ipcMain.handle('catbox:hosts-retry', async e => {
       if (!trustedHostPage(e)) return { ok: false };
-      void loadActiveHost();
+      autoRetry.stop();
+      await loadActiveHost();
       return { ok: true };
     });
+    // 连不上页说网络回来了、电脑睡醒：马上探一次
+    ipcMain.on('catbox:hosts-wake', e => { if (trustedHostPage(e)) void autoRetry.wake(); });
+    powerMonitor.on('resume', () => void autoRetry.wake());
     // 起不来那一页：在访达、资源管理器里找到日志。只开平台自己那几份，不收页面给的路径
     ipcMain.handle('catbox:start-log', async e => { if (!fromPage(e) || !isStartFail(e.senderFrame?.url || '')) return { ok: false }; const { log } = await startFailInfo(); if (log) shell.showItemInFolder(log); return { ok: !!log }; });
     // 页面要选目录：系统的选文件夹对话框，能新建文件夹；只答本机模式下的本机页面

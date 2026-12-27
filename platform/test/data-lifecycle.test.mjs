@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readJsonStrict, renameRetrySync } from '../lib/agent/jsonfile.mjs';
@@ -85,7 +85,7 @@ test('数据：关键状态文件（devices/chats/recycle/google-auth/theme）�
     const themeFile = path.join(dir, 'theme.json');
     await writeFile(themeFile, broken);
     const { fileURLToPath } = await import('node:url');
-    const theme = createTheme({ home: dir, root: path.resolve(fileURLToPath(new URL('..', import.meta.url))) });
+    const theme = createTheme({ dataDir: dir, root: path.resolve(fileURLToPath(new URL('..', import.meta.url))) });
     let ended = '';
     await theme.handle({
       req: { method: 'GET', headers: { 'accept-language': 'en-US' } },
@@ -325,6 +325,30 @@ async function recycleBed(t) {
   return { chat, rootsFile, dir, index, tree, recycle, book, reports, fail, now };
 }
 
+test('归档以后整个 CatBox 目录挪了地方：恢复到现在的位置', async t => {
+  const { chat, dir, tree, recycle } = await recycleBed(t);
+  const { tid } = await recycle.put('note');
+  const top = path.dirname(path.dirname(chat)), moved = `${top}-moved`;
+  t.after(() => rm(moved, { recursive: true, force: true }));
+  await rename(top, moved);
+  const at = p => moved + p.slice(top.length);
+  const { createTree } = await import('../core/tree.mjs'), { createRecycle } = await import('../core/recycle.mjs');
+  const rootsFile = at(path.join(top, 'chats', '.catbox', 'roots.json'));
+  await writeFile(rootsFile, '[]');
+  const next = createTree({ rootsFile, chatsDir: at(path.join(top, 'chats')), trash: at(dir), self: { id: 'catbox', name: '猫窝', dir: at(path.join(top, 'nest')) } });
+  await createRecycle({ dir: at(dir), tree: next, talks: { all: async () => ({}), forget: async () => {}, putBack: async () => {} }, log: () => {} }).restore(tid);
+  assert.ok(await stat(path.join(at(chat), '.catbox', 'chat.json')), '目录回到新位置');
+  assert.equal(await stat(top).then(() => true, () => false), false, '旧位置不重新建出来');
+});
+
+test('归档不了的先说，不等收掉对话以后', async t => {
+  const { recycle, index, dir } = await recycleBed(t);
+  await recycle.check('note');
+  await mkdir(dir, { recursive: true }); await writeFile(index, '{坏');
+  await assert.rejects(recycle.check('note'));
+  await assert.rejects(recycle.check('没有的'), /没有这段对话/);
+});
+
 test('归档、恢复中途出错：要么完全没变，要么能重试成功', async t => {
   const { chat, rootsFile, dir, index, tree, recycle, book, fail } = await recycleBed(t);
   const there = p => stat(p).then(() => true, () => false);
@@ -389,8 +413,18 @@ test('读完请求体以后接口才出错：照样回话并记日志；程序�
     assert.deepEqual(await post('/api/t-plain', '{}'), [400, '这个名字用过了']);
     assert.deepEqual(await post('/api/t-plain', '{坏'), [400, '请求格式不正确']);
     assert.equal(logged.length, 0);
-    assert.deepEqual(await post('/api/t-sys', '{}'), [500, '服务出错了']);
+    assert.deepEqual(await post('/api/t-sys', '{}'), [500, '文件读写失败，看看磁盘是不是满了、文件夹有没有权限']);
     assert.deepEqual(await post('/api/t-bug', '{}'), [500, '服务出错了']);
     assert.equal(logged.length, 2);
   } finally { console.error = say; await new Promise(r => { platform.server.close(r); platform.server.closeAllConnections(); }); }
+});
+
+test('归档挪不动（只读、磁盘满）：对话留在原处，归档里不留空目录', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? '这里改权限拦不住写' : false }, async t => {
+  const { chat, dir, recycle } = await recycleBed(t), up = path.dirname(chat);
+  await mkdir(dir, { recursive: true });
+  await chmod(up, 0o500);
+  try { await assert.rejects(recycle.put('note'), /EACCES|EPERM/); }
+  finally { await chmod(up, 0o700); }
+  assert.ok((await stat(chat)).isDirectory());
+  assert.deepEqual(await readdir(dir), []);
 });

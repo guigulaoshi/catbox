@@ -2,7 +2,7 @@
 // 手机发热的根子是这几样：每帧重画整块背景的流光、看不见的栏照样在动、隔一会儿就取一次整份左栏。数超了上限就挂。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,4 +83,22 @@ test('省电：手机上左栏好几段在忙，CPU、样式重算、左栏取�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+// 「有新版本」「离线」能挂几个小时：它们的动画只动几下，停了就一帧不画（一直动的话手机整夜按屏幕最高帧率重画）
+test('省电：手机上有新版本、离线的提示只动几下就停，不一直重画', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const css = await readFile(path.join(plat, 'web', 'shell.css'), 'utf8');
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><style>${css}</style><button id="b" class="mtop-refresh"><svg class="reficon"></svg><svg class="officon"></svg></button>`);
+    for (const state of ['dirty', 'offline']) {
+      const forever = await page.evaluate(c => {
+        document.getElementById('b').className = `mtop-refresh ${c}`;
+        const all = document.getAnimations();
+        return { total: all.length, endless: all.filter(a => a.effect.getTiming().iterations === Infinity).map(a => a.animationName) };
+      }, state);
+      assert.ok(forever.total >= 1, `${state} 没有任何提示动画`);
+      assert.deepEqual(forever.endless, [], `${state} 的动画一直不停`);
+    }
+  } finally { await page.close(); }
 });

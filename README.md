@@ -73,4 +73,4 @@ The desktop app is a server running on your own computer. As long as CatBox is o
 
 CatBox is small by design and written so agents can easily reshape it, including CatBox itself. Want a new tab, a custom template, or a different layout? Just ask in the CatBox chat. It edits the code, tests everything on a separate staging copy first, and only switches you over once it works.
 
-[Install guide](INSTALL.md) · [Design](docs/design.md) · [简体中文](README.zh.md) · [MIT License](LICENSE)
+[Install guide](INSTALL.md#english-for-agents) · [Design](docs/design.md) · [简体中文](README.zh.md) · [MIT License](LICENSE)

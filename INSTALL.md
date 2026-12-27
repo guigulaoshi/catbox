@@ -1,5 +1,7 @@
 # 装猫窝（写给 Agent 的步骤）
 
+In English: [jump to the English guide](#english-for-agents).
+
 用户跟你（Claude Code、Codex 或别的 Agent）说「把 https://github.com/guigulaoshi/catbox 装到我电脑上」时，照下面做。macOS、Windows、Linux 都一样，全程不要管理员权限。
 
 这一份就是全部：安装、设置、装模板和手机、升级、卸载、出了问题去哪看，都在这里，照着做就行，不用去读代码。最后的「速查」列了目录、端口、命令和能直接调的设置接口。
@@ -69,7 +71,7 @@ git clone https://github.com/guigulaoshi/catmoney.git $HOME/CatBox/skills/play-m
 
 装完在猫窝左栏「+ 新对话」，选对应的模板。用户要你接着用（比如规划一趟旅行）就在猫窝里新建那段对话去做；模板的页面（行程页这类）在猫窝里那段对话的右栏，做好了让用户切过去看，不要另开系统浏览器。模板要的工具（剪辑要 ffmpeg 这类）没装时，打开那段对话的页会先列出缺什么、一键装；也可以 `node $HOME/CatBox/platform/bin/tools.mjs ensure <编号>`（不带参数跑一遍看全部）。
 
-Windows 上：旅游（trip-planner）可以直接用；CupCat（直播、多平台数据）暂时只支持 macOS，其中的剪辑（`templates/vibecut`）可以单独用，照它的 `SKILL.md` 做。
+Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；CupCat 的直播暂时只支持 macOS，剪辑（`templates/vibecut`）单独跑，照它的 `SKILL.md` 做。
 
 ## 5. 装手机 App（用户要的话）
 
@@ -83,13 +85,13 @@ Windows 上：旅游（trip-planner）可以直接用；CupCat（直播、多平
 
 设置在左栏「猫窝」的「系统 › 设置」。下面打 ★ 的你能直接调接口改（本机 `http://127.0.0.1:4500`，POST 带请求头 `X-Catbox: 1`、`Content-Type: application/json`），其余的只能用户在界面上点，告诉用户在哪就行。
 
-- ★ **用哪家 Agent、模型和强度**：`POST /api/agents`，`{ "current": "claude" | "codex" | "antigravity", "tune": { "claude": { "model": "", "effort": "" } } }`（留空用它自己的默认）。用户已经登录哪家就设哪家。
-- ★ **执行权限**：默认 Agent 不逐步问就执行（和在终端里给它全部权限一样）。用户想每一步先确认，`POST /api/agents` 带 `{ "askBeforeAct": true }`，界面上是「执行权限 › 每步先问」。交给用户时说一句默认是哪种。
+- ★ **用哪家 Agent、模型和强度**：只记在各段对话上，没有全局默认；全新安装自动用第一个可用且已登录的，新对话沿用上级的，一般不用动。要换某一段：`GET /api/chat/model?id=<对话编号>`（猫窝是 `catbox`）看能选的和现在用的，再 `POST /api/chat/model`，`{ "id": "catbox", "agent": "…", "model": "…", "effort": "" }`（`agent`、`model` 照清单里的填）。界面上在对话页底下的按钮换。
+- ★ **执行权限**：默认情况下 Agent 不逐步问就执行（和在终端里给它全部权限一样）。用户想每一步先确认，`POST /api/agents` 带 `{ "askBeforeAct": true }`，界面上是「执行权限 › 每步先问」；Codex 只在越界时才问（改工作目录以外的文件、联网）。交给用户时说一句默认是哪种。
 - ★ **出错自动排查**：默认关，平台自己出了问题只发通知、记进「任务」页，不会自己叫 Agent 花额度。用户想让它自动查，`POST /api/agents` 带 `{ "autoCheck": true }`，界面上是「出错自动排查」。不要替用户打开。
 - ★ **额度用完时**：`{ "onLimit": { … } }`，一般不用动：默认等额度恢复自动接着做；界面「额度用完时」还能选停下不动，或按用户勾的顺序换备用模型（没勾的不会用）。
 - **语言**：装的时候 `setup.mjs --lang` 已经设了；以后在「语言」里改。
 - **备份**：「设置 › 连接 › 备份与仓库」选 Google Drive、某个文件夹（外置盘、云盘的同步文件夹）或「整机备份」。没选这一行是红的；对话和文档只在这台电脑上，务必请用户选一个。
-- **账号**：「设置 › 连接 › 账号」里授权 Google（Drive、Photos、YouTube）和各平台网页登录。只有模板要用时才需要，授权都在浏览器里由用户完成。
+- **账号**：「设置 › 连接 › 账号」里授权 Google（Drive、Photos、YouTube）和各平台网页登录，Instagram 粘贴自己 Meta 应用里生成的钥匙。只有模板要用时才需要，授权都在浏览器里由用户完成。
 - **手机与网页版**：手机照第 5 步；在别的电脑或手机浏览器里用，在「设置 › 连接 › 网页版」打开，把地址和固定密码给用户。
 - **定时任务**：写在对话的 `.catbox/schedules.json`，或在对话「系统 › 任务」下面加；不要用系统的 cron、launchd 或 Agent 自带的定时。
 
@@ -137,22 +139,22 @@ git -C $HOME/CatBox pull
 |---|---|
 | 网址 | 主服务 `http://127.0.0.1:4500/`（只听本机）；对话服务 4501（只给主服务转发）；对外的 HTTPS 口 4502（只给配过对的设备和网页版密码登录的浏览器；没配过设备、没开网页版时不监听） |
 | 对话与文档 | `$HOME/CatBox/chats/<对话>/`（源码安装和桌面发行版一样），规矩和长期上下文在各自的 `AGENTS.md`，逐级继承 |
-| 运行数据 | 源码安装在 `$HOME/CatBox/runtime/`（设置、配对、证书、日志），能再生，不进 Git、不备份；桌面发行版在 `$HOME/.catbox/`，里面还有对话清单和归档，别当缓存删 |
+| 运行数据 | 源码安装在 `$HOME/CatBox/runtime/`（钥匙、配对、证书、日志），能再生，不进 Git、不备份；对话清单、皮肤语言和 Agent 设置、归档在 `$HOME/CatBox/chats/.catbox/`，随备份走。桌面发行版两样都在 `$HOME/.catbox/`，别当缓存删 |
 | 日志 | 运行数据目录的 `logs/`：`main.log`、`chat.log`（Windows 另有 `*.err.log`） |
 | 起停 | `node $HOME/CatBox/platform/bin/start.mjs restart` · `stop` · `down`（连按需服务一起收） |
-| 换端口、另装一套 | 环境变量 `CATBOX_PORT`（主服务，默认 4500）、`CATBOX_CHAT_PORT`（对话服务，4501）、`CATBOX_SITE_PORT`（对外口，4502）、`CATBOX_HOME`（运行数据目录）；起服务时带上这一组；装 CupCat 到这一套跑 `node $HOME/CupCat/install.mjs --port <这一套的主服务端口>`（或直接给根目录 `node $HOME/CupCat/install.mjs <根目录> --port …`），明确给的端口、根目录盖过对话里继承来的环境变量，在一套的对话里替另一套装也不会装偏 |
+| 换端口、另装一套 | 环境变量 `CATBOX_PORT`（主服务，默认 4500）、`CATBOX_CHAT_PORT`（对话服务，4501）、`CATBOX_SITE_PORT`（对外口，4502）、`CATBOX_HOME`（运行数据目录）；起服务时带上这一组；模板服务的端口跟着整体平移（偏移 = `CATBOX_PORT` − 4500，可用 `CATBOX_SVC_OFFSET` 指定；偏移后要在 1024–65535 之内）；装 CupCat 到这一套跑 `node $HOME/CupCat/install.mjs --port <这一套的主服务端口>`（或直接给根目录 `node $HOME/CupCat/install.mjs <根目录> --port …`），明确给的端口、根目录盖过对话里继承来的环境变量，在一套的对话里替另一套装也不会装偏 |
 | 查依赖、重装外壳 | `setup.mjs --check` · `node $HOME/CatBox/platform/scripts/build-app.mjs` |
 | 外部工具 | `node $HOME/CatBox/platform/bin/tools.mjs`（看全部）· `… ensure <编号>`（装一个） |
 | 模板 | `$HOME/CatBox/templates/<名>/`（`template.json` 写了有哪几页、要哪些工具） |
 | 共享技能 | `$HOME/CatBox/skills/<名>/`，自动链进三家 Agent 的技能目录 |
 | 跨对话 | `GET /api/chat/list`、`GET /api/chat/read?id=<对话>`、`POST /api/chat/send` |
-| 想改猫窝本身 | 在「猫窝」对话里说要改什么；代码细则在 `platform/AGENTS.md` |
+| 想改猫窝本身 | 在「猫窝」对话里说要改什么；代码的规矩在 `platform/AGENTS.md`，各块细则在 `platform/docs/` |
 
 ---
 
 ## English (for agents)
 
-When the user asks you to install CatBox from GitHub: `git clone https://github.com/guigulaoshi/catbox.git $HOME/CatBox`, then run `node $HOME/CatBox/platform/bin/setup.mjs --check`, install whatever it marks ✗ using the hint it prints (Node.js 22.16+, Git — plus Git Bash on Windows — and at least one logged-in agent CLI such as Claude Code), then `node $HOME/CatBox/platform/bin/setup.mjs --lang en` (pass `zh` if the user is talking to you in Chinese; this sets the interface and agent reply language, don't go by the OS or browser locale) to start the services; on macOS and Windows it then builds and opens the CatBox desktop app, which owns the services (starts them on open, stops them on quit), so tell the user to use the app rather than a browser — on Linux hand over the printed URL instead (`--no-app` skips the app anywhere). When handing over, mention that chats and docs live only on this computer and the user should pick a backup in Settings › Connections › Backup & Repository (Google Drive, a folder on an external drive or a synced cloud folder, or "Whole-computer backup" if they already use Time Machine or similar); that row stays red until they do. Don't create test chats in CatBox to verify the install; a template's pages (such as a trip page) live in that chat's right panel inside CatBox, so point the user there instead of opening a separate browser window. Run password-free commands yourself; anything needing `sudo`, a browser login or a system dialog goes to the user. To upgrade: when a new version is out, Settings › General › Version shows it with an Update button that does everything; on older versions without that button, or when the user asks you to do it: `git -C $HOME/CatBox pull`; when coming from an older version run `node $HOME/CatBox/platform/bin/chat-agents-migrate.mjs --write` once (older versions kept each chat's long-term context in `.catbox/context.md`, the new one uses the chat's own `AGENTS.md`; skipping this silently drops that context; it backs up first and leaves already-migrated chats alone); then `git -C <dir> pull` every installed template and skill repo (folders under `$HOME/CatBox/templates/` and `$HOME/CatBox/skills/` that have their own `.git`, and `$HOME/CupCat` followed by `node $HOME/CupCat/install.mjs`); if a repo has local changes or the pull fails, stop and tell the user instead of resetting; finally `node $HOME/CatBox/platform/bin/start.mjs restart` and hand over the printed URL; if `platform/app/` changed, also run `node $HOME/CatBox/platform/scripts/build-app.mjs` (on Windows, exit code 3 means the app is open: ask the user to quit it from the tray, then run it again). Chats live in `$HOME/CatBox/chats/` and are not touched. Works on macOS, Windows and Linux; on Windows only the chat mode is available and the app lives in the tray when its window is closed. The full guide above is in Chinese and is the reference for everything else — settings (step 6, including the settings API you can call yourself: `POST http://127.0.0.1:4500/api/agents` with header `X-Catbox: 1`, e.g. `{ "askBeforeAct": true }` to make agents ask before each step), templates and the CatMoney skill (step 4), phone (step 5), uninstall and the quick reference table; every command there is the same in any language.
+When the user asks you to install CatBox from GitHub: `git clone https://github.com/guigulaoshi/catbox.git $HOME/CatBox`, then run `node $HOME/CatBox/platform/bin/setup.mjs --check`, install whatever it marks ✗ using the hint it prints (Node.js 22.16+, Git — plus Git Bash on Windows — and at least one logged-in agent CLI such as Claude Code), then `node $HOME/CatBox/platform/bin/setup.mjs --lang en` (pass `zh` if the user is talking to you in Chinese; this sets the interface and agent reply language, don't go by the OS or browser locale) to start the services; on macOS and Windows it then builds and opens the CatBox desktop app, which owns the services (starts them on open, stops them on quit), so tell the user to use the app rather than a browser — on Linux hand over the printed URL instead (`--no-app` skips the app anywhere). When handing over, mention that chats and docs live only on this computer and the user should pick a backup in Settings › Connections › Backup & Repository (Google Drive, a folder on an external drive or a synced cloud folder, or "Whole-computer backup" if they already use Time Machine or similar); that row stays red until they do. Don't create test chats in CatBox to verify the install; a template's pages (such as a trip page) live in that chat's right panel inside CatBox, so point the user there instead of opening a separate browser window. Run password-free commands yourself; anything needing `sudo`, a browser login or a system dialog goes to the user. To upgrade: when a new version is out, Settings › General › Version shows it with an Update button that does everything; on older versions without that button, or when the user asks you to do it: `git -C $HOME/CatBox pull`; when coming from an older version run `node $HOME/CatBox/platform/bin/chat-agents-migrate.mjs --write` once (older versions kept each chat's long-term context in `.catbox/context.md`, the new one uses the chat's own `AGENTS.md`; skipping this silently drops that context; it backs up first and leaves already-migrated chats alone); then `git -C <dir> pull` every installed template and skill repo (folders under `$HOME/CatBox/templates/` and `$HOME/CatBox/skills/` that have their own `.git`, and `$HOME/CupCat` followed by `node $HOME/CupCat/install.mjs`); if a repo has local changes or the pull fails, stop and tell the user instead of resetting; finally `node $HOME/CatBox/platform/bin/start.mjs restart` and hand over the printed URL; if `platform/app/` changed, also run `node $HOME/CatBox/platform/scripts/build-app.mjs` (on Windows, exit code 3 means the app is open: ask the user to quit it from the tray, then run it again). Chats live in `$HOME/CatBox/chats/` and are not touched. Works on macOS, Windows and Linux; on Windows only the chat mode is available and the app lives in the tray when its window is closed. The full guide above is in Chinese and is the reference for everything else — settings (step 6, including the settings API you can call yourself: `POST http://127.0.0.1:4500/api/agents` with header `X-Catbox: 1`, e.g. `{ "askBeforeAct": true }` to make agents ask before each step; Codex then asks only when it changes files outside the working folder or uses the network), templates and the CatMoney skill (step 4), phone (step 5), uninstall and the quick reference table; every command there is the same in any language.
 
 ### Desktop packages (dmg / zip)
 

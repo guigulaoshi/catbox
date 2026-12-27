@@ -92,6 +92,30 @@ export function menuHead(quit, t = zh => zh) {
   return [{ label: t('文件', 'File'), submenu: [{ label: t('退出 CatBox', 'Quit CatBox'), accelerator: 'Ctrl+Q', click: quit }] }];
 }
 
+// 命令行、对话里重启停掉旧服务后由外壳来起：只有 Mac 需要（辅助功能、屏幕录制权限才归 CatBox）
+export const shellStartsServices = IS_MAC;
+// 「显示 › 系统权限」：只有 Mac 要用户在系统设置里开。主动登记一下（把 CatBox 写进系统设置的列表），再打开对应那一页，用户只需拨开关
+export function permissionMenu({ t = zh => zh, shell, systemPreferences, desktopCapturer, isMac = IS_MAC }) {
+  if (!isMac) return [];
+  const pane = name => void shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?Privacy_${name}`);
+  return [{
+    label: t('系统权限', 'Permissions'),
+    submenu: [
+      { label: t('辅助功能…', 'Accessibility…'), click: () => { try { systemPreferences.isTrustedAccessibilityClient(true); } catch { /* 忽略 */ } pane('Accessibility'); } },
+      { label: t('录屏与系统录音…', 'Screen & System Audio Recording…'), click: async () => { try { await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }); } catch { /* 忽略 */ } pane('ScreenCapture'); } },
+    ],
+  }];
+}
+// 屏幕占用提示浮窗（screen-overlay.mjs）：盖在所有东西上面、不抢焦点
+export function overlayOptions(isMac = IS_MAC) { return isMac ? { type: 'panel' } : {}; }
+export function raiseOverlay(win, isMac = IS_MAC) {
+  try { win.setAlwaysOnTop(true, isMac ? 'screen-saver' : 'floating'); } catch { /* ignore */ }
+  if (!isMac) return;
+  // 必须带 skipTransformProcessType: true，否则 Electron 会调用 TransformProcessType 把整个 CatBox.app 永久降级为 UIElementApplication（Accessory），
+  // 导致主窗口失去顶部菜单栏、Dock 浮在全屏上方退不回去且无法退出全屏
+  try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true }); } catch { /* ignore */ }
+}
+
 // 外面的网址：Mac 上装了 Google Chrome 就交给它（平台后台在那边登着）；别的交给系统默认浏览器
 const CHROME_APP = '/Applications/Google Chrome.app';
 export function openExternal(url, shell) {

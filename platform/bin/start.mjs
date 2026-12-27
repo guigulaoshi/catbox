@@ -10,15 +10,15 @@
 //       node platform/bin/start.mjs boot            先收工再全新起两个（桌面外壳打开时调）
 // 起停只有这一份做法：桌面外壳（Mac、Windows）直接调它，macOS 命令行的 scripts/start.sh 补好 PATH 转给它（start.sh restart = boot）。
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alive, IS_MAC, IS_WIN, killTree, portPids, processRows, spawnAway, withPath } from '../lib/os.mjs';
 import { homeTag } from '../lib/home-tag.mjs';
-import { foreign } from '../lib/own-port.mjs';
+import { foreign, ownPids } from '../lib/own-port.mjs';
 import { busySessions, otherInstance, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
-import { homeDir } from '../lib/home.mjs';
+import { homeDir, homeProblem } from '../lib/home.mjs';
 import { askDesk } from '../lib/start-desk.mjs';
 import { askChatQuit } from '../core/down-plan.mjs';
 import { readInstanceEnv, writeInstanceEnv } from '../lib/instance-env.mjs';
@@ -33,17 +33,47 @@ const port = Number(process.env.CATBOX_PORT || 4500), cport = Number(process.env
 const up = p => new Promise(r => { const s = net.connect({ host: '127.0.0.1', port: p }); const done = ok => { s.destroy(); r(ok); }; s.setTimeout(800, () => done(false)); s.once('connect', () => done(true)); s.once('error', () => done(false)); });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// 这次起的服务写进日志的起点：没起来时只从这往后找原因
+const logFrom = new Map();
+const logFile = log => path.join(home, 'logs', `${log}.log`);
+// 日志里这次新写的、给人看的最后几句（堆栈和版本行去掉）
+function whyNot() {
+  const out = [];
+  for (const [log, from] of logFrom) {
+    let text = ''; try { text = readFileSync(logFile(log)).subarray(from).toString('utf8'); } catch { continue; }
+    const lines = text.split(/\r?\n/).filter(l => l.trim() && !/^(\s|Node\.js |node:|file:|[{}^])/.test(l)).map(l => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ''));
+    const hit = lines.filter(l => /Error|没起|不能|失败|占/.test(l)).at(-1) || lines.at(-1);
+    if (hit && !out.includes(hit)) out.push(hit);
+  }
+  return out;
+}
+
 function run(script, log) {
+  try { logFrom.set(log, statSync(logFile(log)).size); } catch { logFrom.set(log, 0); }
   mkdirSync(path.join(home, 'logs'), { recursive: true });
   mkdirSync(path.join(home, 'run'), { recursive: true });
   writeFileSync(path.join(home, 'run', `${log}.started`), '');
   const env = withPath({ ...serviceEnv(process.env), CATBOX_HOME: home });
-  spawnAway([path.join(plat, script)], { cwd: plat, env, log: path.join(home, 'logs', `${log}.log`) });
+  spawnAway([path.join(plat, script)], { cwd: plat, env, log: logFile(log) });
 }
 async function stop(p) {
-  // 端口后来给了另一套猫窝或别的程序：不是自己的不收
-  if (await foreign(p, { home, plat, kind: p === port ? 'main' : 'chat' })) { console.error(`端口 ${p} 上的不是这一套，没动它`); return; }
-  for (const pid of await portPids(p)) killTree(pid, 'SIGTERM'); for (let i = 0; i < 30 && await up(p); i++) await sleep(200);
+  // 端口后来给了另一套猫窝或别的程序：不是自己的不收。收的只是这一刻认过的这几个进程：它们退了端口又被别人占上的，不归这次收
+  const own = await ownPids(p, { home, plat, kind: p === port ? 'main' : 'chat' });
+  if (!own) { console.error(`端口 ${p} 上的不是这一套，没动它`); return; }
+  // 不肯退的硬杀；还占着端口就照实说，不当停了（新代码起不来，跑着的还是旧的）
+  // 认过的还有活着的、还是它们占着、或查不出谁占着，才算没停掉
+  const left = async () => {
+    if (!await up(p)) return false;
+    const now = await portPids(p);
+    return !now.length || now.some(pid => own.includes(pid)) || own.some(alive);
+  };
+  for (const sig of ['SIGTERM', 'SIGKILL']) {
+    for (const pid of own) if (alive(pid)) killTree(pid, sig);
+    for (let i = 0; i < 30 && await left(); i++) await sleep(200);
+    if (!await left()) return;
+  }
+  console.error(`端口 ${p} 上的服务停不掉`);
+  process.exit(1);
 }
 
 // 在对话里调、又要收对话服务（Windows）：先把自己挪到进程树外面接着做（经 PowerShell 起，同 run），这一份说一声就退出。结果记在 logs/start.log
@@ -88,6 +118,7 @@ const markRestarting = (ms = 60000, stopped = false) => {
     writeFileSync(path.join(dir, 'restarting.json'), JSON.stringify({ at: Date.now(), until: Date.now() + ms, cmd, stopped }));
   } catch { /* ignore */ }
 };
+if (cmd !== 'stop' && cmd !== 'down') { const bad = homeProblem(home); if (bad) { console.error(bad); process.exit(1); } }
 // 上一次退出的收工还没做完：等它做完再动，免得它把刚起的收掉
 for (let i = 0; i < 100 && await downRunning(plat); i++) await sleep(200);
 // 停、重启、收工：连模板起的按需服务、对话起的临时进程一起收（bin/down.mjs），不留在后台
@@ -131,11 +162,15 @@ const portTaken = async () => {
   const who = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(3000) }).then(r => r.json()).catch(() => null);
   return (!who?.ok || (who.tag && who.tag !== homeTag(home))) ? { otherCatbox: !!who?.ok } : null;
 };
+// 对话口也一样：只换了 CATBOX_PORT 时它还是默认的 4501，上面可能是另一套的对话服务
+const chatTaken = async () => await up(cport) && await foreign(cport, { home, plat, kind: 'chat' });
+const chatMsg = `端口 ${cport}（对话服务）被另一套猫窝或别的程序占着，这一套没起来。另装一套要三个端口一起换：CATBOX_PORT、CATBOX_CHAT_PORT、CATBOX_SITE_PORT。`;
 const takenBefore = await portTaken();
 if (takenBefore) {
   console.error(`端口 ${port} 被${takenBefore.otherCatbox ? '另一套猫窝' : '别的程序'}占着，这一套没起来。先停掉它，或设环境变量 CATBOX_PORT（还有 CATBOX_CHAT_PORT、CATBOX_SITE_PORT）换几个没人用的端口再跑。`);
   process.exit(1);
 }
+if (await chatTaken()) { console.error(chatMsg); process.exit(1); }
 let startedChat = !await up(cport);
 const bothUp = async () => await up(port) && await up(cport);
 const startOwn = async () => { if (!await up(cport)) run('chat-server.mjs', 'chat'); if (!await up(port)) run('server.mjs', 'main'); };
@@ -152,5 +187,6 @@ if (takenAfter) {
   console.error(`端口 ${port} 被${takenAfter.otherCatbox ? '另一套猫窝' : '别的程序'}占着，这一套没起来。先停掉它，或设环境变量 CATBOX_PORT（还有 CATBOX_CHAT_PORT、CATBOX_SITE_PORT）换几个没人用的端口再跑。`);
   process.exit(1);
 }
+if (await chatTaken()) { console.error(chatMsg); await stop(port); process.exit(1); }
 if (await up(port) && await up(cport)) { markRestarting(5000); console.log(`CatBox：http://127.0.0.1:${port}/`); }
-else { console.error(`没起来，看 ${path.join(home, 'logs')}`); process.exit(1); }
+else { console.error([`没起来，看 ${path.join(home, 'logs')}`, ...whyNot()].join('\n')); process.exit(1); }

@@ -170,6 +170,7 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .winauto { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); white-space: normal; min-width: 0; cursor: pointer; }
 .winauto input { flex: none; accent-color: var(--honey); margin: 0; }
 .winrow input[type=range]:disabled { opacity: .4; cursor: not-allowed; filter: grayscale(1); }
+.set-note { margin: 6px 0 0; color: var(--mute); font-size: 12px; line-height: 1.5; }
 .winrow output.off { color: var(--mute); }
 
 /* 数据：本地需要备份的数据各多大 */
@@ -259,6 +260,7 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .selfver { flex-wrap: wrap; justify-content: flex-end; gap: 6px 10px; min-height: 24px; font-size: 13px; color: var(--mute); }
 .selfver > * { white-space: nowrap; }
 .selfver .storesize { color: var(--ink); }
+#notify-swipe { color: var(--mute); font-size: 12px; margin-top: 6px; }
 .selfver > .note { white-space: normal; color: var(--mute); font-size: 12px; flex-basis: 100%; }
 .selfver .bad { color: var(--mute); }
 .selfver a { color: inherit; font-size: 12.5px; text-underline-offset: 3px; }
@@ -270,9 +272,9 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .pane[data-wait] { background-position: 50% 24px; min-height: 80px; }
 .pane[data-wait] > * { visibility: hidden; }
 .storesize[data-wait]:empty { display: block; width: 22px; min-height: 26px; }
-.pill[data-wait] { opacity: .6; cursor: progress; }
 .int-dot.bad { background: var(--bad, #c62828); }
 .int-pick { display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 12px; }
+.int-pick + .int-row { border-top: 1px solid var(--line); }
 .int-seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .int-chip { padding: 5px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--mute); font-size: 12.5px; white-space: nowrap; }
 .int-chip:hover { border-color: var(--mute); color: var(--ink); }
@@ -281,3 +283,6 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .int-folder[hidden] { display: none; }
 .int-folder input { flex: 1; min-width: 0; padding: 5px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: 12.5px/1.4 Menlo, monospace; }
 #pane-agent[data-fail] > section { display: none; }
+/* 点了在等服务：控件上转圈 */
+button[aria-busy="true"] { opacity: .6; cursor: progress; }
+button[aria-busy="true"]::after, input[aria-busy="true"] + span::after { content: ""; display: inline-block; box-sizing: border-box; flex: none; width: 11px; height: 11px; margin-left: 6px; vertical-align: -1px; border: 1.7px solid rgb(245 185 46 / .24); border-top-color: #f5b92e; border-radius: 50%; animation: cb-spin .9s linear infinite; }

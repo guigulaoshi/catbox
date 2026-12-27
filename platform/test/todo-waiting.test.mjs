@@ -41,7 +41,7 @@ test('等别人处理：到期转待议；再等一次后只剩两个选择；�
     it = await one('等乙报价');
     assert.deepEqual([it.status, it.kind], ['todo', undefined]);
     assert.match(it.text, /等乙报价[\s\S]*已定：A 现在解决/);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('以前记下、没有期限的也按记下的时间算；手动改回待办再等，期限重新算', async () => {
@@ -54,7 +54,7 @@ test('以前记下、没有期限的也按记下的时间算；手动改回待�
     await dev.mutateTodo({ id: 'catbox', action: 'status', itemId: 'a', status: 'waiting' });
     const a = JSON.parse(await readFile(file, 'utf8')).items.find(x => x.id === 'a');
     assert.deepEqual([a.status, a.kind, a.waitUntil], ['waiting', undefined, t + 7 * DAY]);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('到期待议：讨论后换了选项，选 B 照新选项办；放回去等换回原话、算延过一次；没记时间的从现在起算', async () => {
@@ -79,7 +79,7 @@ test('到期待议：讨论后换了选项，选 B 照新选项办；放回去�
     const b = await read('b');
     assert.equal(b.text.match(/到期了/g).length, 1);
     assert.equal(b.options.length, 2, '只能延一次');
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('无痕对话：跨对话接口不列、按名字找不到；写准确编号能读', async () => {
@@ -114,5 +114,5 @@ test('到期待议：转回待办、改正文、讨论后拍板，都不留平�
     it = await get('b'); assert.deepEqual([it.text, it.kind, it.overdue, it.options?.length || 0], ['改过的', 'triage', undefined, 0]);
     await dev.replyTriage({ id: 'catbox', itemId: 'c', text: '就按上次说的办' });
     it = await get('c'); assert.equal(it.kind, undefined); assert.match(it.text, /^原话c\n已定：/);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

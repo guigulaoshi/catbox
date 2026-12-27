@@ -54,6 +54,8 @@ const steps = [
     } finally { await box.stop(); }
   } },
 ].filter(s => !only.length || only.includes(s.id));
+// 步骤名打错的话一步都不跑、照样退出码 0，看着像查过了
+if (!steps.length) { console.error(`没有这几步：${only.join(' ')}`); process.exit(2); }
 
 const results = [];
 for (const s of steps) {

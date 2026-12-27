@@ -45,6 +45,6 @@ test('右栏页面的深浅跟皮肤，不跟系统', { skip: browser ? false : 
     for (const p of pages) await p.close().catch(() => {});
     box.server.closeAllConnections?.();
     await new Promise(r => box.server.close(r));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

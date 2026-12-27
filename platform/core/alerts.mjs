@@ -77,6 +77,14 @@ export function createAlerts({ home = '', chat = null, auto = async () => false,
   async function forget(ids) {
     const drop = new Set(Array.isArray(ids) ? ids : []);
     if (!drop.size) return;
+    // 「最近报过没有」的记事键里带着对话编号（schedules-json 的带着目录），一起去掉
+    const theirs = k => [...drop].some(id => k.split(':')[1] === id || k.includes(`${path.sep}${id.split('.').pop()}${path.sep}.catbox${path.sep}`));
+    await (queue = queue.catch(() => {}).then(async () => {
+      const seen = file ? (await readJson(file, {})) || {} : (fresh.mem ||= {});
+      const gone = Object.keys(seen).filter(theirs);
+      for (const k of gone) delete seen[k];
+      if (file && gone.length) await writeJson(file, seen);
+    }));
     await hold(list => list.filter(x => !drop.has(x.to)));
   }
   // 一件每隔一会儿就做一次的事：连着三次不成才报，成了就从头数

@@ -60,7 +60,7 @@ test('树 list 模式（自媒体）：新建进 childrenIn、不脏父清单且
   const plainNode = await tree.find(plainId);
   assert.deepEqual(plainNode.tabs, [], '普通子对话没有剪辑页');
   assert.equal(JSON.parse(await readFile(path.join(media, 'catbox.json'), 'utf8')).children, undefined, '靠 chat.json 认，不写进父清单');
-  assert.deepEqual(JSON.parse(await readFile(path.join(media, '选题讨论/.catbox/chat.json'), 'utf8')), { id: '选题讨论' });
+  assert.deepEqual({ ...JSON.parse(await readFile(path.join(media, '选题讨论/.catbox/chat.json'), 'utf8')), uid: '' }, { id: '选题讨论', uid: '' });
   assert.deepEqual((await tree.nodes()).filter(n => n.parent === 'media').map(n => n.name).sort(), ['旧片', '选题讨论'].sort());
 });
 
@@ -76,7 +76,7 @@ test('树：坏 JSON 清单容错不崩溃', async () => {
 
 test('树：列表命令给各级下级视频带分组，归档和恢复沿用原对话编号', async t => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-list-groups-'));
-  t.after(() => rm(top, { recursive: true, force: true }));
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const home = path.join(top, 'home'), self = path.join(top, 'self'), media = path.join(top, 'media');
   await mkdir(home, { recursive: true });
   await mkdir(self, { recursive: true });
@@ -229,7 +229,7 @@ test('平台安全边界：本机口防 Host 伪造、POST 强制 X-Catbox、配
     assert.equal(path.basename(stemNode.dir), 'evil', '../evil 生成目录名应为 evil 而非 -evil');
   } finally {
     await new Promise(r => box.server.close(r));
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -449,7 +449,7 @@ test('对话靠 .catbox/chat.json 认：直接子目录和 childrenIn 里的自�
   assert.equal((await tree.find('life.reading')).name, '读书计划', '名字是目录名');
   // 新建：写 chat.json，不写进上级清单
   assert.equal(await tree.add({ parent: 'life.reading.math', name: '应用题' }), 'life.reading.math.应用题');
-  assert.deepEqual(JSON.parse(await readFile(path.join(life, '读书计划/数学/应用题/.catbox/chat.json'), 'utf8')), { id: '应用题' });
+  assert.deepEqual({ ...JSON.parse(await readFile(path.join(life, '读书计划/数学/应用题/.catbox/chat.json'), 'utf8')), uid: '' }, { id: '应用题', uid: '' });
   assert.equal(JSON.parse(await readFile(path.join(life, 'catbox.json'), 'utf8')).children, undefined);
 });
 
@@ -546,6 +546,7 @@ test('树：名字里的换行、Tab 压成空格；目录名 Mac、Windows 都�
   assert.equal(path.basename((await made('a?b*c<d>e|f"g')).dir), 'a-b-c-d-e-f-g');
   assert.equal(path.basename((await made('收尾...')).dir), '收尾');
   assert.equal(path.basename((await made('CON')).dir), 'CON-');
+  assert.equal(path.basename((await made('nul.txt')).dir), 'nul-.txt', '带后缀的保留名，改的是点前面那一段');
   assert.equal((await made('全角　空格')).name, '全角　空格', '全角空格是名字的一部分，不动');
   await tree.rename(a.id, '改\n名');
   assert.equal((await tree.find(a.id)).name, '改 名');
@@ -624,7 +625,7 @@ test('安卓壳存 data: 地址的文件：百分号逐字节解，「+」不变
     assert.equal(hex('%FF%00x'), 'ff0078');
     assert.equal(hex('中%E6%96%87'), Buffer.from('中文').toString('hex'));
     assert.equal(hex('100%'), Buffer.from('100%').toString('hex'), '不成对的 % 照原样');
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('独立 Git 仓库对话挂载/创建自动排除 .catbox/（兼容根、子目录、worktree，幂等且不动总仓）', async t => {
@@ -725,7 +726,7 @@ test('防暴力限流 HTTP 429 不触发 onError 错误日志，5xx 仍照常记
   const { selfTls } = await import('../lib/tls.mjs');
   const https = await import('node:https');
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-429-'));
-  t.after(() => rm(top, { recursive: true, force: true }));
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const tls = await selfTls(path.join(top, 'tls'));
   const devices = {
     async check() { return null; },

@@ -22,7 +22,7 @@ const BG_TOOLS = new Set(['Workflow', 'Monitor']);
 function startedId(use, text) {
   if (!use) return '';
   // 一开始就放后台的，和前台跑超时被挪到后台的（“moved to the background (ID: …)”）都算
-  if (use.name === 'Bash') return /(?:running in background with ID:|moved to the background \(ID:)\s*([\w-]+)/.exec(text)?.[1] || '';
+  if (use.name === 'Bash' || use.name === 'PowerShell') return /(?:running in background with ID:|moved to the background \(ID:)\s*([\w-]+)/.exec(text)?.[1] || '';
   // 子 Agent 默认就放后台，不写 run_in_background 也可能在后台：看回话说没说放到后台了（前台跑完的回话里也带 agentId，不算）
   if (WORKERS.has(use.name)) return use.input.run_in_background || /Async agent launched|working in the background/i.test(text) ? /agentId:\s*([\w-]+)/.exec(text)?.[1] || '' : '';
   // Workflow 回 “Task ID: …”，Monitor 回 “Monitor started (task …, expires in …)”

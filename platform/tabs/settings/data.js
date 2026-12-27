@@ -262,7 +262,7 @@ async function drawDataOnce() {
     if (!d || d.error) { $('bk-groups').replaceChildren(el('div', 'bk-empty', '暂时算不出来')); return; }
     const plat = d.platform || [], arch = d.archive || [], proj = d.chats || [];
     const groups = [group('平台数据', plat.map(x => ({ ...x })))];
-    if (arch.length) groups.push(group('聊天记录', arch.map(a => ({ name: a.name, user: true, size: a.size, meta: `${a.months} 个月` }))));
+    if (arch.length) groups.push(group('聊天记录', arch.map(a => ({ name: a.name, user: !a.root, size: a.size, meta: `${a.months} 个月` }))));
     if (proj.length) groups.push(group('对话里的文件', proj.map(p => ({ name: p.name, user: true, size: p.size, self: p.self, parts: (p.parts || []).map(x => ({ name: x.path, size: x.size, user: true })) }))));
     $('bk-groups').replaceChildren(...groups);
 }

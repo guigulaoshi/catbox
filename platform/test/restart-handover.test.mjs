@@ -217,14 +217,16 @@ test('看门狗只停真是自己的旧进程：号给了别的程序的不碰',
   t.after(async () => {
     for (const p of [dog, other]) {
       if (!p) continue;
-      if (p.exitCode === null) { const exited = new Promise(r => p.once('exit', r)); p.kill(); await exited; }
+      if (p.exitCode === null && p.signalCode === null) { const exited = new Promise(r => p.once('exit', r)); p.kill(); await exited; }
     }
     await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   other = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e5)'], { stdio: 'ignore' });
   await writeFile(path.join(dir, 'watchdog.pid'), JSON.stringify({ pid: other.pid, at: Date.now() - 3600e3 }));
   dog = spawn(process.execPath, [path.join(plat, 'bin', 'app-watchdog.mjs'), '--pid', String(process.pid), '--user-data', dir, '--poll', '100'], { stdio: 'ignore' });
-  await until(async () => JSON.parse(await readFile(path.join(dir, 'watchdog.pid'), 'utf8').catch(() => '{}')).pid === dog.pid, '看门狗接手');
+  // 看门狗正在写的那一下读到的是半截，下一圈再读
+  const holder = async () => { try { return JSON.parse(await readFile(path.join(dir, 'watchdog.pid'), 'utf8')).pid; } catch { return 0; } };
+  await until(async () => await holder() === dog.pid, '看门狗接手');
   assert.ok(alive(other.pid));
 });
 

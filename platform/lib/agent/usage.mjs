@@ -6,9 +6,11 @@ import { open, readdir, stat } from 'node:fs/promises';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { agentEnv, createRpc } from './proc.mjs';
-import { spawnCommand } from '../os.mjs';
+import { killTree, spawnCommand } from '../os.mjs';
 
 const TTL = 3 * 60000, RUN_MS = 45000;
+// 「没登录」的结果只记这么久：用户多半马上去终端登录，登完回来不该还挂着「未登录」
+const AUTH_TTL = 10000;
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 const clamp = n => Math.max(0, Math.min(100, Math.round(Number(n))));
 
@@ -116,9 +118,9 @@ export function parseCodex(limits) {
 // 跑一个命令拿输出（超时就收掉）
 function runCmd(bin, args, { includeStderr = false, timeout = RUN_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawnCommand(bin, args, { cwd: tmpdir(), env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnCommand(bin, args, { cwd: tmpdir(), env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'], group: true });
     let out = '', err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`${bin} 没有回`)); }, timeout);
+    const timer = setTimeout(() => { killTree(child.pid, 'SIGKILL'); reject(new Error(`${bin} 没有回`)); }, timeout);
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { err = (err + d).slice(includeStderr ? -16000 : -2000); });
@@ -228,7 +230,7 @@ export function createUsage({ run = runCmd, codex = codexLimits, ttl = TTL, now 
     codex: async () => {
       try { return { codex: parseCodex(await codex()), authNeeded: false }; }
       catch (e) {
-        if (/login|unauth|401|expired|not logged/i.test(String(e?.message || e))) return { codex: {}, authNeeded: true };
+        if (/login|unauth|authentication required|401|expired|not logged/i.test(String(e?.message || e))) return { codex: {}, authNeeded: true };
         throw e;
       }
     },
@@ -259,7 +261,7 @@ export function createUsage({ run = runCmd, codex = codexLimits, ttl = TTL, now 
   const overdue = (data, at) => { let hit = false; JSON.stringify(data || {}, (k, v) => { if (k === 'resetAt' && v > at && v <= now()) hit = true; return v; }); return hit; };
   async function raw(agent) {
     const had = cache.get(agent);
-    if (had?.data && (now() - had.at < ttl || (had.data.holdUntil || 0) > now()) && !overdue(had.data, had.at)) return had.data;
+    if (had?.data && (now() - had.at < (had.data.authNeeded ? Math.min(ttl, AUTH_TTL) : ttl) || (had.data.holdUntil || 0) > now()) && !overdue(had.data, had.at)) return had.data;
     // 已有旧缓存：立即先返回旧缓存，同时后台静默刷新（SWR），绝不让界面变空
     if (had?.data) {
       if (!had.job) void refresh(agent, had).catch(() => {});

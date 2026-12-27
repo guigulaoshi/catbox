@@ -15,11 +15,15 @@ import { etagOf, gzipResponse, sameTag } from './slim.mjs';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 // 系统、运行时的原始报错：errno 开头的、JS 自己的英文报错
 export const RAW = /^(?:\w*Error: )?(?:E[A-Z]{3,}\b|SQLITE_|ERR_|Cannot (?:read|set|find|destructure)|Unexpected (?:token|end|non-)|fetch failed|The operation was aborted|[\w.$]+ is not (?:a function|defined|iterable)|Command failed)/;
+// 写不进去的那几种（磁盘满、只读、没权限）单说一句，用户自己能处理
+const DISK = /^(?:\w*Error: )?(?:ENOSPC|EDQUOT|EROFS|EACCES|EPERM)\b/;
+const sysSay = text => (DISK.test(text) ? '文件读写失败，看看磁盘是不是满了、文件夹有没有权限' : '服务出错了');
 const LOCAL = /^(127\.0\.0\.1|localhost)(:\d+)?$/;
 
 // devices：createDevices 造的；term：对话服务的转发；
 // landing(ua)：设备配对完跳到哪一页；pages：地址 → 静态文件（相对 root）；pageHeaders(地址)：静态页另加的响应头（内容安全策略这些）；
 // tls：外面那个口的证书（没有就不开外面的口）；sitePort：外面那个口的端口（配对地址里用）；hosts()：配对地址优先用的名字（如 Tailscale 的 *.ts.net，有正规证书）
+// outPages：对话目录里的网页在系统浏览器里打开用的一次性地址（core/out-pages.mjs），系统浏览器没配过对，认票不认设备
 // pairPage / open：没配对的设备打开页面时给配对页（输 6 位码），open 里的文件（图标、manifest、配对页脚本）不配对也能拿
 // 打开了不存在的地址：说一句、给个回首页的链接，跟着界面语言和皮肤
 const LOST = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="/i18n.js"></script><title>CatBox</title>
@@ -27,7 +31,7 @@ const LOST = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><met
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--ink)}
 main{padding:24px;text-align:center}h1{font-size:18px;margin:0 0 10px;white-space:nowrap}a{color:var(--mute);white-space:nowrap}</style><link rel="stylesheet" href="/theme.css"></head>
 <body><main><h1>页面不存在</h1><a href="/">回到首页</a></main></body></html>`;
-export function createPlatform({ devices, term, svc = null, handlers = [], files = [], pages = {}, root, pageHeaders = () => ({}), landing = () => '/', tls = null, sitePort = 4322, hosts = () => [], pairPage = '', open = {}, onError = () => {} }) {
+export function createPlatform({ devices, term, svc = null, handlers = [], files = [], pages = {}, root, pageHeaders = () => ({}), landing = () => '/', tls = null, sitePort = 4322, hosts = () => [], pairPage = '', open = {}, outPages = null, onError = () => {} }) {
   // 各台设备现在开着的响应（长连接也在里面）：移除一台时当场断掉，不等它自己断
   const openBy = new Map();
   const cut = (id, except) => { for (const r of openBy.get(id) || []) if (r !== except) r.destroy(); };
@@ -66,7 +70,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         try { onError(new Error(String(value?.error || `HTTP ${status}`)), { method: req.method, path: url.pathname, status, remote }); } catch { /* logging must not break the response */ }
       }
       // 系统的原始报错（带本机路径、英文堆栈）只进日志，不发给页面
-      if (status >= 400 && RAW.test(String(value?.error || ''))) value = { ...value, error: '服务出错了' };
+      if (status >= 400 && RAW.test(String(value?.error || ''))) value = { ...value, error: sysSay(String(value.error)) };
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value));
     };
     // 请求体一律是对象：null、数组、数字这类当空对象，各接口不用自己防「读 null 的属性」；读不懂、太大的带上 400 / 413
@@ -129,6 +133,10 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `catbox_dev=${token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict`, 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify({ ok: true, to: landing(ua) }));
       }
+      if (outPages && req.method === 'GET' && url.pathname.startsWith('/page/')) {
+        if (!remote && !LOCAL.test(req.headers.host || '')) return send(403, { error: '只接受本机访问' });
+        return await outPages.serve({ req, res, url, remote });
+      }
       const device = remote ? await devices.check(/(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1]) : null;
       const outside = remote && !device;
       if (device?.id) {
@@ -177,7 +185,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       }
       if (req.method === 'POST' && req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
       // remote：从外网口（4502）来的，到这里已经是配对过的设备；权限跟本机一样，不再按它挡
-      const ctx = { req, res, url, send, body, remote, device: device?.name || device?.id || '' };
+      const ctx = { req, res, url, send, body, remote, device: device?.name || device?.id || '', deviceId: device?.id || '' };
       for (const h of handlers) if (await h(ctx)) return;
       if (req.method !== 'GET') return send(405, { error: '不支持的方法' });
       for (const f of files) if (await f(ctx)) return;
@@ -209,7 +217,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
           const killer = setTimeout(() => req.destroy(), 2000);
           killer.unref();
           req.once('end', () => clearTimeout(killer));
-        } else send(status, { error: sys ? '服务出错了' : plain ? error.message : error instanceof SyntaxError ? '请求内容读不懂' : '服务出错了' });
+        } else send(status, { error: sys ? sysSay(String(error.code)) : plain ? error.message : error instanceof SyntaxError ? '请求内容读不懂' : '服务出错了' });
       } else res.end();
     }
   };

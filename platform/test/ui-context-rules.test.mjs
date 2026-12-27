@@ -49,7 +49,7 @@ test('规范接口：总目录 → 全部对话 → 上级 → 本级，软链�
     const c2 = createContext({ tree: { trail: async () => [{ id: 'catbox', name: '猫窝', dir: nest }] }, chatsDir: f.chats, rootDir: f.root, skillsDir: f.skills, platformDir: plat2 });
     const cat = await c2.rules('catbox'); c2.close();
     assert.ok(cat.some(r => r.level === '猫窝' && /平台约定/.test(r.text)), '猫窝带上平台的 AGENTS.md');
-  } finally { await rm(f.top, { recursive: true, force: true }); }
+  } finally { await rm(f.top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('简介里的「规范」页：等的时候转圈，按级列出，能搜', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {

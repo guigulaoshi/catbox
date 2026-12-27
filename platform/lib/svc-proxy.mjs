@@ -2,6 +2,7 @@
 // 只放行项目树里登记过的端口，平台自己的端口（主服务、对外口、对话服务）永远不转：转过去的请求来自 127.0.0.1，会被当成本机，借道拿到只给本机的接口；不把 CatBox 的凭据（Cookie）传给上游服务；非 GET 请求校验同源。
 // HTML 页面重写根绝对路径并注入极简脚本给 fetch/XHR/EventSource 补上 /svc/<端口> 前缀；JS/CSS 动态加载的根路径靠同源 Referer 兜底。
 import http from 'node:http';
+import { selfFramed } from './csp.mjs';
 import { onCut, relayBody, relayRequest } from './proxy-relay.mjs';
 import { etagOf, sameTag } from './slim.mjs';
 
@@ -33,7 +34,7 @@ function rewriteHtml(html, port) {
 }
 
 // onUse(端口)：有请求经过就记一下（服务按需起停，算在用）；wake(端口, 等多久)：服务睡着时叫醒它，等它听上
-export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse = () => {}, wake = null }) {
+export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse = () => {}, wake = null, foreign = async () => false }) {
   async function handle(req, res, url) {
     const origin = req.headers.origin;
     if (req.method !== 'GET' && req.method !== 'HEAD' && origin) {
@@ -66,6 +67,12 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
     if (!allowed || !allowed.has(port)) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify({ error: '端口没在任何对话里登记' }));
+    }
+    // 端口上是别套猫窝的服务：不转
+    if (await foreign(port)) {
+      if (req.method === 'GET' && /text\/html/.test(req.headers.accept || '')) { res.writeHead(302, { Location: `/raw/catbox/tabs/wait/index.html?why=foreign&port=${port}` }); return res.end(); }
+      res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ error: '端口上是另一套猫窝的服务，没有连它' }));
     }
     if (res.destroyed) return;   // 等的时候对方走了
     onUse(port);
@@ -101,8 +108,7 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
       delete out['set-cookie'];
       out['referrer-policy'] = 'same-origin';
       if (out['content-security-policy']) {
-        out['content-security-policy'] = String(out['content-security-policy'])
-          .replace(/frame-ancestors [^;]*/, "frame-ancestors 'self'");
+        out['content-security-policy'] = selfFramed(out['content-security-policy']);
       }
       if (out.location) {
         const loc = String(out.location);

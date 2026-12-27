@@ -51,7 +51,7 @@ export function mountSched(host, id, hides = () => false) {
   const shut = () => { if (!menuOf) return; menuOf = ''; void draw(); };
   document.addEventListener('click', e => { if (!e.target.closest?.('.schedmenu')) shut(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') shut(); });
-  let names = new Map(), hiddenGroups = new Set(), oops = '';
+  let names = new Map(), hiddenGroups = new Set(), oops = '', stale = false;
   const memFold = {};
   // 重画排队：正在画的时候又要画（点了按钮、服务那边说变了），等这一遍画完再画一遍，不同时画两遍叠出两份
   let drawing = null, again = false;
@@ -61,9 +61,12 @@ export function mountSched(host, id, hides = () => false) {
     return drawing;
   }
   async function drawOnce() {
-    const [j, tree] = await Promise.all([getJson(`/api/schedules?id=${encodeURIComponent(id)}`), names.size ? null : getJson('/api/tree')]);
+    const renew = stale || !names.size;
+    stale = false;
+    const [j, tree] = await Promise.all([getJson(`/api/schedules?id=${encodeURIComponent(id)}`), renew ? getJson('/api/tree') : null]);
     if (tree?.nodes) {
       names = new Map(tree.nodes.map(n => [n.id, n.name]));
+      for (const [key, g] of gone) if (!names.has(g.t.owner) && g.t.owner !== id) gone.delete(key);
       const byId = new Map(tree.nodes.map(n => [n.id, n]));
       const isHid = nid => { for (let c = byId.get(nid), seen = new Set(); c && !seen.has(c.id); c = byId.get(c.parent)) { seen.add(c.id); if (c.hidden) return true; } return false; };
       hiddenGroups = new Set(tree.nodes.filter(n => isHid(n.id)).map(n => n.id));
@@ -91,7 +94,14 @@ export function mountSched(host, id, hides = () => false) {
       if (i === tasks.length) { const last = tasks.map(t => t.owner).lastIndexOf(g.t.owner); i = last < 0 ? tasks.length : last + 1; }
       tasks.splice(i, 0, { ...g.t, gone: true });
     }
-    if (!tasks.length) { host.append(el('div', 'empty', '还没有定时任务')); return; }
+    const broken = (j.broken || []).filter(x => !hides(x.id));
+    for (const { name } of broken) {
+      const line = el('div', 'empty schederr');
+      const who = el('b', '', name); who.translate = false;
+      line.append(who, el('span', '', '的定时任务文件坏了，里面的任务不会按时跑，原文件没动'));
+      host.append(line);
+    }
+    if (!tasks.length) { if (!broken.length) host.append(el('div', 'empty', '还没有定时任务')); return; }
     // 本层自己的在最上面，下一级每段对话一组（猫窝直属子对话按各自子对话名分，其它顶层对话按顶层分）
     const groupOf = owner => (owner === id ? '' : owner.startsWith(`${id}.`) ? `${id}.${owner.slice(id.length + 1).split('.')[0]}` : owner.split('.')[0]);
     const groups = new Map([['', []]]);
@@ -208,5 +218,6 @@ export function mountSched(host, id, hides = () => false) {
   // 数据回来之前先放转圈
   host.replaceChildren(el('div', 'cb-loading'));
   void draw();
-  return () => void draw();
+  // opts.chats：对话树变了，名字、分组重取，对话已经没了的「撤销」行收掉
+  return opts => { if (opts?.chats) stale = true; void draw(); };
 }

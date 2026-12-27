@@ -27,7 +27,8 @@ test('右栏页面：露出来的收到 on: true，切走的、手机上划出�
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const read = which => page.evaluate(w => new Promise(done => { const f = [...document.querySelectorAll('#views iframe')].find(x => (x.getAttribute('src') || '').includes(w)); if (!f) return done(null); const h = e => { if (e.data?.k === w) { removeEventListener('message', h); done(e.data.v); } }; addEventListener('message', h); f.contentWindow.postMessage('x', '*'); setTimeout(() => done('none'), 200); }), which);
-  const until = async (which, want) => { let g; for (let i = 0; i < 80; i++) { g = await read(which); if (JSON.stringify(g) === JSON.stringify(want)) return g; } return g; };
+  // 按时间等，不按次数：页面还没建出来时 read 当场回 null，机器忙时数几十次也就一眨眼
+  const until = async (which, want) => { let g; for (const end = Date.now() + 15000; Date.now() < end;) { g = await read(which); if (JSON.stringify(g) === JSON.stringify(want)) return g; await new Promise(r => setTimeout(r, 20)); } return g; };
   try {
     await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
     await page.click('.node[data-id="p"] button.name');

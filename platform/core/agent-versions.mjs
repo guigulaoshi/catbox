@@ -1,13 +1,14 @@
 // 当前版本与模型名来自本机 CLI，发行版本来自它的安装渠道。界面只读缓存。
 import { createInterface } from 'node:readline';
 import { realpath, stat } from 'node:fs/promises';
-import { arch, homedir, tmpdir } from 'node:os';
+import { arch, tmpdir } from 'node:os';
 import path from 'node:path';
 import { agentInstallation } from '../bin/agent-update.mjs';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { findCommand, IS_MAC, IS_WIN, killTree, spawnCommand, withPath } from '../lib/os.mjs';
 import { runQuiet } from './inventory.mjs';
 import { BUILTIN_AGENTS } from '../lib/agent/agents.mjs';
+import { claudeDir } from '../lib/agent/dirs.mjs';
 
 export const VERSION_INTERVAL = 12 * 3600e3;
 export const versionNumber = value => /\b\d+\.\d+\.\d+\b/.exec(String(value || ''))?.[0] || '';
@@ -94,7 +95,7 @@ async function releaseVersion(agent, channel) {
     return (await r.json()).map(d => d.name).filter(v => /^\d+\.\d+\.\d+$/.test(v)).reduce((a, b) => newer(a, b) ? a : b, '');
   }
   if (agent === 'claude') {
-    const settings = await readJson(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude'), 'settings.json'), {});
+    const settings = await readJson(path.join(claudeDir(), 'settings.json'), {});
     const lane = settings?.autoUpdatesChannel === 'stable' ? 'stable' : 'latest';
     return versionNumber(await (await get(`https://downloads.claude.ai/claude-code-releases/${lane}`)).text());
   }

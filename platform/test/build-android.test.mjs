@@ -65,3 +65,18 @@ test('现成安装包跟元数据的校验码对不上：不复用，重打', op
     assert.equal(JSON.parse(readFileSync(`${t.apk}.json`, 'utf8')).sha256, sha(readFileSync(t.apk)));
   } finally { rmSync(top, { recursive: true, force: true }); }
 });
+
+test('签名失败时上一个好包和它的元数据还在；参数写错直接停下，不打包装机', opt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'build-android-'));
+  try {
+    const t = setup(top), meta = readFileSync(`${t.apk}.json`, 'utf8');
+    writeFileSync(path.join(top, 'sdk/build-tools/35.0.0/apksigner'), '#!/bin/zsh\nexit 1\n');
+    const r = await t.build('--force');
+    assert.equal(r.code, 1, r.text);
+    assert.deepEqual(readFileSync(t.apk), t.official);
+    assert.equal(readFileSync(`${t.apk}.json`, 'utf8'), meta);
+    const bad = await t.build('--help');
+    assert.equal(bad.code, 1);
+    assert.match(bad.text, /用法/);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});

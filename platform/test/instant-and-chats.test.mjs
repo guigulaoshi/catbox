@@ -237,7 +237,7 @@ test('目录搬家优先原地续接：保留旧会话编号尝试续接，成�
   await mkdir(home, { recursive: true }); await mkdir(self, { recursive: true }); await mkdir(dirA, { recursive: true }); await mkdir(dirB, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'proj', dir: dirA }]));
   const tree = createTree({ home, self: { id: 'catbox', dir: self, name: '平台' } });
-  const fakeAgents = { shell: async want => ({ id: want || 'antigravity', tune: {}, start: 'agy', resume: '' }) };
+  const fakeAgents = { first: async () => ({ id: 'antigravity', sure: true }), shell: async want => ({ id: want || 'antigravity', tune: {}, start: 'agy', resume: '' }) };
   const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents: fakeAgents });
 
   assert.equal(await talks.setNative('proj', 'antigravity', 'aaaa1111-2222', dirA), true);
@@ -289,7 +289,7 @@ test('新建的对话目录不接同一路径上以前的会话（归档后再�
   await mkdir(home, { recursive: true }); await mkdir(self, { recursive: true }); await mkdir(up, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'up', dir: up }]));
   const tree = createTree({ home, self: { id: 'catbox', dir: self, name: '平台' } });
-  const fakeAgents = { shell: async want => ({ id: want || 'claude', tune: {}, start: 'claude', resume: 'claude -r' }) };
+  const fakeAgents = { first: async () => ({ id: 'claude', sure: true }), shell: async want => ({ id: want || 'claude', tune: {}, start: 'claude', resume: 'claude -r' }) };
   const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents: fakeAgents, home: fakeHome });
   // 同一路径上有一段旧 Claude 会话（就是归档掉的那段对话留在 Claude 自己那边的记录）
   const oldSession = async (dir, sid) => {
@@ -619,7 +619,7 @@ test('setNative 清空失效会话编号时同步清掉同编号的停放记录�
   await mkdir(home, { recursive: true }); await mkdir(self, { recursive: true }); await mkdir(dir, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'proj', dir }]));
   const tree = createTree({ home, self: { id: 'catbox', dir: self, name: '平台' } });
-  const fakeAgents = { shell: async want => ({ id: want || 'antigravity', tune: {}, start: 'agy', resume: '' }) };
+  const fakeAgents = { first: async () => ({ id: 'antigravity', sure: true }), shell: async want => ({ id: want || 'antigravity', tune: {}, start: 'agy', resume: '' }) };
   const file = path.join(home, 'talks.json');
   await writeFile(file, JSON.stringify({ proj: { agent: 'antigravity', natives: { antigravity: 'dead-1111' }, parked: { antigravity: { id: 'dead-1111', at: 1 } } } }));
   const talks = createTalks({ file, tree, agents: fakeAgents });

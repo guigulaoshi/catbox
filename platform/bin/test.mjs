@@ -45,14 +45,14 @@ const gitN = Number(process.env.GIT_CONFIG_COUNT) || 0;
 // Git Bash 会把 /tmp 挂到原生临时目录，测试结束前后都要保持这一目录有效。
 const tempImport = pathToFileURL(path.join(plat, 'test', '_tmp.mjs')).href;
 const baseEnv = {
-  ...process.env, CATBOX_TEST: '1', CATBOX_TEST_TMP: scratch, TMPDIR: scratch,
+  ...process.env, CATBOX_TEST: '1', CATBOX_TEST_TMP: scratch, TMPDIR: scratch, CATBOX_TRASH: path.join(scratch, 'Trash'),
   NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import="${tempImport}"`].filter(Boolean).join(' '),
   GIT_CONFIG_COUNT: String(gitN + 1), [`GIT_CONFIG_KEY_${gitN}`]: 'core.autocrlf', [`GIT_CONFIG_VALUE_${gitN}`]: 'false',
 };
 
 // 跑一次 node --test，输出照样打出来（quiet 时攒着最后一起打），回 { code, text, ms, durations }（durations：各文件用例耗时加起来）
-// 默认并发压在核数一半以内（最多 4 路），避免多核机吃满并发拉起大量 Node 与 Chromium 子进程；支持 CATBOX_TEST_CONCURRENCY 覆盖
-const testConcurrency = Math.max(1, Number(process.env.CATBOX_TEST_CONCURRENCY) || Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2))));
+// 默认并发比核数少 2、最多 4 路，避免多核机吃满并发拉起大量 Node 与 Chromium 子进程；支持 CATBOX_TEST_CONCURRENCY 覆盖
+const testConcurrency = Math.max(1, Number(process.env.CATBOX_TEST_CONCURRENCY) || Math.max(2, Math.min(4, availableParallelism() - 2)));
 // 一条测试最多跑这么久，到点算没过并报出名字；测完不等残留的句柄、文件进程直接退：不然一条卡住整批静默挂到 CI 超时，看不出是谁
 const TEST_TIMEOUT_MS = Number(process.env.CATBOX_TEST_TIMEOUT_MS) || (pushMode ? 15 : 5) * 60000;
 function nodeTest(files, { env = {}, quiet = false } = {}) {

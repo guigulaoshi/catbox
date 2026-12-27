@@ -13,10 +13,23 @@ test('模板英文：收 name、description、各页面的 name 和 description'
   const root = await mkdtemp(path.join(tmpdir(), 'tplwords-'));
   try {
     await mkdir(path.join(root, 'templates', 'trip'), { recursive: true });
-    await writeFile(path.join(root, 'templates', 'trip', 'template.json'), JSON.stringify({ name: '旅游', description: '旅行工作台', en: { name: 'Travel', description: 'Trip desk', tabs: { it: { name: 'Itinerary', description: 'Calendar and map' } } }, tabs: [{ id: 'it', name: '行程', description: '日历和地图' }] }));
+    await writeFile(path.join(root, 'templates', 'trip', 'template.json'), JSON.stringify({ name: '旅游', description: '旅行工作台', en: { name: 'Travel', description: 'Trip desk', tabs: { it: { name: 'Itinerary', description: 'Calendar and map' } }, words: { '缓存（旅游）': 'Caches (Travel)' } }, tabs: [{ id: 'it', name: '行程', description: '日历和地图' }] }));
     await writeFile(path.join(root, 'catbox.json'), JSON.stringify({ name: '猫窝', en: { name: 'CatBox' } }));
-    assert.deepEqual(await templateWords({ templatesDir: path.join(root, 'templates'), selfDir: root }), { 猫窝: 'CatBox', 旅游: 'Travel', 旅行工作台: 'Trip desk', 行程: 'Itinerary', 日历和地图: 'Calendar and map' });
+    assert.deepEqual(await templateWords({ templatesDir: path.join(root, 'templates'), selfDir: root }), { 猫窝: 'CatBox', 旅游: 'Travel', 旅行工作台: 'Trip desk', 行程: 'Itinerary', 日历和地图: 'Calendar and map', '缓存（旅游）': 'Caches (Travel)' });
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// 模板往「存储」「工具」两页报的条目是服务端拼出来的字，词典只认得模板自己带的
+test('自媒体报给「存储」的组名、说明、保存位置都有英文', async () => {
+  const dir = path.join(here, '..', '..', 'templates', 'media');
+  const src = await readFile(path.join(dir, 'media', 'manage', 'tools.mjs'), 'utf8').catch(() => '');
+  if (!src) return;
+  const words = await templateWords({ templatesDir: path.dirname(dir) });
+  const said = [...src.matchAll(/await add\('缓存', '[^']+', '([^']+)', '([^']+)'/g)].flatMap(m => [m[1], m[2]])
+    .concat([...src.matchAll(/await dep\('[^']+', '[^']+', '([^']*)', '([^']+)'/g)].flatMap(m => [m[1], m[2]]))
+    .filter(s => /[\u4e00-\u9fff]/.test(s));
+  assert.ok(said.length > 15, '认不出那几条了，这条测试要跟着改');
+  assert.deepEqual(said.filter(s => !words[s]), []);
 });
 
 test('装着的模板都带英文：名字、介绍，每个页面的名字和说明', async () => {

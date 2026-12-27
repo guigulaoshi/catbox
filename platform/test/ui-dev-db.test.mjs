@@ -34,5 +34,5 @@ test('开发 › 数据库英文界面：行数、超时说英文，SQLite 报�
     assert.equal(await page.textContent('.dberr'), 'Query ran over 2 s and was stopped');
     await run();
     await page.waitForFunction(() => document.querySelector('.dberr')?.textContent === 'no such table: nope');
-  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

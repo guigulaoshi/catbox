@@ -5,13 +5,15 @@
 // GET /api/skills → 列出全部模板与共享技能；
 // POST /api/skills/sync → 同步共享技能软链到三家 Agent（主服务开机和技能目录变了时也自动同步）；
 // POST /api/skills/remove → 把共享技能目录挪进废纸篓并清掉三家软链。
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { SANDBOX_CSP } from '../lib/csp.mjs';
+import { lstat, mkdir, readdir, readFile, readlink, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { sandboxCsp } from '../lib/csp.mjs';
 import { linkDir } from '../lib/os.mjs';
+import { moveToTrash, trashDir } from '../lib/trash.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson } from '../lib/agent/jsonfile.mjs';
 import { etagOf, sameTag } from '../lib/slim.mjs';
+import { claudeDir, codexDir } from '../lib/agent/dirs.mjs';
 
 const ID_OK = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,80}$/;   // . 和 .. 不是编号：拼进路径就跑到技能目录外面
 const ICON_TYPES = { '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon' };
@@ -23,7 +25,7 @@ const AGENTS = [
 
 // 解析 SKILL.md 顶部的 YAML frontmatter（name / description）
 export function parseSkillFrontmatter(text = '') {
-  const m = String(text).match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const m = String(text).replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!m) return { name: '', description: '' };
   let name = '', description = '', inDesc = false;
   const descLines = [];
@@ -64,9 +66,10 @@ async function dirSize(dir, depth = 0) {
 export const requiresOf = cfg => normList(cfg?.requires);
 const normList = v => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? [v] : [])).map(s => String(s || '').trim()).filter(Boolean);
 
-export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundleDir = '', tree = null, home = homedir(), trash = path.join(homedir(), '.Trash'), onChange = () => {} }) {
+export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundleDir = '', tree = null, home = homedir(), trash = trashDir(), onChange = () => {} }) {
   const tplDir = templatesDir || '';
-  const agentRoots = () => AGENTS.map(([id, rel]) => [id, path.join(home, rel)]);
+  const moved = { claude: claudeDir, codex: codexDir };
+  const agentRoots = () => AGENTS.map(([id, rel]) => [id, moved[id] ? path.join(moved[id](home), 'skills') : path.join(home, rel)]);
   const chatSkillSyncSeen = new Map();
 
   async function resolveIcon(dir, rel) {
@@ -132,18 +135,20 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     const absChat = path.resolve(chatDir);
     // 对话目录还不在（比如 list 列出来、还没建目录的视频）就不同步，免得凭空建出只有技能软链的空文件夹
     if (!(await stat(absChat).then(st => st.isDirectory(), () => false))) return;
-    const key = `${absChat}|${[...ids].sort().join(',')}`;
+    // 从没挂过技能、现在也没模板的对话不用扫
+    if (!ids.length && !chatSkillSyncSeen.has(absChat)) return;
+    const desired = new Map();
+    for (const tid of ids) {
+      const info = await templateManifest(tid).catch(() => null);
+      if (!info) continue;
+      if (info.skillMd) desired.set(info.id, info.dir);
+      for (const ps of info.privateSkills || []) desired.set(ps.id, ps.dir);
+    }
+    // 要挂的东西没变就不重做：模板加了、删了技能，换了模板、撤了模板都算变了
+    const key = [...desired].map(([id, dir]) => `${id}=${dir}`).sort().join('|');
     const prev = chatSkillSyncSeen.get(absChat);
     if (prev?.key === key) return prev.job;
     const job = (async () => {
-      const desired = new Map();
-      for (const tid of ids) {
-        const info = await templateManifest(tid).catch(() => null);
-        if (!info) continue;
-        if (info.skillMd) desired.set(info.id, info.dir);
-        for (const ps of info.privateSkills || []) desired.set(ps.id, ps.dir);
-      }
-      if (!desired.size) return;
       const realTplRoot = await realpath(tplDir).catch(() => path.resolve(tplDir));
       for (const rel of ['.claude/skills', '.codex/skills', '.gemini/skills', '.agents/skills']) {
         const targetRoot = path.join(chatDir, rel);
@@ -257,7 +262,14 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
   }
 
   // quiet：开机和技能目录变了时自动跑；什么都没新链、没清掉就不通知（不让对话白白重载）
-  async function sync({ quiet = false } = {}) {
+  // 开机、热插拔、手动触发会撞在一起：排着队一次一个，不然两边同时建同一个链接，后建的抛错、剩下的技能就不链了
+  let syncing = Promise.resolve();
+  function sync(opts) {
+    const run = syncing.catch(() => {}).then(() => syncNow(opts));
+    syncing = run.catch(() => {});
+    return run;
+  }
+  async function syncNow({ quiet = false } = {}) {
     const items = (await list()).filter(s => s.dir.startsWith(path.resolve(skillsDir) + path.sep) || path.dirname(s.dir) === path.resolve(skillsDir));
     const realSkillsRoot = await realpath(skillsDir).catch(() => path.resolve(skillsDir));
     let linkedCount = 0, cleanedCount = 0, madeCount = 0;
@@ -300,10 +312,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     const exists = await lstat(dir).then(() => true, () => false);
     if (!exists) throw new Error('没有这个技能');
     const real = await realpath(dir).catch(() => dir);
-    await mkdir(trash, { recursive: true });
-    let to = path.join(trash, id);
-    if (await stat(to).then(() => true, () => false)) to = path.join(trash, `${id} ${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}`);
-    await rename(dir, to);
+    const to = await moveToTrash(dir, trash, { name: id });
     for (const [, aroot] of agentRoots()) {
       const dst = path.join(aroot, id);
       const lst = await lstat(dst).catch(() => null);
@@ -588,7 +597,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     const trail = [];
     for (let n = nodes.find(x => x.id === id); n; n = nodes.find(x => x.id === n.parent)) trail.push(n);
     const out = [], seen = new Set();
-    for (const [dir, own] of [...trail.map(n => [path.join(n.dir, '.claude', 'skills'), true]), [path.join(home, '.claude', 'skills'), false]]) {
+    for (const [dir, own] of [...trail.map(n => [path.join(n.dir, '.claude', 'skills'), true]), [path.join(claudeDir(home), 'skills'), false]]) {
       for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
         if (e.name.startsWith('.')) continue;
         const md = await readFile(path.join(dir, e.name, 'SKILL.md'), 'utf8').catch(() => '');
@@ -641,7 +650,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const tag = etagOf(buf);
       if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
       const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
-      if (ext === '.svg') headers['Content-Security-Policy'] = SANDBOX_CSP;
+      if (ext === '.svg') headers['Content-Security-Policy'] = sandboxCsp(remote);
       res.writeHead(200, headers);
       res.end(buf);
       return true;
@@ -670,7 +679,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const tag = etagOf(buf);
       if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
       const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
-      if (ext === '.svg') headers['Content-Security-Policy'] = SANDBOX_CSP;
+      if (ext === '.svg') headers['Content-Security-Policy'] = sandboxCsp(remote);
       res.writeHead(200, headers);
       res.end(buf);
       return true;

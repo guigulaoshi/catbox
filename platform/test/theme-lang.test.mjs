@@ -9,7 +9,7 @@ import { browserLang, createTheme } from '../core/theme.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 async function i18n(home, accept) {
-  const theme = createTheme({ home, root });
+  const theme = createTheme({ dataDir: home, root });
   let out = '';
   const res = { writeHead() {}, end(s) { out = s; } };
   await theme.handle({ req: { method: 'GET', headers: accept ? { 'accept-language': accept } : {} }, res, url: new URL('http://x/i18n.js'), send() {}, body: async () => ({}) });
@@ -67,7 +67,7 @@ test('theme.json 损坏时：GET /i18n.js 不自动覆写，用户显式 POST /a
     await writeFile(file, '{bad');
     assert.equal(await i18n(home, 'en-US,en;q=0.9'), 'zh');
     assert.equal(await readFile(file, 'utf8'), '{bad', 'GET /i18n.js 不自动覆盖损坏文件');
-    const mod = createTheme({ home, root });
+    const mod = createTheme({ dataDir: home, root });
     let status = 0, out = null;
     await mod.handle({
       req: { method: 'POST', headers: {} },

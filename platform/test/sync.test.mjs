@@ -212,7 +212,7 @@ test('排队的几句都要先问：点了发送的只发那一句；断网前�
   try {
     const { results } = await sync.push({ proto: PROTO, ops: [op('一', { sure: true }), op('二')] });
     assert.deepEqual([results.map(r => r.status), said], [['done', 'ask'], ['一']]);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
   const src = await readFile(path.join(plat, 'server.mjs'), 'utf8'), body = /itemsAfter: (async \(n, at\) => \{.*?\}),\n/.exec(src)[1];
   const after = (phase, items) => new Function('relay', `return (${body})({ id: 'a' }, 100)`)({ read: async () => ({ phase, items }) });
   assert.equal(await after('done', [{ k: 'me', at: 90 }, { k: 'ai', at: 120 }]), false);

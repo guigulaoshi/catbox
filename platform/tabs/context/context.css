@@ -178,3 +178,5 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .rules-q { width: 100%; box-sizing: border-box; height: 32px; margin: 0 0 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
 .rules-q:focus { outline: none; border-color: var(--honey); }
 .rule-kind { flex: none; padding: 0 6px; border-radius: 4px; background: var(--wash); color: var(--mute); font-size: 11px; line-height: 18px; white-space: nowrap; }
+#pane-about.failed h2.sec { display: none; }
+#pane-about.failed .rows, #file-scopes:empty, #file-crumbs:empty { display: none; }

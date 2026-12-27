@@ -5,7 +5,8 @@
 //   lock <资源名…> [--what 在干什么] -- <命令…>
 //   lock --release adb:<序列号>      这段对话用完手机了，早点放（对话里敲 adb 自动占，见 bin/adb-lock.mjs）
 //
-// 资源名：chrome（主浏览器）、windows（Windows 实机）、adb:<序列号>（USB 手机、模拟器），多个用空格或逗号隔开。
+// 资源名：screen（电脑屏幕）、chrome（主浏览器）、windows（Windows 实机）、adb:<序列号>（USB 手机、模拟器），多个用空格或逗号隔开。
+// 这段对话已经拿着别的独占资源时不许再申另一样（退出码 75，写明占着什么）：要用的几样写在同一条里一次申完；里面的命令再用到外层拿着的，不用再拿。
 // 哪段对话：环境变量 CATBOX_EDIT_ID（CatBox 里的对话自带）；连不上 CatBox 就不排队直接跑。
 import { spawnCommand } from '../lib/os.mjs';
 import { holdLock, withLock } from '../lib/lock-client.mjs';
@@ -28,10 +29,11 @@ for (let i = 0; i < head.length; i++) {
 if (!names.length || !cmd.length) { console.error('用法：lock <资源名…> [--what 在干什么] -- <命令…>'); process.exit(2); }
 
 const code = await withLock(names, what || cmd.join(' ').slice(0, 60), () => new Promise(resolve => {
-  const child = spawnCommand(cmd[0], cmd.slice(1), { stdio: 'inherit' });
+  const held = [...new Set([...String(process.env.CATBOX_LOCK_HELD || '').split(','), ...names].filter(Boolean))].join(',');
+  const child = spawnCommand(cmd[0], cmd.slice(1), { stdio: 'inherit', env: { ...process.env, CATBOX_LOCK_HELD: held } });
   const pass = sig => () => child.kill(sig);
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, pass(sig));
   child.on('error', e => { console.error(e.message); resolve(127); });
   child.on('exit', (c, sig) => resolve(c ?? (sig ? 1 : 0)));
-}));
+})).catch(e => { console.error(e.message); return 75; });
 process.exit(code);

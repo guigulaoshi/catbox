@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rootPlaced } from '../core/chat-agents.mjs';
 import { createSkills } from '../core/skills.mjs';
+import { selfTls } from '../lib/tls.mjs';
 import { findCommand, psArgs, shellArgv, spawnAway, withPath } from '../lib/os.mjs';
 import { createCatbox } from '../server.mjs';
 
@@ -102,4 +103,30 @@ test('Windows Path 键在 withPath 置顶目录后不被 PATH 覆盖丢掉', onl
   const parts = env.Path.split(path.delimiter);
   assert.equal(parts[0], 'C:\\Tools\\rclone');
   assert.ok(parts.includes('C:\\Windows\\System32'));
+});
+
+test('工作树收工：目录还被刚要退的进程占着，等它放开再删，不报删不掉', only, async t => {
+  const top = await realpath(await temp(t, 'wt')), wt = path.join(top, '.worktrees', 'busy'), bin = path.join(top, 'platform', 'bin');
+  const git = (cwd, ...a) => { const p = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', windowsHide: true }); assert.equal(p.status, 0, p.stderr); return p.stdout.trim(); };
+  await mkdir(bin, { recursive: true });
+  await writeFile(path.join(bin, 'worktree-done.mjs'), await readFile(path.join(plat, 'bin', 'worktree-done.mjs')));
+  for (const d of ['core', 'lib']) await symlink(path.join(plat, d), path.join(top, 'platform', d), 'junction');
+  await writeFile(path.join(top, '.gitignore'), 'platform/\n.worktrees/\n');
+  git(top, 'init', '-q', '-b', 'main'); git(top, 'add', '.gitignore'); git(top, 'commit', '-qm', 'init'); git(top, 'worktree', 'add', '-q', wt, '-b', 'busy');
+  // 只占着当前目录、命令行里看不出来（收进程那步认不到它）；看到 git 已经在删了才退，保证 git 自己那次一定删不掉
+  const holder = spawn(process.execPath, ['-e', "const fs=require('fs');process.stdout.write('1');const i=setInterval(()=>{if(!fs.existsSync('.git')){clearInterval(i);setTimeout(()=>{},500)}},10)"], { cwd: wt, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    await new Promise(r => holder.stdout.once('data', r));
+    const p = spawnSync(process.execPath, [path.join(bin, 'worktree-done.mjs'), 'busy', '--no-test'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(existsSync(wt), false);
+    assert.equal(git(top, 'branch', '--list', 'busy'), '');
+  } finally { holder.kill(); }
+});
+
+test('用户名带中文：自签证书照样生成（openssl 按代码页收参数，只能给它文件名）', only, async t => {
+  const dir = path.join(await temp(t, 'tls'), '新 用户', 'tls');
+  const tls = await selfTls(dir);
+  assert.match(String(tls.cert), /BEGIN CERTIFICATE/);
+  assert.ok(existsSync(path.join(dir, 'tls.key')));
 });

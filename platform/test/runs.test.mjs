@@ -197,7 +197,7 @@ test('catbox-run 当场说清：起来就退出的报错带日志、退出码不
     assert.equal((await run(['--stop', '好的'])).code, 0);
   } finally {
     await new Promise(r => box.server.close(r)); await box.stop?.();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -222,4 +222,13 @@ test('没人认领：命令里指着的临时目录没了、起它的 Agent 没�
   assert.equal(kind[20], 'gone', 'Agent 没了，它包的那层 shell');
   assert.equal(kind[21], 'gone', '同一进程组里它起的 tail');
   assert.equal(kind[30], undefined, 'Agent 还活着，它的后台命令不算孤儿');
+});
+
+test('临时进程：系统自带的程序不认领（认了会跟着对话一起被收掉）', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'catbox-runs-'));
+  try {
+    const runs = createRuns({ home, tree: { nodes: async () => [] }, rootDir: home, rows: async () => [{ pid: process.pid, ppid: 1, pgid: process.pid, cmd: '/System/Library/CoreServices/示例.app/Contents/MacOS/示例' }], cwds: async () => new Map() });
+    await assert.rejects(runs.adopt({ pid: process.pid }), /系统自带/);
+    assert.deepEqual(await runs.list(), []);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

@@ -40,7 +40,7 @@ test.after(async () => {
   if (!box) return;
   box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r));
   await box.close?.().catch?.(() => {});
-  await rm(top, { recursive: true, force: true });
+  await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 test('平台页：文件、上下文、设置、缺工具、等服务各页等数据转圈，读失败不说「没有」', { skip }, async () => {

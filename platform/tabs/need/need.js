@@ -66,6 +66,11 @@ async function check() {
   } finally { busy = false; if (again) { again = false; void check(); } }
 }
 const onEvent = () => void check();
+// 全屏铺进挖孔区时外壳发来要让开多少（安卓上框里的 env() 恒为 0）
+addEventListener('message', e => {
+  if (e.source !== window.parent || e.data?.catbox !== 'safe') return;
+  for (const k of ['top', 'right', 'bottom', 'left', 'exit']) document.documentElement.style.setProperty(`--safe-${k}`, `${Number(e.data[k]) || 0}px`);
+});
 if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (e.data?.topic === 'tools') onEvent(); });
 else if (typeof EventSource !== 'undefined') new EventSource('/api/events').addEventListener('tools', onEvent);
 await check();

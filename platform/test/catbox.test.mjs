@@ -2,7 +2,7 @@ import net from 'node:net';
 // CatBox 自己这一层要的结果：树照清单长出来、能加能减；对话接得上、换了 Agent 记得住；文件只给项目里面的；服务起得来停得掉；平台层不引外面的代码。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, rm, stat, realpath } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { createFiles } from '../core/files.mjs';
 import { createProcs } from '../core/procs.mjs';
 import { nextAfter } from '../core/schedules.mjs';
 import { createCatbox } from '../server.mjs';
-import { shellArgv } from '../lib/os.mjs';
+import { linkDir, shellArgv } from '../lib/os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 async function world() {
@@ -29,7 +29,7 @@ async function world() {
   const tree = createTree({ home, self: { id: 'catbox', dir: self, name: '平台' }, trash: path.join(top, 'trash') });
   return { top, home, self, life, tree };
 }
-const fakeAgents = (now = { id: 'claude' }) => ({ shell: async want => ({ id: want || now.id, tune: {}, start: `${want || now.id} go`, resume: '' }) });
+const fakeAgents = (now = { id: 'claude' }) => ({ first: async () => ({ id: now.id, sure: true }), shell: async want => ({ id: want || now.id, tune: {}, start: `${want || now.id} go`, resume: '' }) });
 
 test('树：平台排第一，子项目照清单长出来，子项目自己的清单为准', async () => {
   const { tree, life } = await world();
@@ -117,15 +117,15 @@ test('树：能加能减，写回对应的清单', async () => {
 
 test('对话：头一次新开，记下编号以后接着；跨 Agent 切换一律新开一段不再停放复接旧会话；重开归档', async () => {
   const { tree, home, life } = await world();
-  const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents: fakeAgents(), guide: '/平台/AGENTS.md' });
+  let lang = 'zh';
+  const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents: fakeAgents(), guide: '/平台/AGENTS.md', lang: async () => lang });
   let w = await talks.resolve('life.seaside');
   assert.equal(w.cwd, path.join(life, 'trip/海边')); assert.equal(w.spec.agent, 'claude'); assert.equal(w.spec.resume, undefined);
   assert.match(w.spec.notes, /生活 › 海边周末/); assert.ok(w.spec.notes.includes(path.join(life, 'trip/海边/.catbox/AGENTS.md')));
   // 回复语言写在系统说明第一句，跟着设置里的「语言」走
   assert.match(w.spec.notes.split('\n')[0], /^回复用户一律用中文/);
-  await writeFile(path.join(home, 'theme.json'), JSON.stringify({ lang: 'en' }));
+  lang = 'en';
   assert.match((await talks.resolve('life.seaside')).spec.notes.split('\n')[0], /^Reply to the user in English/);
-  await rm(path.join(home, 'theme.json'));
   assert.equal(await talks.setNative('life.seaside', 'claude', 'aaaaaaaa-1111'), true);
   assert.equal((await talks.resolve('life.seaside')).spec.resume, 'aaaaaaaa-1111');
   // 接不上了报空编号：划掉，下次新开；再记新的照常
@@ -287,7 +287,7 @@ test('对话的 chat.json 手改坏了：不从列表里消失，按目录名先
     // 修好了就照常
     await writeFile(file, '{"id":"hand","name":"修好了"}');
     assert.equal((await tree.nodes()).find(x => x.id === 'catbox.hand')?.name, '修好了');
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('请求体是 null、数组、数字：当空对象，不回「读 null 的属性」这种原始报错；读不懂的回 400', async () => {
@@ -315,7 +315,7 @@ test('下级对话按显示的名字排，数字按大小：第 2 期在第 10 �
   const tree = createTree({ home: path.join(top, 'home'), self: { id: 'catbox', dir: self, name: '平台' }, trash: path.join(top, 'trash') });
   try {
     assert.deepEqual((await tree.nodes()).filter(n => n.parent === 'catbox').map(n => n.name), ['第1期', '第2期', '第3期', '第10期', '第100期']);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('最上层清单 roots.json 写坏了：报一次；新建最上层对话、归档停下说清楚，不拿只剩新的一条的清单盖掉它', async () => {
@@ -332,7 +332,7 @@ test('最上层清单 roots.json 写坏了：报一次；新建最上层对话�
     assert.equal(await readFile(rootsFile, 'utf8'), bad, '坏文件原样留着');
     await writeFile(rootsFile, bad.replace(',]', ']'));
     assert.ok((await tree.nodes()).some(n => n.id === 'life'), '修好了照常');
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('最上层对话删掉连目录一起归档，再建同名对话是空的；恢复回到原处；总目录外面的目录不动；残留目录不接上', async () => {
@@ -358,7 +358,7 @@ test('最上层对话删掉连目录一起归档，再建同名对话是空的�
     await mkdir(path.join(chats, '残留', '.catbox'), { recursive: true });
     await tree.add({ name: '残留' });
     assert.ok((await tree.nodes()).some(n => n.dir === path.join(chats, '残留 2')), '磁盘上有同名目录就往后编号');
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('定时遇上夏令时：春天拨快跳过的那一小时里的任务跑在跳过以后，不整天跳过；秋天拨回重来的那一小时不跑两遍', () => {
@@ -385,7 +385,7 @@ test('一段对话里两页同名（chat.json 加了一页跟已有的同名）�
   try {
     const n = (await tree.nodes()).find(x => x.id === 'catbox.r');
     assert.deepEqual(n.tabs.map(t => [t.id, t.url.split('/').pop()]), [['报告', 'a.html'], ['报告-2', 'b.html'], ['报告-3', 'c.html']]);
-  } finally { await rm(top, { recursive: true, force: true }); }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('试用版和测试另起的一套不起模板服务：端口跟正在用的那份是同一个，起了正式版会连上测试数据', async () => {
@@ -429,7 +429,7 @@ test('主服务：只认本机地址，改东西要带本机标记，树和页�
     assert.deepEqual(await add.json(), { id: 'life.fresh' });
     assert.ok(await tree.find('life.fresh'));
     const where = await (await fetch(`${base}/api/chat/resolve?id=life.fresh`)).json();
-    assert.equal(where.spec.agent, 'claude');
+    assert.equal(where.spec.agent, 'antigravity', '全新安装没有可沿用的对话：用第一个可用且已登录的');
     assert.equal((await fetch(`${base}/raw/life/catbox.json`)).status, 200);
     assert.equal((await fetch(`${base}/raw/life/..%2F..%2Fhome%2Froots.json`)).status, 404);
   } finally { await new Promise(r => box.server.close(r)); }
@@ -460,8 +460,7 @@ test('平台层不引外面的代码', async () => {
 
 test('皮肤：浅色深色两种，存了就出样式，乱填的不认，没存就是空的', async () => {
   const { themeCss } = await import('../core/theme.mjs');
-  assert.equal(themeCss(null), '');
-  assert.equal(themeCss({ mode: 'red;}x' }), '');
+  for (const t of [null, { mode: 'red;}x' }]) assert.doesNotMatch(themeCss(t), /--paper|color-scheme|red/);
   const css = themeCss({ mode: 'dark' });
   assert.match(css, /color-scheme: dark/);
   assert.match(css, /--paper: #16171c/);
@@ -516,6 +515,19 @@ test('存储：按项目查时平台看全部、最上层看自己、子项目�
   assert.ok(kid.sections[0].groups[0].items.some(i => i.name === 'hw.txt'));
 });
 
+test('存储：数完以后归档、改名了的对话，不再列没了的那一段和条目', async () => {
+  const { createInventory } = await import('../core/inventory.mjs');
+  const { tree, home, life } = await world();
+  const gone = path.join(life, 'trip/gone.bin'), kept = path.join(life, 'kept.bin');
+  await writeFile(kept, 'x');
+  await writeFile(path.join(home, 'inventory.json'), JSON.stringify({ at: Date.now(), disk: { total: 1000, free: 400 }, sections: [
+    { id: 'life', owner: 'Old name', size: 90, groups: [{ name: '缓存', size: 60, items: [{ name: 'a', path: gone, size: 50, cache: true }, { name: 'b', path: kept, size: 10 }] }] },
+    { id: 'archived', owner: 'Archived', size: 30, groups: [{ name: '缓存', size: 30, items: [{ name: 'c', path: kept, size: 30 }] }] },
+  ] }));
+  const { sections } = await createInventory({ home, tree }).get();
+  assert.deepEqual(sections.map(s => [s.owner, s.size, s.groups[0].size, s.groups[0].items.map(i => i.name)]), [['生活', 40, 10, ['b']]]);
+});
+
 test('存储：Agent 命令行是 npm 启动小脚本（Windows 的 .cmd、sh 包装）时算它启动的那个包', async () => {
   const { shimTarget } = await import('../core/inventory.mjs');
   const bin = await mkdtemp(path.join(tmpdir(), 'catbox-shim-'));
@@ -529,7 +541,7 @@ test('存储：Agent 命令行是 npm 启动小脚本（Windows 的 .cmd、sh �
     assert.equal(await shimTarget(path.join(bin, 'plain')), path.join(bin, 'node_modules', 'plain-cli'));
     assert.equal(await shimTarget(path.join(bin, 'other')), path.join(bin, 'other'), '不是 npm 小脚本的照旧');
     assert.equal(await shimTarget(path.join(bin, 'nope')), path.join(bin, 'nope'));
-  } finally { await rm(bin, { recursive: true, force: true }); }
+  } finally { await rm(bin, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('存储：命令跑不起来（Windows 上直接跑 .cmd 会当场抛 EINVAL）当没输出，整次扫描不跟着失败', async () => {
@@ -552,6 +564,35 @@ test('存储：路径归属认 Windows 的反斜杠', async () => {
   assert.equal(inside('C:\\Users\\a\\CatBox\\tools\\x', 'C:\\Users\\a\\CatBox\\tools'), true);
   assert.equal(inside('/a/b/c', '/a/b'), true);
   assert.equal(inside('/a/bc', '/a/b'), false);
+});
+
+test('存储：总数只算 CatBox 装的和自己的数据，别处装的另列，一条不少', async () => {
+  const { createInventory } = await import('../core/inventory.mjs');
+  const { tree, home, life, top: made } = await world();
+  const top = await realpath(made), toolsDir = path.join(top, 'tools');
+  const at = async p => { await mkdir(path.dirname(p), { recursive: true }); await writeFile(p, 'x'); return p; };
+  const item = async (name, p, size) => ({ name, path: await at(p), size });
+  const group = (name, ...items) => ({ name, items, size: items.reduce((t, i) => t + i.size, 0) });
+  const groups = [
+    group('Agent 命令行', await item('agent', path.join(top, 'sys/agent'), 100)),
+    group('命令行工具（Homebrew）', await item('mine-brew', path.join(top, 'sys/mine-brew'), 7), await item('their-brew', path.join(top, 'sys/their-brew'), 200)),
+    group('模型', await item('shared', path.join(toolsDir, 'm/w'), 5), await item('cached', path.join(top, 'sys/hf'), 300)),
+    group('缓存', await item('npm 缓存', path.join(top, 'sys/npm'), 400)),
+    group('平台', await item('平台的数据', path.join(home, 'data'), 3)),
+  ];
+  const size = groups.reduce((t, g) => t + g.size, 0);
+  const lifeGroups = [group('缓存', await item('mine', path.join(life, 'cache.bin'), 11))];
+  await writeFile(path.join(home, 'tools-installed.json'), JSON.stringify({ x: { run: 'brew install mine-brew' }, y: { run: 'brew install --cask some-app' } }));
+  await writeFile(path.join(home, 'inventory.json'), JSON.stringify({ at: Date.now(), disk: { total: 10000, free: 400 }, sections: [{ id: 'catbox', owner: '猫窝', size, groups }, { id: 'life', owner: '生活', size: 11, groups: lifeGroups }] }));
+  const res = await createInventory({ home, tree, toolsDir }).get('catbox');
+  assert.deepEqual(res.sections.map(s => [s.owner, s.size]), [['平台', 15], ['生活', 11]], '合计只剩自己的');
+  assert.deepEqual(res.sections[0].groups.map(g => [g.name, g.size, g.items.map(i => i.name)]), [['命令行工具（Homebrew）', 7, ['mine-brew']], ['模型', 5, ['shared']], ['平台', 3, ['平台的数据']]]);
+  assert.deepEqual(res.others.map(g => [g.name, g.size, g.items.map(i => i.name)]), [['Agent 命令行', 100, ['agent']], ['命令行工具（Homebrew）', 200, ['their-brew']], ['模型', 300, ['cached']], ['缓存', 400, ['npm 缓存']]]);
+  assert.equal((await createInventory({ home, tree, toolsDir }).get('life')).others, undefined, '别的对话自己的清单没有「其他」那一段');
+  // tools/ 整个挪走、原位留软链：按解开后的路径记的条目照样算自己的
+  const linked = path.join(top, 'tools-link');
+  await linkDir(toolsDir, linked);
+  assert.deepEqual((await createInventory({ home, tree, toolsDir: linked }).get('catbox')).sections[0].groups.map(g => g.name), ['命令行工具（Homebrew）', '模型', '平台']);
 });
 
 test('临时文件清理：运行目录里超过期限的 uploads 和 handoffs 自动清掉，新的保留', async () => {
@@ -840,11 +881,11 @@ test('定时：交给 Agent 的发进这个项目已有的对话，结果留在�
   talk.phase = 'done'; clock += 120e3;
   await s.check();
   assert.equal((await s.list('life.seaside'))[0].last.summary, '做完了，结果在对话里');
-  // 对话正开在 Claude 应用里：这次算失败、发通知，不另开会话
+  // 手动点的、对话正开在 Claude 应用里：当场回原因记成失败，不另发通知、不另开会话
   talk.busy = true; clock += 3600e3;
   assert.match((await s.start('life.seaside', '查票')).failed, /Claude 应用/);
   t = (await s.list('life.seaside'))[0];
-  assert.equal(t.last.ok, false); assert.equal(told.length, 2);
+  assert.equal(t.last.ok, false); assert.equal(told.length, 1);
 });
 
 test('归档：子项目归档后能原样恢复（清单位置、目录、对话记录都回来）；从本地删和过期都留一条只在备份里有的记录', async () => {
@@ -1023,4 +1064,42 @@ test('猫窝下面的子项目：建在 projects/猫窝/ 下、从目录自动�
   assert.deepEqual(JSON.parse(await readFile(path.join(self, 'catbox.json'), 'utf8')), manifest, '平台清单一个字不动');
   await assert.rejects(tree.rename('catbox', '别的'), /不能改名/);
   await assert.rejects(tree.remove('catbox'), /删不掉/);
+});
+
+test('归档：没设备份或靠整机备份的，本地删掉后不给「从备份取回」，也不说只在备份里有', async () => {
+  const { createRecycle } = await import('../core/recycle.mjs');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-')), home = path.join(top, 'home'), box = path.join(top, 'box');
+  await mkdir(home, { recursive: true }); await mkdir(path.join(box, '.catbox'), { recursive: true });
+  await writeFile(path.join(box, '.catbox/chat.json'), JSON.stringify({ id: 'box', name: '箱子' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'box', dir: box }]));
+  const tree = createTree({ home, self: { id: 'catbox', dir: path.join(top, 'self'), name: '平台' }, trash: path.join(top, 'trash') });
+  const talks = { all: async () => ({}), forget: async () => {}, putBack: async () => {} };
+  let kind = 'none';
+  const bin = createRecycle({ home, tree, talks, pull: async () => {}, backup: async () => kind, log: () => {} });
+  const id = await tree.add({ parent: 'box', name: '删掉的' });
+  const { tid } = await bin.put(id);
+  await bin.purge(tid);
+  for (const k of ['none', 'timemachine']) {
+    kind = k;
+    const [it] = await bin.items();
+    assert.equal(it.canFetch, false);
+    assert.equal(it.backup, k);
+  }
+  kind = 'drive';
+  const [it] = await bin.items();
+  assert.equal(it.canFetch, true);
+  assert.equal(it.backup, undefined);
+});
+
+test('归档：主服务按备份设置告诉归档页能不能取回（没设备份的不给取回）', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-trashapi-'));
+  await writeFile(path.join(home, 'backup.json'), JSON.stringify({ kind: 'none' }));
+  await mkdir(path.join(home, 'archived'), { recursive: true });
+  await writeFile(path.join(home, 'archived', 'index.json'), JSON.stringify([{ tid: 'a-1', id: 'gone', name: '删掉的', at: Date.now(), gone: Date.now(), trashed: path.join(home, 'x'), from: '' }]));
+  const box = createCatbox({ home, selfDir: here.replace(/\/test$/, ''), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => box.server.close(r)));
+  const j = await (await fetch(`http://127.0.0.1:${box.server.address().port}/api/trash`)).json();
+  assert.equal(j.items[0].canFetch, false);
+  assert.equal(j.items[0].backup, 'none');
 });

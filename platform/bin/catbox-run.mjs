@@ -45,7 +45,7 @@ if (opt.list) {
   if (!runs.length) console.log('这段对话没有在跑的临时进程');
 } else if (opt.stop) {
   const key = String(opt.stop);
-  const { stopped } = await call('/api/runs/stop', /^r[0-9a-z]+$/.test(key) ? { id: key } : { name: key, from });
+  const { stopped } = await call('/api/runs/stop', /^r[0-9a-z]{11,}$/.test(key) ? { id: key } : { name: key, from });
   if (!stopped.length) { console.error('没找到这个临时进程'); process.exit(1); }
   console.log(`收了 ${stopped.join('、')}`);
 } else if (opt.adopt) {

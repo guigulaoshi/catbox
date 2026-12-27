@@ -92,6 +92,10 @@ test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、�
     assert.match(note, /\/api\/chat\/read/);
     assert.match(note, /派发成功后结束本轮/);
     assert.match(note, /安全与协作底线/);
+    assert.match(note, /catbox-issue/);
+    assert.match(note, /api\/schedules\/save/);
+    assert.match(note, /kind: "triage"/);
+    assert.match(note, /\$\{CATBOX_API:-/);
 
     // 2. 只读休眠对话（读本地 chat-cache，不唤醒进程）
     const peek = await relay.read('自媒体', 5);
@@ -136,6 +140,12 @@ test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、�
     // 6. 列表与派发历史
     const all = await relay.list();
     assert.ok(all.some(x => x.id === 'life.seaside' && x.name === '海边旅游'));
+    // 这段用的 Agent 和给它选的模型强度也给出来：模板服务替这段对话叫 Agent 时照它
+    await talks.setAgent('media', 'codex');
+    await talks.setTune('media', 'codex', { model: 'gpt-x', effort: 'high' });
+    state.delete('media');
+    const media = (await relay.list()).find(x => x.id === 'media');
+    assert.deepEqual([media.agent, media.model, media.effort], ['codex', 'gpt-x', 'high']);
     assert.equal(relay.relays().length, 2);
 
   } finally {

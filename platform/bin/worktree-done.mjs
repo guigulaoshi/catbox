@@ -7,11 +7,12 @@
 // 合不上（main 上有新提交）时自动无冲突 rebase main 后直接合回，不再重跑已跑过的提交档；有冲突则中止 rebase 停下。
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { alive, ancestors, cwdMap, processRows, shellArgv } from '../lib/os.mjs';
 import { codeStamp, recordTestRun, testHome } from '../core/dev.mjs';
-import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, calmMedian, consumePendingRun, findPendingRun, patchStamp, platformTouched, templateTests } from '../core/test-plan.mjs';
+import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, calmMedian, chatServerFiles, consumePendingRun, findPendingRun, patchStamp, platformTouched, templateTests } from '../core/test-plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const main = (() => { try { return realpathSync.native(path.resolve(root, execFileSync('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim(), '..')); } catch { return root; } })();
@@ -133,8 +134,14 @@ if (hit.length) {
 }
 
 // 4. 删工作树和分支（工作树里有没提交的改动就停下，不硬删）
-try { git('worktree', 'remove', wt); console.log(`删了工作树 ${path.relative(main, wt)}`); }
-catch (e) { console.error(`工作树删不掉（多半有没提交的改动）：${String(e.stderr || e.message).trim()}`); process.exit(1); }
+// Windows 上刚退的进程还占着目录一小会儿：git 查过没有没提交的改动、注销了工作树，最后删目录那一下报没权限。已经注销的，剩下的空壳等它放开再删
+try { git('worktree', 'remove', wt); }
+catch (e) {
+  const listed = git('worktree', 'list', '--porcelain').split(/\r?\n/).some(l => l.startsWith('worktree ') && inside(l.slice(9)));
+  const why = listed ? e : await rm(wt, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).then(() => null, err => err);
+  if (why) { console.error(`${listed ? '工作树删不掉（多半有没提交的改动）' : '工作树注销了，目录还被别的程序占着，关掉它再手动删'}：${String(why.stderr || why.message).trim()}`); process.exit(1); }
+}
+console.log(`删了工作树 ${path.relative(main, wt)}`);
 if (merge) { try { git('branch', '-d', name); console.log(`删了分支 ${name}`); } catch (e) { console.error(`分支没删：${String(e.stderr || e.message).trim()}`); } }
 // 5. 若本次合回改了安卓源码且本机配了打包环境，顺手在本地打好最新正式 APK 供已配对手机更新
 if (merge && existsSync(path.join(main, 'platform', 'core', 'android-update.mjs'))) {
@@ -145,6 +152,7 @@ if (merge && existsSync(path.join(main, 'platform', 'core', 'android-update.mjs'
   } catch (e) { console.error(`本地刷新安卓正式包未完成：${e.message}`); }
 }
 // 6. 网页一合回就生效，服务要重启才换：改到服务端的写明要跑哪条，不然新网页配旧服务，新接口都是 404
-const chatSide = changed.some(f => /^platform\/(?:chat-server\.mjs|lib\/(?:agent|term)\/.*\.mjs)$/.test(f));
+const chatFiles = chatServerFiles(path.join(main, 'platform'));
+const chatSide = changed.some(f => /^platform\/lib\/(?:agent|term)\/.*\.mjs$/.test(f) || chatFiles.has(f));
 const mainSide = changed.some(f => /^platform\/(?:server\.mjs|core\/.*|lib\/[^/]+\.mjs)$/.test(f));
 if (merge && (chatSide || mainSide)) console.log(`⚠️ 改到了服务端，正式版还在跑旧代码，现在就重启：platform/scripts/start.sh ${chatSide ? 'all --wait' : 'main'}`);

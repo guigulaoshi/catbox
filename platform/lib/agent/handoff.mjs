@@ -1,7 +1,8 @@
 // 换 Agent 时的交接：读各家的对话记录（Claude、Codex 的 jsonl，对话方式的条目），整理成交接稿给新 Agent 先读；带一句话启动新 Agent 的命令。
 import { open, readdir, readFile, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { codexDir } from './dirs.mjs';
+import { cliError } from './transcript.mjs';
 
 const RECENT_CHARS = 40000;    // 交接稿里最近的原话最多这么多字（从最近的往前留）
 export const HISTORY_CHARS = 2e6;     // 全部原话另存一份，最多这么多字
@@ -27,7 +28,7 @@ export function claudeWork(text) {
         if (b.type === 'tool_result' && b.is_error && byId.has(b.tool_use_id)) byId.get(b.tool_use_id).failed = true;
         else if (b.type === 'text') { const t = userText(b.text); if (t && !t.startsWith('<') && !/^\[Request interrupted/.test(t)) w.turns.push({ who: 'me', text: t, at }); }
       }
-    } else if (o.type === 'assistant') {
+    } else if (o.type === 'assistant' && !cliError(o)) {
       for (const b of Array.isArray(content) ? content : []) {
         if (b.type === 'text' && b.text?.trim()) {
           const last = w.turns.at(-1);
@@ -131,8 +132,27 @@ export function handoffText({ from, to, project, cwd, turns, files = [], command
   return head.join('\n') + '\n';
 }
 
+// 第一行整行读出来：session_meta 里带着整份系统说明，一行常有几十 KB；超过 limit 还没换行的当读不出
+async function firstLine(file, limit = 4 << 20) {
+  let fh;
+  try {
+    fh = await open(file, 'r');
+    const parts = [], buf = Buffer.alloc(65536);
+    for (let size = 0; size < limit;) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, size);
+      if (!bytesRead) break;
+      const chunk = buf.subarray(0, bytesRead), nl = chunk.indexOf(10);
+      parts.push(Buffer.from(nl >= 0 ? chunk.subarray(0, nl) : chunk));
+      if (nl >= 0) break;
+      size += bytesRead;
+    }
+    return Buffer.concat(parts).toString('utf8');
+  } catch { return ''; }
+  finally { await fh?.close().catch(() => {}); }
+}
+
 // 一个目录里最近的 Codex 对话：~/.codex/sessions/年/月/日/rollout-*.jsonl，开头 session_meta 的 cwd 对得上的里头最新的
-export async function latestCodex(cwd, root = path.join(homedir(), '.codex', 'sessions')) {
+export async function latestCodex(cwd, root = path.join(codexDir(), 'sessions')) {
   const files = [];
   const walk = async (d, depth) => {
     for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
@@ -144,18 +164,8 @@ export async function latestCodex(cwd, root = path.join(homedir(), '.codex', 'se
   await walk(root, 0);
   const dated = await Promise.all(files.map(async f => [f, (await stat(f).catch(() => null))?.mtimeMs || 0]));
   for (const [f] of dated.sort((a, b) => b[1] - a[1]).slice(0, 300)) {
-    // 先只读开头 16 KB 检查第一行 session_meta，命中目标目录后再读完整文件，避免把几百个大 jsonl 全部载入内存
-    let head = '';
-    let fh;
-    try {
-      fh = await open(f, 'r');
-      const buf = Buffer.alloc(16384);
-      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-      const raw = buf.subarray(0, bytesRead).toString('utf8');
-      const nl = raw.indexOf('\n');
-      head = nl >= 0 ? raw.slice(0, nl) : raw;
-    } catch { continue; }
-    finally { await fh?.close().catch(() => {}); }
+    // 先只读第一行 session_meta，命中目标目录后再读完整文件，避免把几百个大 jsonl 全部载入内存
+    const head = await firstLine(f);
     let p = null; try { p = JSON.parse(head).payload; } catch { /* 第一行不是 session_meta */ }
     // codex exec 跑的（生图、做封面这类一次性的）不是对话，不算
     // 只认人开的对话（命令行、编辑器里的；老记录没写来源的也算）：codex exec 跑的、子 Agent 的都不算

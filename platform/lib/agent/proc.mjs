@@ -4,10 +4,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commandOf, killTree, spawnCommand, startedAt, withPath } from '../os.mjs';
+import { isolationEnv } from '../agent-isolate.mjs';
+import { loginEnv, sessionVar } from '../login-env.mjs';
+import { svcOffset } from '../portable.mjs';
 
 // 子进程的环境：别把起这个服务的那个 Agent 的会话变量，以及当前 CatBox 实例变量（CATBOX_HOME、CATBOX_PORT…）带进去，
 // 免得 Agent 另起干净试装实例或跑脚本时误覆盖正式版运行目录；PATH 补上常见位置（从图形程序里起来时没有 Homebrew）
-const INSTANCE_ENV = /^CATBOX_(HOME|DATA|CHATS|SKILLS|TEMPLATES|TOOLS|PORT|CHAT_PORT|SITE_PORT|STAGING|PROCS|SITE|START_OUT|API|LOCK_API|FAKE_BIN|BUNDLED)$/;
+const INSTANCE_ENV = /^CATBOX_(HOME|DATA|CHATS|SKILLS|TEMPLATES|TOOLS|PORT|CHAT_PORT|SITE_PORT|STAGING|PROCS|SITE|START_OUT|API|LOCK_API|FAKE_BIN|BUNDLED|SVC_OFFSET|SET)$/;
 // 对话里敲 adb 先走平台自己的那个，自动替这段对话占住手机（bin/adb-lock.mjs）；手机整台电脑共用，试用版里的也去正式版拿锁
 export const lockEnv = base => (base.CATBOX_STAGING ? { CATBOX_LOCK_API: base.CATBOX_LOCK_API || 'http://127.0.0.1:4500' } : {});
 // 试用版给了假 Agent 的（bin/staging.mjs）排最前
@@ -15,13 +18,17 @@ export const agentPath = base => [...(base.CATBOX_STAGING && base.CATBOX_FAKE_BI
 export const AGENT_PATH = fileURLToPath(new URL('../../bin/agent-path', import.meta.url));
 // 这一套主服务的地址：实例的端口变量不往下传，Agent 跑的脚本（catbox-run、装模板、加待办）靠它找回自己这一套，不打到正式版
 export const apiOf = base => `http://127.0.0.1:${base.CATBOX_PORT || 4500}`;
+// 换了端口的一套：Agent 跑的模板脚本按同一个偏移找模板服务
+export function offsetEnv(base) {
+  try { const off = svcOffset(base); return off ? { CATBOX_SVC_OFFSET: String(off) } : {}; } catch { return {}; }
+}
 export function agentEnv(base = process.env, extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(base)) {
-    if (/^(CLAUDE|ANTHROPIC)_/.test(k) || ['CLAUDECODE', 'AI_AGENT', 'BAGGAGE', 'CLAUDE_PID', 'ELECTRON_RUN_AS_NODE'].includes(k) || INSTANCE_ENV.test(k)) continue;
+    if (sessionVar(k) || ['CLAUDECODE', 'AI_AGENT', 'BAGGAGE', 'CLAUDE_PID', 'ELECTRON_RUN_AS_NODE'].includes(k) || INSTANCE_ENV.test(k)) continue;
     env[k] = v;
   }
-  return { ...withPath(env, { first: agentPath(base) }), CATBOX_API: apiOf(base), ...lockEnv(base), LANG: env.LANG || 'zh_CN.UTF-8', ...extra };
+  return { ...loginEnv(withPath(env, { first: agentPath(base) })), CATBOX_API: apiOf(base), ...offsetEnv(base), ...lockEnv(base), ...isolationEnv(base), LANG: env.LANG || 'zh_CN.UTF-8', ...extra };
 }
 
 const MAX_LINE = 32 << 20;
@@ -29,6 +36,7 @@ const MAX_LINE = 32 << 20;
 // 起的 Agent 进程都记一笔（进程编号 → 命令），各自单独一个进程组：收的时候连它开的子进程一起收；
 // 记在运行目录的文件里，终端服务意外退出留下的，下次启动时清掉（reapStale）
 const live = new Map();
+let hooked = false;
 let book = '';
 const saveBook = () => { if (book) try { writeFileSync(book, JSON.stringify(Object.fromEntries(live))); } catch { /* 写不进去下次再写 */ } };
 const killGroup = (pid, sig) => killTree(pid, sig);
@@ -60,9 +68,11 @@ export function exitLine(info = {}) {
 // 起进程，一行一个 JSON 交给 onMessage；不是 JSON 的行交给 onText。write(对象) 写一行。
 export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, onText = () => {}, onExit = () => {}, onError = () => {} }) {
   const child = spawnCommand(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], group: true });
+  // 进程自成一组，起它的这边退了它不会跟着退：哪个进程起的，哪个进程退出时收
+  if (!hooked) { hooked = true; process.once('exit', killAll); }
   if (child.pid) { live.set(String(child.pid), { cmd: command, at: Date.now() }); saveBook(); }
   const forget = () => { if (live.delete(String(child.pid))) saveBook(); };
-  let buf = '', err = '', gone = false;
+  let buf = '', err = '', gone = false, killed = false;
   const take = line => {
     line = line.trim();
     if (!line) return;
@@ -84,7 +94,11 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
   child.stdin.on('error', () => {});
   child.on('error', e => { forget(); if (gone) return; gone = true; onExit({ code: null, error: e.code === 'ENOENT' ? `找不到命令 ${command}` : e.message, stderr: err }); });
   // 它自己退了：它开的子进程（还在同一组里的）也收掉
-  child.on('exit', (code, signal) => { killGroup(child.pid, 'SIGKILL'); forget(); if (gone) return; gone = true; onExit({ code, signal, stderr: err }); });
+  child.on('exit', (code, signal) => {
+    killGroup(child.pid, 'SIGKILL'); forget(); if (gone) return; gone = true;
+    // 我们收掉的：Windows 上只能强停，报的是退出码 1、没有信号。照平台收掉记（SIGTERM），不当成出错进日志页
+    onExit(killed && !signal ? { code: null, signal: 'SIGTERM', stderr: err } : { code, signal, stderr: err });
+  });
   return {
     child,
     write: obj => { if (!gone && child.stdin.writable) child.stdin.write(`${JSON.stringify(obj)}\n`); },
@@ -92,6 +106,7 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
     stderr: () => err,
     kill: () => {
       if (gone) return;
+      killed = true;
       // 先关它的输入、请它退（整组），三秒还不退就硬收
       child.stdin.end();
       const hard = setTimeout(() => { if (!gone) killGroup(child.pid, 'SIGKILL'); }, 3000);
@@ -130,7 +145,9 @@ export function createRpc({ command, args, cwd, env, jsonrpc = true, onNotify = 
       if (m.method) onNotify(m.method, m.params || {});
     },
     onExit: info => {
-      for (const p of pending.values()) p.reject(new Error(info.error || 'Agent 退出了'));
+      // 起到一半就退出的：把它最后那句错误带上，不然页面只剩一句「退出了」，看不出是没登录还是别的
+      const why = info.error || (info.code && info.stderr?.trim().split('\n').pop()?.slice(0, 300)) || 'Agent 退出了';
+      for (const p of pending.values()) p.reject(new Error(why));
       pending.clear();
       onExit(info);
     },

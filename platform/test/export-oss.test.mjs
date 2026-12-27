@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,5 +142,34 @@ test('导出单个技能：只带 Git 跟踪的文件；目标里有不是上次
     await put(path.join(out, 'LICENSE'), '后来加的');
     assert.equal(run(process.execPath, script).code, 1);
     assert.ok(existsSync(path.join(out, 'LICENSE')) && existsSync(path.join(out, 'SKILL.md')));
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('导出不毁源文件、不带出私人文件：目标套着源目录就停下，清单点名 signing 也不带，忽略掉的目录不照抄，绝对软链报出来', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-oss-guard-'));
+  const src = path.join(top, 'src');
+  const put = async (f, s) => { await mkdir(path.dirname(path.join(src, f)), { recursive: true }); await writeFile(path.join(src, f), s); };
+  try {
+    await put('platform/a.mjs', 'export {}\n');
+    await put('signing/note.md', '口令放哪');
+    await put('.gitignore', 'platform/local/\n');
+    await put('platform/local/secret.env', 'TOKEN=1');
+    execFileSync('git', ['-C', src, 'init', '-q']);
+    const m = include => ({ repo: 'core', dir: path.join(src, 'platform'), include });
+    for (const bad of [src, top, path.join(src, 'platform'), ...(process.platform === 'linux' ? [] : [src.toUpperCase()])]) {
+      assert.throws(() => exportPack(m([{ from: 'platform', to: '.' }]), bad, src), /套在一起/, bad);
+    }
+    assert.ok(existsSync(path.join(src, 'platform', 'a.mjs')), '源文件一个没动');
+    const mine = path.join(top, 'mine');
+    await mkdir(mine);
+    await writeFile(path.join(mine, '我的.txt'), '别删');
+    assert.throws(() => exportPack(m([{ from: 'platform', to: '.' }]), mine, src), /有别的东西/);
+    assert.ok(existsSync(path.join(mine, '我的.txt')));
+    const out = path.join(src, 'runtime', 'oss', 'core');
+    if (process.platform !== 'win32') await symlink(path.join(homedir(), 'x'), path.join(src, 'platform', 'link'));
+    const r = exportPack(m([{ from: 'platform', to: 'platform' }, { from: 'signing', to: 'signing' }, { from: 'platform/local', to: 'local' }]), out, src);
+    assert.ok(existsSync(path.join(out, 'platform', 'a.mjs')));
+    for (const gone of ['signing', 'platform/local', 'local']) assert.ok(!existsSync(path.join(out, gone)), gone);
+    if (process.platform !== 'win32') assert.ok(r.findings.some(f => f.startsWith('platform/link 软链')), r.findings.join());
   } finally { await rm(top, { recursive: true, force: true }); }
 });

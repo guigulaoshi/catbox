@@ -54,6 +54,7 @@ test('Token 柱状图多行 tooltip 与回收站 aria-label 在 i18n.js 中可�
   assert.equal(win.catboxT('待办 4'), 'To-do 4');
   assert.equal(win.catboxT('待办 (4)'), 'To-do (4)');
   assert.equal(win.catboxT('任务、Token、开发、文档'), 'Tasks, Token, Dev, Docs');
+  assert.equal(win.catboxT('原片、工程、成片'), 'footage, project, final cuts');
   // 归档页下级对话与剩余天数的英文单复数
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 30 天 · 连同 1 个下级对话'), 'Archived 12/26 09:00 · 30 days left locally · with 1 sub-chat');
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 1 天 · 连同 2 个下级对话'), 'Archived 12/26 09:00 · 1 day left locally · with 2 sub-chats');
@@ -179,6 +180,7 @@ test('对话流系统 note（重启打断、续接、低版本 CLI、切换与�
     ['后台还有任务在跑，等它跑完再换过去', 'Background tasks are still running; will switch when they finish'],
     ['将在就绪后换成 Claude Sonnet · 高', 'Will switch to Claude Sonnet · high once ready'],
     ['将在本轮结束后换成 Codex', 'Will switch to Codex after this turn'],
+    ['正在干活，本轮结束后换成 Claude Sonnet，强度低', 'Working now; will switch to Claude Sonnet, effort low after this turn'],
     ['换成 Claude Sonnet · 高', 'Switched to Claude Sonnet · high'],
     ['已停下，刚才的话没有发给 Agent', 'Stopped; your last message wasn’t sent to the agent'],
     ['停不下来，收掉了；再说话接着原来那段', 'Couldn’t stop it, so it was closed; send a message to pick up where you left off'],
@@ -193,6 +195,9 @@ test('对话流系统 note（重启打断、续接、低版本 CLI、切换与�
     ['额度用完了（恢复：in 10 min）', 'Usage limit reached (resets: in 10 min)'],
     ['Claude 登录过期了，需要重新登录', 'Claude sign-in expired; please sign in again'],
     ['登录过期了，需要重新登录', 'Sign-in expired; please sign in again'],
+    ['Claude 还没登录，需要先登录', 'Claude isn’t signed in yet; please sign in first'],
+    ['还没登录，需要先登录', 'Not signed in yet; please sign in first'],
+    ['Antigravity 还没登录，需要在终端运行 agy 登录', 'Antigravity isn’t signed in yet; run agy in a terminal to sign in'],
     ['这个模型用不了，换一个', 'This model isn’t available; pick another one'],
     ['原来那段对话找不到了，请重试或重开对话', 'Couldn’t find the previous chat; try again or restart'],
     ['服务太忙，稍后再试', 'Service is busy; try again later'],
@@ -210,5 +215,5 @@ test('对话流系统 note（重启打断、续接、低版本 CLI、切换与�
 
   const chatJs = readFileSync(path.join(plat, 'lib/agent/chat.js'), 'utf8');
   assert.match(chatJs, /else if \(it\.k === 'note'\) \{\s*const raw = String\(it\.text \?\? ''\);\s*const text = window\.catboxT \? window\.catboxT\(raw\) : raw;/, 'chat.js 渲染 note 应先经 window.catboxT 翻译再插入 wbr');
-  assert.match(chatJs, /if \(\/登录过期\|重新登录\/\.test\(raw\)\)/, 'chat.js 检查登录过期按钮应匹配翻译前的原文');
+  assert.match(chatJs, /if \(\/登录过期\|重新登录\|还没登录\/\.test\(raw\)\)/, 'chat.js 检查登录过期按钮应匹配翻译前的原文');
 });

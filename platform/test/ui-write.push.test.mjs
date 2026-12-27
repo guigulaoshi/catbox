@@ -38,7 +38,6 @@ test('飞机上写稿：改旧稿、新建对话写新稿，强关再开都在�
     await page.reload();
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await until(() => page.evaluate(i => window.catboxOutbox.docs(window.catboxOutbox.uidOf(i)).length === 1, id), '稿子预存下来');
-    await page.evaluate(() => fetch('/api/templates').then(r => r.text()));
     await until(async () => { const c = await cached(); return ['/raw/catbox/tabs/write/write.js', '/api/templates', '/api/tree', '/shell.js'].every(x => c.includes(x)); }, '页面存下来');
 
     await stop(box); box = null;
@@ -160,7 +159,7 @@ test('离线新建的没建成：左栏标出来、说得出原因，能整段�
     await page.click('#ok-yes, dialog[open] button[value="yes"], dialog[open] .primary');
     await page.waitForFunction(i => !document.querySelector(`.node[data-id="${i}"]`), id);
     assert.equal(await page.evaluate(() => window.catboxOutbox.waiting().length), 0);
-  } finally { await page.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('新建对话：建好之前左栏有「正在建」；停在离线新建的那段里，换成正式编号时左栏拿到旧清单也不跳走', { skip }, async () => {
@@ -194,7 +193,7 @@ test('新建对话：建好之前左栏有「正在建」；停在离线新建�
     block = false; await page.evaluate(() => window.catboxOutbox.flush());
     const seen = await picks;
     assert.ok(seen.every(x => x.includes('飞机上的')), seen.join(' → '));
-  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await page.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true }); }
+  } finally { await page.unrouteAll({ behavior: 'ignoreErrors' }); await page.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('离线新建+排队发话恢复在线：SSE tree 抢在 /api/sync/push 返回前到达，直接迁到正式对话不跳回猫窝', { skip }, async () => {

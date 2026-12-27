@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chatPageServer, openBrowser } from './_browser.mjs';
 import { shellBox } from './_shell.mjs';
+import { aliasOf } from '../core/phone-notify.mjs';
 
 const browser = await openBrowser(), ui = { skip: browser ? false : '这台机器没装 Playwright' };
 test.after(() => browser?.close());
@@ -135,4 +136,21 @@ test('外壳：已消失的对话编号在启动定时清理时彻底清除所�
     assert.deepEqual(await page.evaluate(`(${traces})('zzgone')`), []);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.lastTpl'))['']), 'blank');
   } finally { await page.close(); await b.close(); }
+});
+
+test('藏起无痕对话的手机点「无痕对话」通知：打开的就是那一段，左栏仍旧藏着、不记在设备上；没了的那段不乱开', ui, async () => {
+  const b = await shellBox([{ id: 'zzhid', name: '悄悄', hidden: true }, { id: 'aa', name: '甲' }]), page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  try {
+    await page.addInitScript(() => localStorage.setItem('catbox.showHidden', 'false'));
+    await page.goto(b.base);
+    await page.waitForFunction(id => window.catboxOpenChat?.(id), aliasOf('zzhid'));
+    await page.waitForFunction(() => document.body.dataset.pane === 'mid' && [...document.querySelectorAll('iframe[src*="id=zzhid"]')].some(f => !f.hasAttribute('data-off')));
+    const row = () => page.locator('#tree .node[data-id="zzhid"]').count();
+    assert.equal(await row(), 0, '左栏不露');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await page.evaluate(id => window.catboxOpenChat(id), aliasOf('gone')), false);
+    assert.equal(await row(), 0);
+    assert.deepEqual(await page.evaluate(`(${traces})('zzhid')`), []);
+    assert.match(await page.evaluate(() => document.cookie), /catbox_nohidden=1/);
+  } finally { await page.close(); await b.close?.(); }
 });

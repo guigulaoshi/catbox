@@ -51,6 +51,64 @@ test('对话页草稿：发了没回音刷新还在，送到了就清掉', { ski
   } finally { await ctx.close(); srv.close(); }
 });
 
+test('发出去回音丢了、推送已经把这句带回来：当成送到了，不放回框里也不说没发出去', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  let stream = null;
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = body => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (p === '/api/chat/list') return json({ chats: [{ id: 'k', name: '京都' }] });
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { stream = res; res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'ai', text: '你好' }], from: 0, phase: 'done', now: Date.now() })}\n\n`); }
+  });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  const dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); d.dismiss(); });
+  // 电脑收下并推回来了，回音在路上丢了（在浏览器这头断：真断连接时 Chromium 会自己重发）
+  let lose = null;
+  await page.route('**/term/api/agent/send*', r => {
+    const { text, mid } = r.request().postDataJSON();
+    stream.write(`data: ${JSON.stringify({ op: 'put', i: 1, item: { k: 'me', text, mid, at: Date.now() } })}\n\n`);
+    lose = () => r.abort();
+  });
+  try {
+    await page.clock.install();   // 「没发出去」是晚一拍弹的：用假钟拨过去
+    await page.goto(`${srv.base}/term/chat?id=k`);
+    await page.waitForFunction(() => document.querySelector('.row.ai'));
+    await page.fill('#text', '这句其实送到了');
+    await page.click('#go');
+    await page.waitForFunction(() => document.querySelector('.row.me:not(.sending)'));
+    const failed = page.waitForEvent('requestfailed');
+    lose();
+    await failed;
+    await page.evaluate(() => 0);
+    await page.clock.runFor(1000);
+    await page.waitForFunction(() => !localStorage.getItem('catbox-draft:k'));
+    assert.equal(await page.inputValue('#text'), '');
+    assert.equal(await page.locator('.row.me').count(), 1);
+    assert.deepEqual(dialogs, []);
+  } finally { await ctx.close(); srv.close(); }
+});
+
+test('提问别的设备抢先答了：这边晚点的那下不说没发出去', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = body => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (p === '/api/chat/list') return json({ chats: [{ id: 'k', name: '京都' }] });
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'ask', id: 'q1', type: 'question', done: true, questions: [] }], phase: 'done', now: Date.now() })}\n\n`); return; }
+    if (p === '/term/api/agent/answer') { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end('{}'); }
+  });
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const dialogs = [];
+  page.on('dialog', d => { dialogs.push(d.message()); d.dismiss(); });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=k`);
+    await page.waitForFunction(() => items.some(x => x?.id === 'q1'));
+    await page.evaluate(() => answer({ id: 'q1' }, {}, null));
+    assert.deepEqual(dialogs, []);
+  } finally { await ctx.close(); srv.close(); }
+});
+
 test('这台设备存满了（别段的离线记录占着）：草稿照样存下，腾掉的是最旧的离线记录', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
   const srv = await chatPageServer(async (req, res, p) => {
     const json = body => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };

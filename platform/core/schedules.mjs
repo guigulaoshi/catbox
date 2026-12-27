@@ -173,14 +173,16 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     const me = all.find(n => n.id === id);
     return me ? all.filter(n => n.id === id || n.id.startsWith(`${id}.`)) : [];
   }
-  async function list(id) {
+  async function list(id, broken = null) {
     // 跑完了的先收进记录（试用版不按时跑，也靠这里收）
     await check();
     const st = (await readJson(stateFile, {})) || {}, out = [];
     const nightlyQueue = new Set(Array.isArray(st.__nightly?.queue) ? st.__nightly.queue : []);
     for (const n of await scope(id)) {
       if (n.missing) continue;
-      for (const t of await tasksOf(n)) {
+      const read = await readTasks(n);
+      if (read.broken) broken?.push({ id: n.id, name: n.name || n.id });
+      for (const t of read.list) {
         const key = keyOf(n.id, t.id), s = st[key] || {}, parsed = parseWhen(t.when);
         out.push({ owner: n.id, ownerName: n.name, id: t.id, name: t.name || t.id, when: t.when, ...(Number.isFinite(Number(t.order)) ? { order: Number(t.order) } : {}), nightly: !!parsed?.nightly, queued: !s.run && nightlyQueue.has(key), prompt: t.prompt || '', command: t.command || '', until: t.until || '', off: !!t.off, ok: !!parsed, next: t.off || pastUntil(t.until, now()) ? 0 : s.next || nextAfter(t.when, now()), running: !!s.run, runAt: s.run?.at || 0, last: s.history?.[0] || null });
       }
@@ -290,7 +292,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         return true;
       }, { emit: false });
       if (!claimed) return { running: true };
-      const fail = async why => { await record(key, { at, end: now(), ok: false, summary: why, talk: true }); if (timer) await report(n, t, why); else notify(`${n.name} · ${t.name || t.id}`, why); return { failed: why }; };
+      const fail = async why => { await record(key, { at, end: now(), ok: false, summary: why, talk: true }); if (timer) await report(n, t, why); return { failed: why }; };
       const r = chat ? await chat.ensure(n.id).catch(e => ({ ok: false, error: e.message })) : { ok: false, error: '对话服务没起来' };
       if (!r.ok || r.kind !== 'chat') return fail(r.busy ? '这段对话正开在 Claude 应用里，没发进去' : `对话打不开：${r.error || r.kind || r.status || ''}`.replace(/：$/, ''));
       const stillActive = await change(st => st[key]?.run?.at === at && !st[key]?.run?.stopped, { emit: false });
@@ -543,7 +545,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     if (!p.startsWith('/api/schedules')) return false;
     const q = k => url.searchParams.get(k) || '';
     try {
-      if (req.method === 'GET' && p === '/api/schedules') { send(200, { tasks: await list(q('id')) }); return true; }
+      if (req.method === 'GET' && p === '/api/schedules') { const broken = [], tasks = await list(q('id'), broken); send(200, { tasks, broken }); return true; }
       if (req.method === 'GET' && p === '/api/schedules/log') { send(200, await log(q('owner'), q('id'), q('run'))); return true; }
       if (req.method !== 'POST') return false;
       const j = await body(), owner = String(j.owner || ''), id = String(j.id || '');

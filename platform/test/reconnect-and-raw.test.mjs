@@ -20,7 +20,7 @@ test('接口自己接住的系统报错：页面只看到「服务出错了」�
   try {
     const got = {};
     for (const p of Object.keys(say)) got[p] = await (await fetch(`http://127.0.0.1:${server.address().port}${p}`)).json();
-    assert.deepEqual(got, { '/a': { error: '服务出错了', id: 1 }, '/b': { error: '服务出错了', id: 1 }, '/c': { error: '名字不能空', id: 1 }, '/d': { error: 'host', id: 1 } });
+    assert.deepEqual(got, { '/a': { error: '文件读写失败，看看磁盘是不是满了、文件夹有没有权限', id: 1 }, '/b': { error: '服务出错了', id: 1 }, '/c': { error: '名字不能空', id: 1 }, '/d': { error: 'host', id: 1 } });
     assert.ok(logged.includes(say['/a']));
   } finally { server.closeAllConnections(); server.close(); }
   for (const s of ['ENOENT: no such file', 'TypeError: x.y is not a function', 'fetch failed', 'Unexpected token < in JSON', 'SQLITE_BUSY: locked']) assert.match(s, RAW);
