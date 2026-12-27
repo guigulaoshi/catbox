@@ -5,7 +5,7 @@
 //   - darwin：CatBox-macOS-arm64.dmg（内含 CatBox.app 与 Applications 软链，临时签名）
 //   - win32 ：CatBox-Windows-x64.zip（解压即用的便携版 CatBox/CatBox.exe，免管理员权限）
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -56,13 +56,17 @@ try {
   // 1. 准备干净的内置 catbox 目录（跳过 .git / node_modules / runtime / .DS_Store）
   const embedded = path.join(tmp, 'catbox');
   // 发出去的是公开包：指到个人那套上就停下；来源是 Git 仓库的只带会提交的文件（忽略掉的日志、.env、测试生成的不带）
-  for (const d of ['chats', 'signing']) if (existsSync(path.join(source, d))) throw new Error(`${source} 里有 ${d}/：这不是导出的公开目录`);
   let listed = null;
   if (existsSync(path.join(source, '.git'))) {
     listed = new Set(['']);
     for (const f of execFileSync('git', ['-C', source, 'ls-files', '-z', '-co', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 64 << 20, windowsHide: true }).split('\0').filter(Boolean)) {
       for (let at = f; at !== '.'; at = path.posix.dirname(at)) listed.add(at);
     }
+  }
+  // 公开仓库自己带着占位的 chats/.gitkeep；自测在里面建的对话已被忽略、不会带上。除此之外还有会带进包里的就是个人那套
+  for (const d of ['chats', 'signing']) {
+    const has = listed ? [...listed].filter(f => f.startsWith(`${d}/`)) : existsSync(path.join(source, d)) ? readdirSync(path.join(source, d)).map(f => `${d}/${f}`) : [];
+    if (has.some(f => f !== `${d}/.gitkeep`)) throw new Error(`${source} 里有 ${d}/ 的内容：这不是导出的公开目录`);
   }
   cpSync(source, embedded, {
     recursive: true,

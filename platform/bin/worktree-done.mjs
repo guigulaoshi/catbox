@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { alive, ancestors, cwdMap, processRows, shellArgv } from '../lib/os.mjs';
+import { IS_WIN, alive, ancestors, cwdMap, processRows, shellArgv } from '../lib/os.mjs';
 import { codeStamp, recordTestRun, testHome } from '../core/dev.mjs';
 import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, calmMedian, chatServerFiles, consumePendingRun, findPendingRun, patchStamp, platformTouched, templateTests } from '../core/test-plan.mjs';
 
@@ -24,7 +24,9 @@ const git = (...a) => execFileSync('git', ['-C', main, '-c', 'core.quotePath=fal
 const real = p => { try { return realpathSync.native(p); } catch { return p; } };
 const norm = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
 const wtReal = real(wt), wtN = norm(wt), wtRealN = norm(wtReal);
-const inside = p => { const n = norm(p); return !!n && (n === wtN || n === wtRealN || n.startsWith(`${wtN}/`) || n.startsWith(`${wtRealN}/`)); };
+// Windows 上同一个目录还有短名写法（RUNNER~1）、大小写也不分：带 ~ 的先换成全名再比
+const under = n => [wtN, wtRealN].some(d => n === d || n.startsWith(`${d}/`) || (IS_WIN && `${n}/`.toLowerCase().startsWith(`${d}/`.toLowerCase())));
+const inside = p => { const n = norm(p); return !!n && (under(n) || (IS_WIN && n.includes('~') && under(norm(real(n.replace(/^"|"$/g, '')))))); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 1. 合回 main

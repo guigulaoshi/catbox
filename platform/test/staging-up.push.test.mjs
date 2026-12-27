@@ -58,3 +58,13 @@ test('几份试用版同时起：看中同一组空端口时，没抢到的换�
   } finally { await Promise.all(runs.map(run => run('stop'))); await clean(top); }
 });
 
+
+test('没抢到端口的几种说法都认：对话服务说「已经有对话服务在跑」也换一组，不当成起不来', async () => {
+  const src = await readFile(path.join(plat, 'bin', 'staging.mjs'), 'utf8'), chat = await readFile(path.join(plat, 'chat-server.mjs'), 'utf8');
+  const lost = new RegExp(/const lost = \/(.+)\/;/.exec(src)[1]);
+  const said = /端口 \$\{port\} ([^`]*在跑[^`]*)`/.exec(chat);
+  assert.ok(said, '对话服务那句话改了说法：staging.mjs 的 lost 跟着改');
+  assert.match(`端口 4511 ${said[1]}`, lost);
+  assert.match('Error: listen EADDRINUSE: address already in use', lost);
+  assert.doesNotMatch('SyntaxError: Unexpected token', lost);
+});

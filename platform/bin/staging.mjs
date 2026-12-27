@@ -94,8 +94,10 @@ async function start() {
   }
   if (after('--copy')) { const r = JSON.parse(readFileSync(path.join(home, 'roots.json'), 'utf8')), c = await copyIn(after('--copy')); writeFileSync(path.join(home, 'roots.json'), JSON.stringify([c, ...r.filter(x => x.id !== c.id)])); }
   const portClash = res => {
-    if (/占着/.test(`${res.stderr}${res.stdout}`)) return true;
-    for (const f of ['main.log', 'chat.log']) try { if (/EADDRINUSE/.test(readFileSync(path.join(home, 'logs', f), 'utf8'))) return true; } catch { /* 还没写日志 */ }
+    // 端口没抢到有三种说法：起之前查出被占着、对话服务发现那儿已经有一个、真去听时报 EADDRINUSE；日志里也会写
+    const lost = /占着|已经有对话服务在跑|EADDRINUSE/;
+    if (lost.test(`${res.stderr}${res.stdout}`)) return true;
+    for (const f of ['main.log', 'chat.log']) try { if (lost.test(readFileSync(path.join(home, 'logs', f), 'utf8'))) return true; } catch { /* 还没写日志 */ }
     return false;
   };
   let r = service([], env(p, { real }));

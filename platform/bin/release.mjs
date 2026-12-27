@@ -7,10 +7,11 @@
 //                                                        导出测试含 Windows 实机自测（win-check.mjs，没配就跳过，--no-windows 不跑）
 //   node platform/bin/release.mjs publish [--version vX.Y.Z] [--yes]
 //                                                        上次导出整轮全过才往下：先合线上改动；有改动的仓库提交、打附注标签
-//                                                        （每个有改动的仓库按自己的上一版加 0.0.1，没改动的不发）、推送、核对标签；带安卓 App 的打同一把钥匙签的
+//                                                        （每个有改动的仓库按自己的上一版加 0.0.1，没改动的不发）；候选版先推到临时分支 release-check/<版本>，
+//                                                        GitHub 上 Mac 和 Windows 全过（core/release-ci.mjs）才推主分支和标签，没过就什么都不发；带安卓 App 的打同一把钥匙签的
 //                                                        CatBox.apk 传到 Release；最后从 GitHub 全新克隆再扫一遍。中断后用同一版本继续。不带 --yes 只列要做什么
-//   node platform/bin/release.mjs abort                  放弃没发完的这一版（比如安卓包一直打不出来）：只改本机状态，
-//                                                        不推送、不删线上的东西；之后重新 export
+//   node platform/bin/release.mjs abort                  放弃没发完的这一版（比如安卓包一直打不出来）：只改本机状态、收掉临时检查分支，
+//                                                        不推送、不删线上别的东西；之后重新 export
 // export、publish、abort 同时只跑一个
 // 发版说明：export 整轮全过后，给每个有改动的仓库写 runtime/release/notes/<仓库>.src.md（上次发版到这次之间改到它的私有提交说明）；
 // Agent 照它写给用户看的 <仓库>.md（中英文：新功能、修好的问题、升级要注意的，不带内部细节），publish 时列出来给人确认、过私人词，发到 Release 上。没写的仓库不推
@@ -21,6 +22,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { abortPending, releaseLock, failedPart, githubSlug, nextVersion, noteSources, notesProblem, parseVersion, prepareClone, releaseStatus, tagHeads, untestedMerge, verifyCloneFiles } from '../core/release.mjs';
+import { checkFirst, dropCheck } from '../core/release-ci.mjs';
 import { winCheck } from './win-check.mjs';
 import { findManifests } from './export-oss.mjs';
 import { mainRoot, scripts, words, ignoreArgs, missing } from '../test/release/_export.mjs';
@@ -197,6 +199,7 @@ async function publish() {
   const pushed = st.published?.commit === st.commit ? [...(st.published.repos || [])] : [];
   const saveProgress = () => writeState({ ...st, pending, releases, published: { at: Date.now(), commit: st.commit, repos: pushed } });
   const tmp = mkdtempSync(path.join(tmpdir(), 'catbox-release-'));
+  const ready = [];
   try {
     for (const { r, dir, version, remote, resume } of plan) {
       const ref = `refs/tags/${version}`;
@@ -232,22 +235,29 @@ async function publish() {
         pending[r] = { version, head };
         saveProgress();
       }
-      if (!remoteHead) {
-        if (!localHead) git(dir, 'tag', '-a', version, '-m', version, head);
-        const p = await sh('git', ['-C', dir, 'push', '-q', '--atomic', 'origin', `${head}:refs/heads/main`, ref]);
-        if (p.code !== 0) die(`${r} 推送失败，可重跑发布继续 ${version}`);
-        if (remoteTags(dir).get(version) !== head) die(`${r} 的标签 ${version} 没上去`);
-        console.log(`${r}：推上 ${version}`);
-      }
+      ready.push({ r, dir, version, head, slug: githubSlug(git(dir, 'remote', 'get-url', 'origin')) });
+    }
+    // 先在 GitHub 上跑过：几个仓库全过才往下发，有一个没过就谁都不发
+    const news = ready.filter(x => !remoteTags(x.dir).has(x.version)).map(x => ({ ...x, name: x.r }));
+    const checked = await checkFirst(news, { log: m => console.log(m), gh: async args => { const r = await sh('gh', args, { quiet: true }); if (r.code !== 0) throw new Error(r.text); return r.text; } });
+    if (checked.failed) {
+      for (const x of news) delete pending[x.r];
+      saveProgress();
+      if (!Object.keys(pending).length) writeState({ ...readState(), ok: false });
+    }
+    if (!checked.ok) die(checked.why);
 
-      const slug = githubSlug(git(dir, 'remote', 'get-url', 'origin'));
+    // 安装包也在推之前打好：打不出来就停，主分支还没动
+    const packs = new Map();
+    for (const { r, dir, version, slug } of ready) {
       const view = await sh('gh', ['release', 'view', version, '-R', slug, '--json', 'assets'], { quiet: true });
       const listed = view.code === 0 ? JSON.parse(view.text).assets || [] : [];
       const assets = [];
       if (existsSync(path.join(dir, 'platform', 'android')) && !listed.some(asset => asset.name === 'CatBox.apk')) {
         try {
           openFreeze(st.commit);
-          const apk = path.join(tmp, 'CatBox.apk');
+          const apk = path.join(tmp, r, 'CatBox.apk');
+          mkdirSync(path.dirname(apk), { recursive: true });
           const b = await sh('zsh', [path.join(freeze, 'platform', 'scripts', 'build-android.sh'), '--apk-only', apk], { cwd: freeze });
           if (b.code !== 0 || !existsSync(apk)) die(`${r}：安卓包没打出来，修复后可重跑发布继续 ${version}`);
           assets.push(apk);
@@ -257,7 +267,7 @@ async function publish() {
         const wantMac = process.platform === 'darwin' && !listed.some(a => a.name === 'CatBox-macOS-arm64.dmg');
         const wantWin = !listed.some(a => a.name === 'CatBox-Windows-x64.zip');
         if (wantMac || wantWin) {
-          const deskOut = path.join(tmp, 'desktop');
+          const deskOut = path.join(tmp, r, 'desktop');
           const platArg = wantMac && wantWin ? 'all' : wantMac ? 'darwin' : 'win32';
           const d = await sh(process.execPath, [path.join(plat, 'scripts', 'build-release-app.mjs'), '--source', dir, '--out', deskOut, '--platform', platArg, '--version', version]);
           if (d.code !== 0) die(`${r}：桌面发行版没打出来，修复后可重跑发布继续 ${version}`);
@@ -267,6 +277,22 @@ async function publish() {
           }
         }
       }
+      packs.set(r, { view, assets });
+    }
+
+    for (const { r, dir, version, head, slug } of ready) {
+      const ref = `refs/tags/${version}`;
+      const remoteHead = remoteTags(dir).get(version);
+      const localHead = tryGit(dir, 'rev-parse', '-q', '--verify', `${ref}^{commit}`);
+      if (!remoteHead) {
+        if (!localHead) git(dir, 'tag', '-a', version, '-m', version, head);
+        const p = await sh('git', ['-C', dir, 'push', '-q', '--atomic', 'origin', `${head}:refs/heads/main`, ref]);
+        if (p.code !== 0) die(`${r} 推送失败，可重跑发布继续 ${version}`);
+        if (remoteTags(dir).get(version) !== head) die(`${r} 的标签 ${version} 没上去`);
+        console.log(`${r}：推上 ${version}`);
+      }
+      dropCheck(dir, version);
+      const { view, assets } = packs.get(r);
       const args = view.code !== 0 ? ['create', version, '-R', slug, '--verify-tag', '--title', version, '--notes-file', notesFile(r), ...assets]
         : assets.length ? ['upload', version, '-R', slug, ...assets] : null;
       if (args && (await sh('gh', ['release', ...args])).code !== 0) die(`${r} 的 Release 没完成，可重跑发布继续 ${version}`);
@@ -321,6 +347,7 @@ async function abort() {
   const st = readState();
   if (!Object.keys(st.pending || {}).length) die('没有没发完的仓库，不用放弃');
   const { state, done } = abortPending(st, clones);
+  for (const x of done) if (!x.online) dropCheck(path.join(clones, x.name), x.version);
   writeState(state);
   for (const x of done) console.log(`${x.name} ${x.version}：已放弃${x.online ? '（标签已经推上线，没有删；它的 Release 和附件可能不全，需要的话在 GitHub 上核对）' : ''}`);
   console.log('要发的话重新跑 release.mjs export');

@@ -1,6 +1,7 @@
 // 开着的对话在别处归档了：说清去哪了；打到一半的字摆在框里，从归档恢复后回到这段的草稿
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { realpath } from 'node:fs/promises';
 import { openBrowser } from './_browser.mjs';
 import { shellBox } from './_shell.mjs';
 
@@ -38,6 +39,8 @@ test('开着的对话在别处归档：弹出说明、草稿能找回；自己�
     await page.waitForFunction(() => (localStorage.getItem('catbox-draft:other') || '').includes('自己归档前打的'));
     // 新建的对话一开始就带编号
     const { id } = await post('/api/tree/add', { name: 'fresh' });
-    assert.ok((await fetch(`${s.base}/api/tree`).then(r => r.json())).nodes.find(n => n.id === id).uid);
+    const made = (await fetch(`${s.base}/api/tree`).then(r => r.json())).nodes.find(n => n.id === id);
+    assert.ok(made.uid);
+    assert.ok(made.dir.startsWith(s.top) || made.dir.startsWith(await realpath(s.top)), `测试建的对话要落在临时目录：${made.dir}`);
   } finally { await ctx.close(); await s.close(); }
 });

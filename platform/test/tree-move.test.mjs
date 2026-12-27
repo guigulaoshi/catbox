@@ -29,7 +29,7 @@ test('树移动接口：同级排序持久化、跨父级移动迁移目录与�
   const box = createCatbox({
     home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'),
     templatesDir: tplDir,
-    agentOptions: { models: async () => ({}) },
+    agentOptions: { models: async () => ({}), has: () => true },
   });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${box.server.address().port}`;
@@ -120,7 +120,7 @@ test('左栏 UI 拖拽：上边缘排序、中部放进下级，以及不合法�
   await mkdir(chats, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), '[]');
 
-  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}), has: () => true } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const add = name => fetch(`${base}/api/tree/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ name }) }).then(r => r.json());
@@ -189,7 +189,7 @@ test('左栏 UI：移走换了编号，草稿、离线记录、停在哪页跟�
   await mkdir(home, { recursive: true });
   await mkdir(chats, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), '[]');
-  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}), has: () => true } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());

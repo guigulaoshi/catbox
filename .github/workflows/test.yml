@@ -1,7 +1,8 @@
 name: test
+# 发布前候选版先推到 release-check/<版本> 分支，这里全过才进主分支；别人的改动走 PR
 on:
   push:
-    branches: [main]
+    branches: ['release-check/**']
   pull_request:
 permissions:
   contents: read

@@ -15,7 +15,8 @@ if (!process.argv[2] || !existsSync(top)) { console.error('用法：node test-ex
 // 在工作树里（<根>/.worktrees/<名>/skills/…）往上找到主目录那份。
 const root = path.resolve(import.meta.dirname, '..', '..', '..');
 const tools = [path.join(root, 'tools'), path.join(root, '..', '..', 'tools')].find(d => existsSync(d));
-const env = { ...process.env, FORCE_COLOR: '0', ...(!process.env.CATBOX_TOOLS && tools ? { CATBOX_TOOLS: tools } : {}) };
+// 当成一家 Agent 都没装来测，跟 GitHub 的机器一样：靠本机正好装着才过的测试在这里就露出来
+const env = { ...process.env, FORCE_COLOR: '0', CATBOX_NO_AGENTS: '1', ...(!process.env.CATBOX_TOOLS && tools ? { CATBOX_TOOLS: tools } : {}) };
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.venv', 'vendor']);
 
 function* walk(dir, depth = 0) {

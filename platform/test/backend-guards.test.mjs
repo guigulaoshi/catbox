@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
@@ -38,10 +39,11 @@ const noPerm = process.platform === 'win32' || process.getuid?.() === 0 ? '这�
 async function box(t) {
   const top = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'catbox-guard-')));
   let b;
-  t.after(() => { b?.server.closeAllConnections?.(); b?.server.close(); rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  // 主服务一起来会在这个目录里跑一次 git，Windows 上忙时它好几秒才退，退之前目录删不掉：多等一会儿
+  t.after(async () => { b?.server.closeAllConnections?.(); if (b?.server.listening) await new Promise(r => b.server.close(r)); await rm(top, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 }); });
   const home = path.join(top, 'home'), chats = path.join(top, 'chats'), none = path.join(top, 'none'), self = path.join(top, 'self');
   put(path.join(home, 'roots.json'), '[]'); mkdirSync(chats, { recursive: true }); put(path.join(self, 'catbox.json'), '{}');
-  b = createCatbox({ home, selfDir: self, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) }, tokenOptions: { claudeRoot: none, codexRoot: none, agyRoot: none, codebuddyRoot: none, gooseDb: none } });
+  b = createCatbox({ home, selfDir: self, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}), has: () => true }, tokenOptions: { claudeRoot: none, codexRoot: none, agyRoot: none, codebuddyRoot: none, gooseDb: none } });
   await new Promise(r => b.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${b.server.address().port}`;
   const post = async (p, body) => { const r = await fetch(`${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }); return { status: r.status, ...await r.json() }; };

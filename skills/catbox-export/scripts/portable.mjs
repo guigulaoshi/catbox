@@ -5,7 +5,7 @@
 // 收的几件事：几个进程写同一个文件时排队（withFileLock）、是不是 Windows、PATH 叫什么、找命令、起命令（npm 这类 .cmd 要经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪、收一整棵进程（killTree）、改名盖过去被占着时重试（renameRetrySync）、外面来的网络路径先拦下（strayNetPath）。
 import { execFileSync } from 'node:child_process';
 import { lstatSync, renameSync, statSync } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 export const IS_WIN = process.platform === 'win32';
@@ -129,6 +129,13 @@ export function renameRetrySync(from, to, { tries = IS_WIN ? 10 : 1, doRename = 
   for (let i = 0; ; i++) {
     try { return doRename(from, to); }
     catch (e) { if (!['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) || i >= tries - 1) throw e; wait(Math.min(300, 30 * 2 ** i)); }
+  }
+}
+// 同上，不挡住别的事的写法：服务里存文件用这个
+export async function renameRetry(from, to, { tries = IS_WIN ? 10 : 1, doRename = rename, wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  for (let i = 0; ; i++) {
+    try { return await doRename(from, to); }
+    catch (e) { if (!['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) || i >= tries - 1) throw e; await wait(Math.min(300, 30 * 2 ** i)); }
   }
 }
 

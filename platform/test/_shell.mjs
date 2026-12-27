@@ -13,7 +13,7 @@ export async function shellBox(chats, more = {}) {
     await writeFile(path.join(top, c.id, '.catbox', 'chat.json'), JSON.stringify(c));
   }
   await writeFile(path.join(home, 'roots.json'), JSON.stringify(chats.map(c => ({ id: c.id, dir: path.join(top, c.id) }))));
-  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) }, ...more });
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), chatsDir: path.join(top, 'chats'), agentOptions: { models: async () => ({}) }, ...more });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const port = box.server.address().port;
   return { box, top, port, base: `http://127.0.0.1:${port}`, close: async () => { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };

@@ -122,7 +122,7 @@ test('设置写在个人数据目录、不写运行目录：换皮肤语言、�
   const { createCatbox } = await import('../server.mjs');
   const top = mkdtempSync(path.join(tmpdir(), 'tiers-api-')), home = path.join(top, 'runtime'), data = path.join(top, 'chats', '.catbox'), a = path.join(top, 'chats', 'a');
   put(path.join(a, '.catbox', 'chat.json'), '{"id":"a"}'); put(path.join(data, 'roots.json'), JSON.stringify([{ id: 'a', dir: a }]));
-  const box = createCatbox({ home, dataDir: data, chatsDir: path.join(top, 'chats'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}) } });
+  const box = createCatbox({ home, dataDir: data, chatsDir: path.join(top, 'chats'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}), has: () => true } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${box.server.address().port}`, post = (u, b) => fetch(base + u, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
   try {

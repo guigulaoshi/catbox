@@ -18,7 +18,7 @@ async function setup(t, options = {}) {
   await mkdir(home, { recursive: true }); await mkdir(chats, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), '[]');
   const none = path.join(top, 'none');
-  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) },
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}), has: () => true },
     tokenOptions: { claudeRoot: none, codexRoot: path.join(top, 'codex'), agyRoot: none, codebuddyRoot: none, gooseDb: none }, ...options });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${box.server.address().port}`;

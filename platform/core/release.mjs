@@ -101,7 +101,7 @@ export async function remoteRepo(dir, slug, { gh = true } = {}) {
       run('gh', ['repo', 'view', slug, '--json', 'visibility,pushedAt,stargazerCount,forkCount,homepageUrl']),
       run('gh', ['release', 'view', '-R', slug, '--json', 'tagName,publishedAt,assets,url']),
       run('gh', ['api', `repos/${slug}/issues?state=open&per_page=30`]),
-      run('gh', ['api', `repos/${slug}/actions/runs?per_page=5`]),
+      run('gh', ['api', `repos/${slug}/actions/runs?per_page=15`]),
     ]);
     const info = view ? readJsonText(view) : null;
     if (info) Object.assign(out, { visibility: String(info.visibility || '').toLowerCase(), pushedAt: info.pushedAt || '', stars: info.stargazerCount || 0, forks: info.forkCount || 0, homepageUrl: info.homepageUrl || '' });
@@ -113,7 +113,8 @@ export async function remoteRepo(dir, slug, { gh = true } = {}) {
       out.issues = open.filter(x => !x.pull_request).map(pick);
       out.prs = open.filter(x => !!x.pull_request).map(pick);
     }
-    const runs = runsRaw ? readJsonText(runsRaw)?.workflow_runs : null;
+    // 发布前在临时分支上试跑、没过的不算线上有问题（那一版没发）
+    const runs = runsRaw ? readJsonText(runsRaw)?.workflow_runs?.filter?.(x => !String(x.head_branch || '').startsWith('release-check/') || x.conclusion === 'success') : null;
     if (Array.isArray(runs) && runs.length) {
       const pickRun = x => ({ name: x.name || 'CI', status: x.status || '', conclusion: x.conclusion || '', url: x.html_url || '', branch: x.head_branch || '', event: x.event || '', at: x.updated_at || x.created_at || '' });
       out.ci = pickRun(runs[0]);

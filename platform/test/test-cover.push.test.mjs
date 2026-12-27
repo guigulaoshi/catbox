@@ -40,7 +40,7 @@ test('两个脚本真用这套汇总：退出码、换装、红线、合并后�
   const [push, review, release, done] = await Promise.all(['push-test', 'export-review', 'release', 'worktree-done'].map(f => readFile(path.join(plat, 'bin', `${f}.mjs`), 'utf8')));
   for (const s of [push, review]) { assert.match(s, /\bcode \} = tally\(results\)/); assert.match(s, /process\.exit\(code\);\s*$/); }
   assert.match(push, /localAllOkResolve\(unitOk && mayDeploy\(/); assert.match(review, /if \(redLine\(results\)\)/);
-  assert.match(release, /untestedMerge\([\s\S]{0,300}test-export\.mjs[\s\S]{0,200}die\([\s\S]{0,200}winCheck\([\s\S]{0,900}'push'/, '测过才推');
+  assert.match(release, /untestedMerge\([\s\S]{0,300}test-export\.mjs[\s\S]{0,200}die\([\s\S]{0,200}winCheck\([\s\S]{0,900}await checkFirst\(/, '合出来的那份本机和 Windows 测过，才推去 GitHub 上跑');
   assert.match(release, /verifyCloneFiles\(path[^\n]*\);[\s\S]{0,300}if \(!integrity\.ok\)/);
   assert.match(done, /finalEntry = \{ \.\.\.p\.entry \}/, '记的是真测过的那份，不盖上合并后的指纹');
 });

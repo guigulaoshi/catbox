@@ -106,6 +106,23 @@ test('兼容层：找得到 node、npm 真能起来、Python 命令能跑、虚�
 });
 
 // PowerShell 统一 UTF-8：命令经 -EncodedCommand、输出 UTF-8，脚本文件带 BOM、CRLF
+test('改名盖过去被占着：隔一会儿再试；别的错、一直占着的照样抛', async () => {
+  const { renameRetry } = await import('../lib/portable.mjs'), waits = [];
+  const busy = (n, code) => { let k = 0; return async () => { if (k++ < n) throw Object.assign(new Error(code), { code }); return k; }; }, wait = async ms => { waits.push(ms); };
+  assert.equal(await renameRetry('a', 'b', { tries: 10, doRename: busy(3, 'EPERM'), wait }), 4);
+  assert.deepEqual(waits, [30, 60, 120]);
+  await assert.rejects(renameRetry('a', 'b', { tries: 3, doRename: busy(9, 'EBUSY'), wait }), { code: 'EBUSY' });
+  waits.length = 0;
+  await assert.rejects(renameRetry('a', 'b', { tries: 10, doRename: busy(9, 'ENOENT'), wait }), { code: 'ENOENT' });
+  assert.deepEqual(waits, []);
+});
+
+test('模板存文件（写临时文件再改名盖过去）都用会重试的 renameRetry：Windows 上文件正被读着时不会悄悄存不上', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '--', 'templates/*.mjs'], { encoding: 'utf8' }).split('\n').filter(f => f && !/\/(test|dist)\//.test(f) && existsSync(path.join(root, f)));
+  const bad = files.filter(f => /(?<![\w.])rename\((?:tmp|temp|part|`\$\{\w+\}\.tmp`), (?:file|\w+(?:File|Path))\)/.test(readFileSync(path.join(root, f), 'utf8')));
+  assert.deepEqual(bad, []);
+});
+
 test('兼容层：PowerShell 的命令和脚本文件都按 UTF-8 走', async () => {
   const { IS_WIN, psArgs, ps1File } = await import('../lib/portable.mjs');
   const args = psArgs('Write-Output "猫窝 $env:X"');

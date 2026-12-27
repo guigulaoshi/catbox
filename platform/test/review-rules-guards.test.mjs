@@ -276,7 +276,9 @@ test('4. worktree-done：冲突不合不删、正常合回并收工作树进程�
     git(wtOk, 'add', 'ok.txt');
     git(wtOk, 'commit', '-m', 'add ok');
     // Windows 读不到别的进程的当前目录，只能凭命令行里的路径认：那边让它的命令行带上工作树路径（开发服务起的时候本来就带）
-    stray = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)', ...(process.platform === 'win32' ? [wtOk] : [])], { cwd: wtOk, detached: true, stdio: 'ignore' });
+    // 写成短名（RUNNER~1 这种，盘上关了短名就还是全名）：也要认得出
+    const seen = process.platform === 'win32' ? execFileSync('cmd.exe', ['/d', '/c', `for %I in ("${wtOk}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim() : '';
+    stray = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)', ...(seen ? [seen] : [])], { cwd: wtOk, detached: true, stdio: 'ignore' });
     const strayExited = new Promise(r => stray.once('exit', () => r(true)));
     const strayPid = stray.pid;
     stray.unref();

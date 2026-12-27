@@ -30,7 +30,7 @@ async function setup() {
   return { top, home, trip };
 }
 const start = async (s, port = 0) => {
-  const box = createCatbox({ home: s.home, selfDir: plat, catboxDir: path.join(s.top, 'nest'), agentOptions: { models: async () => ({}) } });
+  const box = createCatbox({ home: s.home, selfDir: plat, catboxDir: path.join(s.top, 'nest'), chatsDir: path.join(s.top, 'chats'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(port, '127.0.0.1', r));
   return box;
 };

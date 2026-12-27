@@ -163,7 +163,7 @@ test('通用桥和清单：上传要钥匙、只认选文件交出来的那些�
   assert.match(main, /EXTRA_MIME_TYPES, accept\.mimes/);
 });
 
-test('上传清单：重开后接着传、按电脑分、取消与清理、到期、凭据不落盘', { skip }, async () => {
+test('上传清单：重开后接着传、按电脑分、取消与清理、到期、凭据不落盘', { skip: skip || (process.platform === 'win32' ? 'Windows 上 Java 的 renameTo 不盖已有文件，跟安卓不一样' : false) }, async () => {
   const stubs = path.join(import.meta.dirname, 'fixtures/android-upload/stubs'), out = path.join(dir, 'list-out'), files = path.join(dir, 'list');
   await mkdir(files, { recursive: true });
   const sources = (await readdir(stubs, { recursive: true })).filter(f => f.endsWith('.java')).map(f => path.join(stubs, f));

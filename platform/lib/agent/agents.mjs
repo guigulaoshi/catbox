@@ -22,8 +22,8 @@ export const BUILTIN_AGENTS = [
   // 别家会说 ACP 的（CodeBuddy 等，见 acp-agents.mjs）
   ...ACP_AGENTS.map(a => ({ id: a.id, name: a.name, bin: a.bin, command: onceCommand(a), acp: true })),
 ];
-// 本机装了没有：没装的内置 Agent 不显示（自己加的总显示）
-export const installed = a => !a?.bin || hasCommand(a.bin);
+// 本机装了没有：没装的内置 Agent 不显示（自己加的总显示）。CATBOX_NO_AGENTS=1：自测时当成一家都没装，跟 GitHub 的机器一样
+export const installed = a => !a?.bin || (process.env.CATBOX_NO_AGENTS !== '1' && hasCommand(a.bin));
 export function splitCommand(text) {
   const out = []; let cur = '', quote = '', had = false;
   for (let i = 0; i < text.length; i++) {
