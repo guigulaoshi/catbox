@@ -117,6 +117,17 @@ test('Unified Login 的钥匙：问 graph.facebook.com 认账号，钥匙不进�
     await assert.rejects(s.ig.access(), /失效了/);
     assert.equal(s.deaths.length, 1);
   } finally { await s.cleanup(); }
+  // 账号解绑（空列表）或权限撤销（非限流 403）：按失效处理并触发 onDead
+  for (const [label, failReply] of [['解绑', () => Response.json({ data: [] })], ['撤权', () => Response.json({ error: { code: 200, message: 'perm' } }, { status: 403 })]]) {
+    let broken = false;
+    const u = await setup(() => (broken ? failReply() : Response.json({ data: [{ id: '1784', username: 'demo_user' }] })));
+    try {
+      await u.ig.save(KEY3);
+      broken = true; u.clock.t += 1.1 * DAY;
+      await assert.rejects(u.ig.access(), /失效了/, label);
+      assert.equal(u.deaths.length, 1, `${label} 触发 onDead`);
+    } finally { await u.cleanup(); }
+  }
 });
 
 test('用哪个接口是问出来的，不按钥匙开头猜；两边都不认才说用不了', async () => {

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { alive as aliveDefault, ancestors, badExit, cwdMap, descendants, etimeMs as etimeOs, listeners as listenersDefault, processRows, shellArgv, spawnCommand, startedAt, systemProgram, withExitCode, withPath, openLog } from '../lib/os.mjs';
+import { strayNetPath } from '../lib/portable.mjs';
 import { sameProc } from './proc-id.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -134,7 +135,10 @@ export function createRuns({
     command = String(command || '').trim();
     if (!command) throw new Error('缺命令');
     if (from && tree?.find && !(await tree.find(String(from)))) throw new Error(`没有这段对话：${from}`);
-    cwd = cwd ? path.resolve(String(cwd)) : '';
+    const rawCwd = String(cwd || '').trim();
+    const allowRoots = rawCwd ? [...(tree?.nodes ? (await tree.nodes().catch(() => [])).map(n => n.dir) : []), rootDir].filter(Boolean) : [];
+    if (rawCwd && strayNetPath(rawCwd, allowRoots)) throw new Error('不能在网络路径里跑');
+    cwd = rawCwd ? path.resolve(rawCwd) : '';
     if (cwd && !exists(cwd)) throw new Error(`目录不存在：${cwd}`);
     port = Number(port) || 0;
     if (port && (await listeners()).has(port)) throw new Error(`端口 ${port} 已经有进程在听`);

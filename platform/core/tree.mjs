@@ -906,6 +906,18 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
         await mkdir(path.dirname(cand), { recursive: true });
         await renameRetry(n.dir, cand);
         nextDir = cand;
+        const fromBase = path.resolve(n.dir);
+        const book = await kidsOf();
+        let dirty = false;
+        for (const x of subNodes) {
+          if (!x.uid || !Object.hasOwn(book, x.uid) || !goodBook(book[x.uid])) continue;
+          const xDir = path.resolve(x.dir);
+          if (xDir !== fromBase && !xDir.startsWith(fromBase + path.sep)) continue;
+          const movedDir = xDir === fromBase ? path.resolve(nextDir) : path.join(path.resolve(nextDir), path.relative(fromBase, xDir));
+          const stored = storeRoot(movedDir);
+          if (book[x.uid].dir !== stored) { book[x.uid] = { ...book[x.uid], dir: stored }; dirty = true; }
+        }
+        if (dirty) await writeJson(hiddenKidsFile, book);
       }
       await writeChat(nextDir, { id: part, ...(n.name !== path.basename(nextDir) ? { name: n.name } : {}) });
     }

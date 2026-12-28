@@ -42,3 +42,24 @@ test('主服务关闭时停下存储扫描', async () => {
   assert.match(src, /server\.close = \(\.\.\.a\) => \{ cleanup\(\);/);
   assert.match(src, /server\.once\('close', cleanup\)/);
 });
+
+test('存储扫描失败时不发 onChange 事件，避免只读接口触发刷新循环', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'inv-fail-'));
+  const home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  let changes = 0;
+  const inv = createInventory({
+    home,
+    tree: { nodes: async () => { throw new Error('boom'); } },
+    toolsDir: path.join(top, 'tools'),
+    trash: path.join(top, 'trash'),
+    onChange: () => { changes++; },
+  });
+  try {
+    await assert.rejects(() => inv.count(), /boom/);
+    assert.equal(changes, 0, '失败的扫描不应触发 onChange');
+  } finally {
+    inv.close();
+    await rm(top, { recursive: true, force: true });
+  }
+});

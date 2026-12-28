@@ -13,7 +13,7 @@ try { home = path.dirname(path.resolve(root, execFileSync('git', ['rev-parse', '
 const docs = path.join(home, 'chats', '猫窝', '.catbox', 'docs');
 const lines = f => existsSync(f) ? readFileSync(f, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#')) : [];
 
-test('Git 跟踪的代码里没有私人词（白名单里的除外）', { skip: !existsSync(path.join(docs, '私人词.txt')) || !existsSync(path.join(root, '.git')) }, () => {
+test('Git 跟踪的代码里没有私人词（白名单里的除外）', { skip: (!existsSync(path.join(docs, '私人词.txt')) || !existsSync(path.join(root, '.git'))) && '独立导出的公开版不含私人词清单' }, () => {
   const words = lines(path.join(docs, '私人词.txt')), allow = lines(path.join(docs, '导出白名单.txt'));
   const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(f => f && existsSync(path.join(root, f)));
   const esc = w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -28,7 +28,7 @@ export const drawWebAccess = queued(drawWebAccessOnce);
 async function drawWebAccessOnce() {
   const box = $('web-access'), acts = $('web-acts');
   if (!box || !acts) return;
-  const info = await fetch('/api/devices/web').then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const info = await fetch('/api/devices/web', { headers: { 'X-Catbox': '1' } }).then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (!info) { box.replaceChildren(el('div', 'empty', '暂不可用')); acts.replaceChildren(); return; }
   const urls = Array.isArray(info.urls) ? info.urls : [];
   const enabled = !!info.enabled;

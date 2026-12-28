@@ -17,7 +17,9 @@
 // Agent 照它写给用户看的 <仓库>.md（中英文：新功能、修好的问题、升级要注意的，不带内部细节），publish 时列出来给人确认、过私人词，发到 Release 上。没写的仓库不推
 // 导出克隆缺了就从 GitHub 克隆（origin 照别的克隆的 owner 推）；克隆里的提交身份用 GitHub noreply。
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkDirSync } from '../lib/os.mjs';
+import { renameRetrySync } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,7 +48,7 @@ const readState = () => { try { return JSON.parse(readFileSync(stateFile, 'utf8'
 const writeState = s => {
   mkdirSync(path.dirname(stateFile), { recursive: true });
   const temp = `${stateFile}.${process.pid}.tmp`;
-  try { writeFileSync(temp, `${JSON.stringify(s, null, 2)}\n`); renameSync(temp, stateFile); }
+  try { writeFileSync(temp, `${JSON.stringify(s, null, 2)}\n`); renameRetrySync(temp, stateFile); }
   finally { rmSync(temp, { force: true }); }
 };
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'core.quotePath=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -68,7 +70,7 @@ function openFreeze(commit) {
   closeFreeze();
   git(mainRoot, 'worktree', 'add', '-q', '--detach', freeze, commit);
   const nm = path.join(mainRoot, 'platform', 'node_modules');
-  if (existsSync(nm)) symlinkSync(nm, path.join(freeze, 'platform', 'node_modules'));
+  if (existsSync(nm)) linkDirSync(nm, path.join(freeze, 'platform', 'node_modules'));
 }
 function closeFreeze() {
   if (existsSync(freeze)) tryGit(mainRoot, 'worktree', 'remove', '--force', freeze);

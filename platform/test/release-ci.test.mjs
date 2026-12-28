@@ -88,12 +88,24 @@ test('等不到、断网、工作流不在临时分支上跑：都不发，也�
   assert.match((await checkFirst([old], { gh, ...fast })).why, /先改源码/);
 }));
 
-test('公开仓库的工作流都在临时分支和 PR 上跑；发布脚本先过这一关才推主分支', () => {
+test('连续排不上机器达到重跑上限后停止重跑并按失败返回', () => box(async top => {
+  const a = repo(top, 'aa'), log = [];
+  const { gh, calls } = hub([a], { aa: [[job('win', 'success'), job('mac', 'cancelled', 0)]] });
+  const got = await checkFirst([a], { gh, log: m => log.push(m), ...fast });
+  assert.equal(got.ok, false);
+  assert.equal(got.failed, true);
+  assert.equal(calls.filter(x => x.startsWith('run rerun 7 -R me/aa')).length, 3);
+  assert.ok(log.some(l => /连续 3 次重跑仍被取消/.test(l)));
+  assert.equal(g(a.bare, 'branch', '--list'), '* main', '失败后删掉临时分支');
+  assert.equal(g(a.dir, 'rev-parse', 'HEAD'), g(a.dir, 'rev-parse', 'origin/main'), '失败后本机提交放回工作区');
+}));
+
+test('公开仓库的工作流都在主分支、临时分支和 PR 上跑；发布脚本先过这一关才推主分支', () => {
   const root = path.resolve(import.meta.dirname, '..', '..');
   for (const f of ['platform/oss/root', 'templates/media/oss/root', 'templates/trip-planner/oss/root', '.'].map(d => path.join(root, d, '.github/workflows/test.yml'))) {
     if (!existsSync(f)) continue;
     const s = readFileSync(f, 'utf8');
-    assert.match(s, /branches: \['release-check\/\*\*'\]/, f); assert.match(s, /pull_request:/, f);
+    assert.match(s, /branches: \[main, 'release-check\/\*\*'\]/, f); assert.match(s, /pull_request:/, f);
   }
   const bin = path.join(root, 'platform/bin/release.mjs');
   if (existsSync(bin)) { const s = readFileSync(bin, 'utf8'); assert.ok(s.indexOf('await checkFirst(') > 0 && s.indexOf('await checkFirst(') < s.indexOf(':refs/heads/main`'));

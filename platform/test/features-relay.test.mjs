@@ -1,13 +1,14 @@
 // 跨对话通信（relay.mjs）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTree } from '../core/tree.mjs';
 import { createChats as createTalks } from '../core/chats.mjs';
 import { createRelay } from '../core/relay.mjs';
+import { createDev } from '../core/dev.mjs';
 import { createAgents } from '../lib/agent/agents.mjs';
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -175,4 +176,89 @@ test('跨对话读记录：对话没开着、运行目录里也没缓存（刚�
     assert.deepEqual(got.items.map(x => x.text), ['归档前说的', '归档前答的']);
     assert.equal(got.live, false);
   } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('跨对话与待议讨论：本轮回复后紧接着进入下一条用户消息且处于 run 时，截断在本轮内不串取后续回复', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-turn-slice-'));
+  const home = path.join(top, 'home'), nest = path.join(top, 'catbox'), media = path.join(top, 'media');
+  await mkdir(home, { recursive: true });
+  await mkdir(path.join(nest, '.catbox'), { recursive: true });
+  await mkdir(path.join(media, '.catbox'), { recursive: true });
+  await writeFile(path.join(media, '.catbox', 'chat.json'), JSON.stringify({ id: 'media', name: '自媒体' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'media', dir: media }]));
+  await writeFile(path.join(nest, '.catbox', 'todos.json'), JSON.stringify({ items: [
+    { id: 't_orphan', kind: 'triage', status: 'todo', at: Date.now(), text: '四个孤儿目录要不要删？', options: [{ key: 'A', label: '删', rec: true }, { key: 'B', label: '留' }] },
+  ] }));
+  const tree = createTree({ home, self: { id: 'catbox', dir: platRoot, name: '猫窝' } });
+  const agents = createAgents({ store: { read: async () => ({}), write: async () => {} }, models: async () => ({}) });
+  const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents });
+
+  // 1. 待议讨论：发完带 mark 的消息并拿到 JSON 拍板后，紧接着又进来另一条用户消息且会话仍在 run
+  let triageItems = [], sentTriage = false;
+  const devChat = {
+    async ensure() { return { ok: true, kind: 'chat' }; },
+    async term(api, opts = {}) {
+      if (api === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'catbox', phase: sentTriage ? 'run' : 'idle' }] }) };
+      if (api === 'agent/send') {
+        sentTriage = true;
+        const text = String(opts.body?.text || '');
+        triageItems = [
+          { k: 'me', text },
+          { k: 'ai', text: '已拍板。\n```json\n{"decided":true,"reply":"已拍板删除","todoText":"删除四个孤儿目录并查明成因"}\n```' },
+          { k: 'me', text: '【执行待办（共 1 项）】另一条毫不相干的待办' },
+          { k: 'ai', text: '已收到另一条无关待办，正在处理中' },
+        ];
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      if (api === 'agent/snapshot') return { ok: true, json: async () => ({ items: triageItems }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  };
+  const dev = createDev({ home, selfDir: platRoot, catboxDir: nest, tree, chat: devChat, talks, triagePollMs: 10, triageWaitMaxMs: 2000 });
+  let replyStatus = 0;
+  await dev.handle({
+    req: { method: 'POST', headers: { 'x-catbox': '1' } },
+    url: new URL('http://127.0.0.1/api/dev/todos/reply'),
+    body: async () => ({ id: 'catbox', itemId: 't_orphan', target: 'catbox', text: '删除并查出成因' }),
+    send: s => { replyStatus = s; },
+  });
+  assert.equal(replyStatus, 200);
+  await until(async () => {
+    const data = JSON.parse(await readFile(path.join(nest, '.catbox', 'todos.json'), 'utf8'));
+    return data.items[0]?.kind !== 'triage';
+  }, '待议讨论应在下一轮无关消息进来时仍正确截取本轮 JSON 并转成待办', 2000);
+  const saved = JSON.parse(await readFile(path.join(nest, '.catbox', 'todos.json'), 'utf8')).items[0];
+  assert.equal(saved.text, '删除四个孤儿目录并查明成因');
+  assert.equal(saved.thread.at(-1).text, '已拍板删除');
+
+  // 2. 跨对话协作：对方回完本轮后立刻又收到下一条用户消息并处于 run，仍应截取本轮回复不串台
+  let mediaItems = [];
+  const relayChat = {
+    async ensure() { return { ok: true, kind: 'chat' }; },
+    async term(api, opts = {}) {
+      if (api === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'media', phase: 'run' }] }) };
+      if (api === 'agent/send') {
+        const text = String(opts.body?.text || '');
+        mediaItems = [
+          { k: 'me', text },
+          { k: 'ai', text: '本轮跨对话任务已完成' },
+          { k: 'me', text: '用户随后发来的另一条无关消息' },
+          { k: 'ai', text: '这是下一轮毫不相干的回复' },
+        ];
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      if (api === 'agent/snapshot') return { ok: true, json: async () => ({ items: mediaItems }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  };
+  const relay = createRelay({ home, tree, talks, chat: relayChat, notify: () => {}, pollMs: 10 });
+  try {
+    const got = await relay.send({ from: 'catbox', to: 'media', text: '请处理', force: true, wait: true, timeoutSec: 2 });
+    assert.equal(got.ok, true);
+    assert.equal(got.done, true);
+    assert.equal(got.reply, '本轮跨对话任务已完成');
+  } finally {
+    relay.stopAll();
+    await rm(top, { recursive: true, force: true });
+  }
 });

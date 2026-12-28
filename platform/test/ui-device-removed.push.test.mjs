@@ -34,8 +34,8 @@ for (const unsent of [false, true]) test(`设备被移除，${unsent ? '有没�
     await page.reload();
     await page.waitForSelector('.node[data-id="aa"]', { state: 'attached' });
     let loads = 0; page.on('framenavigated', f => { if (f === page.mainFrame()) loads++; });
-    removed = true;
     if (unsent) await page.evaluate(() => window.catboxOutbox.say({ id: 'aa', text: '没交的话', after: 0 }));
+    removed = true;
     front.closeAllConnections(); b.box.server.closeAllConnections();   // 实时推送断了，外壳马上去问心跳
     if (!unsent) {
       await page.waitForFunction(() => document.title === 'PAIR');

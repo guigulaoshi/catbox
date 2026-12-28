@@ -18,6 +18,7 @@ export const CUT_NOTE = '上次退出时这一轮被打断了，接着做';
 import { ACP_AGENTS } from './acp-agents.mjs';
 import { killTree, spawnCommand, strayNetPath } from '../os.mjs';
 import { sendFile } from '../send-file.mjs';
+import { sameTag } from '../slim.mjs';
 import { claudeDir, codexDir } from './dirs.mjs';
 
 // tune：给每段对话的看门参数（测试里调短）
@@ -69,12 +70,12 @@ export async function imageIn(want, roots) {
 }
 // 没人看着、闲着的对话最多留这么多个热着（一个 Agent 进程两三百兆）：一口气点开二十段，超出的先收最早闲下来的，再点开从对话记录接上
 export const MAX_IDLE = 3;
-export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, refresh = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
+export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, refresh = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
   const versions = new Map();
   const file = path.join(runtimeDir, 'agent-modes.json');
   const cacheDir = path.join(runtimeDir, 'chat-cache');
   // 平台自己的对话档案（按项目按月，跟哪家 Agent 无关）：每次存条目时顺手记进去
-  const archive = archiveDir ? createArchive({ dir: archiveDir }) : null;
+  const archive = archiveDir ? createArchive({ dir: archiveDir, uploadsDir }) : null;
   const cacheFile = id => path.join(cacheDir, `${String(id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_')}.json`);
   const cacheOps = new Map(), cacheGen = new Map();
   const serialCache = (id, fn) => {
@@ -326,7 +327,12 @@ export function createAgentHost({ runtimeDir, archiveDir = '', drivers = DRIVERS
       if (!file) { send(404, { error: '没有这张图' }); return true; }
       const mime = IMAGE_TYPES[path.extname(file).toLowerCase()];
       if (!mime) { send(404, { error: '没有这张图' }); return true; }
-      sendFile(res, file, { headers: { 'Content-Type': mime, 'Cache-Control': 'no-cache', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(file))}` }, onMissing: () => send(404, { error: '没有这张图' }) });
+      // 每次都来问：文件没变回 304，被盖成新的就给新的
+      const info = await stat(file).catch(() => null);
+      if (!info?.isFile()) { send(404, { error: '没有这张图' }); return true; }
+      const tag = `W/"${info.size}-${Math.round(info.mtimeMs)}"`;
+      if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
+      sendFile(res, file, { headers: { ETag: tag, 'Content-Type': mime, 'Cache-Control': 'no-cache', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(file))}` }, onMissing: () => send(404, { error: '没有这张图' }) });
       return true;
     }
     if (req.method !== 'POST') return false;

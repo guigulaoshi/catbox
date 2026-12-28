@@ -177,6 +177,16 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     const prev = handled.get(id);
     if (prev?.due) { handled.set(id, { ...prev, due: 0 }); await save(); }
   }
+  async function forget(ids) {
+    await load();
+    let hit = false;
+    for (const id of ids || []) {
+      clearTimeout(timers.get(id));
+      timers.delete(id);
+      if (handled.delete(id)) hit = true;
+    }
+    if (hit) await save();
+  }
   // 对话换了编号：等恢复的记号和定时器跟着走
   async function remap(map) {
     await load();
@@ -186,7 +196,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     if (hit.length) await save();
   }
   return {
-    check, handle, resume, isLimited, clear, remap,
+    check, handle, resume, isLimited, clear, forget, remap,
     start() { if (!loop) { void resume(); loop = setInterval(() => void run(), every); loop.unref?.(); } },
     stop() { clearInterval(loop); loop = null; for (const t of timers.values()) clearTimeout(t); timers.clear(); },
   };

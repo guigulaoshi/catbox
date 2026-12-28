@@ -13,7 +13,7 @@
 ## 推送（`npm run test:push`，`bin/push-test.mjs`）
 
 - 提交档（已全过的不重跑）＋ 全部推送档（`bin/test.mjs --push`，顺带更新对照表）＋ 各模板的推送档（`test.push`，没写同 `test.command`）＋ Windows 实机。
-- Windows 实机（`runtime/release/windows.json` 配的那台，没配跳过，连不上算没过）：把这份代码导一份，各仓库自带的测试在那台上再跑一遍；平台只跑提交档，所以只在 Windows 上才暴露的问题要拦就写进提交档。过了用 `bin/win-deploy.mjs` 把那台装着的猫窝、模板、技能和 CupCat 换成这份，等它的对话空下来再重启。
+- Windows 实机（`runtime/release/windows.json` 配的那台，没配跳过，连不上算没过）：把这份代码导一份，各仓库自带的测试在那台上再跑一遍；平台只跑提交档，所以只在 Windows 上才暴露的问题要拦就写进提交档。过了用 `bin/win-deploy.mjs` 把那台装着的猫窝、已装模板和技能换成这份，等它的对话空下来再重启。
 - 推私有总仓库时 `.githooks/pre-push` 自动跑（`setup.mjs` 设好 `core.hooksPath`），平台和模板代码都是整档全过的那份就直接放行，没过不让推。
 
 ## 优化、模拟

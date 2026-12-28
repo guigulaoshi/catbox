@@ -37,8 +37,8 @@ async function readRuns(x, gh) {
 
 // list：[{ name, slug, head, branch }]，几个仓库一起等，有一个没过就停。gh(args) 回输出文字，出错抛。
 // 回 { ok, bad: [{ name, slug, run, id, job }], late }：late 是等到点还没出结果的
-export async function waitCi(list, { gh, log = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now, limitMs = 3 * 36e5, stepMs = 30e3 } = {}) {
-  const start = now(), left = new Map(list.map(x => [x.name, x])), rerun = new Map(), said = new Map();
+export async function waitCi(list, { gh, log = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now, limitMs = 3 * 36e5, stepMs = 30e3, maxReruns = 3 } = {}) {
+  const start = now(), left = new Map(list.map(x => [x.name, x])), rerun = new Map(), rerunCount = new Map(), said = new Map();
   while (left.size) {
     for (const x of [...left.values()]) {
       let runs;
@@ -51,7 +51,13 @@ export async function waitCi(list, { gh, log = () => {}, sleep = ms => new Promi
       if (v.state === 'again') for (const r of v.again) {
         const key = `${x.name}:${r.id}`;
         if ((rerun.get(key) || 0) >= r.attempt) continue;   // 刚叫过重跑，GitHub 还没换成新的一次
-        try { await gh(['run', 'rerun', String(r.id), '-R', x.slug, '--failed']); rerun.set(key, r.attempt); log(`${x.name}：GitHub 没排上机器，已重跑`); } catch { /* 下一轮再叫 */ }
+        const count = rerunCount.get(key) || 0;
+        if (count >= maxReruns) {
+          const bad = r.jobs.filter(j => j.conclusion === 'cancelled' && !j.steps).map(j => ({ name: x.name, slug: x.slug, run: r.id, id: j.id, job: j.name }));
+          log(`${x.name}：GitHub 连续 ${maxReruns} 次重跑仍被取消，停止重跑`);
+          return { ok: false, late: [], bad };
+        }
+        try { await gh(['run', 'rerun', String(r.id), '-R', x.slug, '--failed']); rerun.set(key, r.attempt); rerunCount.set(key, count + 1); log(`${x.name}：GitHub 没排上机器，已重跑`); } catch { /* 下一轮再叫 */ }
       }
     }
     if (!left.size) break;

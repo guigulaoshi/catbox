@@ -66,10 +66,15 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       ask: '平台发来的，没有人在旁边等着：这个只能用户自己重新生成钥匙，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。' });
   } });
   // 60 天没人读数也不让钥匙过期：起来一分钟后看一次，以后半天一次（到了该续的日子才真去问）
+  let keepTimeout = null, keepInterval = null;
   if (!staging) {
     const keep = () => void instagram.keep().catch(() => {});
-    setTimeout(keep, 60e3).unref();
-    setInterval(keep, 12 * 36e5).unref();
+    keepTimeout = setTimeout(keep, 60e3); keepTimeout.unref();
+    keepInterval = setInterval(keep, 12 * 36e5); keepInterval.unref();
+  }
+  function stop() {
+    if (keepTimeout) { clearTimeout(keepTimeout); keepTimeout = null; }
+    if (keepInterval) { clearInterval(keepInterval); keepInterval = null; }
   }
   let shell = null, webCache = { at: 0, map: {} };
   const readJson = async (f, d) => { try { return JSON.parse(await readFile(f, 'utf8')); } catch { return d; } };
@@ -168,7 +173,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     return { ok: true, ...(url ? { url } : {}) };
   }
 
-  async function handle({ req, res, url, send, body }) {
+  async function handle({ req, res, url, send, body, remote = false }) {
     const p = url.pathname;
     if (!p.startsWith('/api/connections')) return false;
     const get_ = req.method === 'GET', post = req.method === 'POST';
@@ -225,6 +230,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     if (post && p === '/api/connections/login') return answer(async () => {
       const id = String((await body()).id || ''), [base, scope] = id.split(':'), c = CATALOG[base];
       if (c?.kind === 'google') {
+        if (remote) throw new Error('请在电脑上完成 Google 授权');
         // 要连的这一项，加上其他有人在用的（authUrl 还会并上已经授权的）
         const active = (await users()).filter(u => u.id === 'google').flatMap(u => u.scopes);
         const selected = GOOGLE_SCOPES[scope];
@@ -258,7 +264,11 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       webCache.at = 0;
       return { opened: true };
     });
-    if (post && p === '/api/connections/remove') return answer(async () => { const j = await body(); return remove(String(j.id || ''), `http://${req.headers.host}/api/connections/google/callback`, { force: !!j.force }); });
+    if (post && p === '/api/connections/remove') return answer(async () => {
+      const j = await body(), id = String(j.id || ''), [base] = id.split(':');
+      if (remote && CATALOG[base]?.kind === 'google') throw new Error('请在电脑上完成 Google 授权');
+      return remove(id, `http://${req.headers.host}/api/connections/google/callback`, { force: !!j.force });
+    });
     // 带网页登录态发请求：只许发到这个连接自己的域名
     if (post && p === '/api/connections/fetch') return answer(async () => {
       const j = await body(), c = CATALOG[String(j.id || '')];
@@ -283,5 +293,5 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     return false;
   }
 
-  return { list, users, remove, handle, google, instagram, webStatus, ready };
+  return { list, users, remove, handle, google, instagram, webStatus, ready, stop };
 }

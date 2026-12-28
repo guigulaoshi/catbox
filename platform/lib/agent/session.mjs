@@ -637,7 +637,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
         return { ok: true, deferred: true };
       }
       if (asleep) { asleep = why; return { ok: true, deferred: false, asleep: true }; }
-      if (held) { held = { why }; return { ok: true, deferred: true }; }
+      if (held) { held = { ...held, why: held.why || why }; return { ok: true, deferred: true }; }
       if (bgBusy === NO_BG) { sleep(why); return { ok: true, deferred: false, asleep: true }; }
       // 先问后台：还等着的不收，挂起等空了再重起；问完这段已经又干上活了，等这一轮完了再说
       void bgBusy().catch(() => true).then(busy => {

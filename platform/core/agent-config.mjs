@@ -33,7 +33,7 @@ const swap = (all, head, v, tail = '') => (placeholder(v) ? all : `${head}${GONE
 // 分成好几行写的私钥：从 BEGIN 到 END 整块去掉，行数不变（报的是第几行）。前面带引用、注释符号、引号的也认。
 // 只去像密钥正文的行：文档里光提到 BEGIN 那一句的，后面的字不动；没有 END 的（截断了）去到不像密钥的那行为止
 const KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/, KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/;
-const keyBody = l => { const t = l.replace(/^[\s>#*"'`|]+/, '').replace(/^\/\/\s+/, '').replace(/(?:\\[rn]|["'`,;\s\\]|\s\+)+$/, ''); return /^[A-Za-z0-9+/=]*$/.test(t) || /^[A-Za-z][A-Za-z-]*: \S/.test(t) ? t : null; };
+const keyBody = l => { const t = l.replace(/^[\s>#*"'`|]+/, '').replace(/^\/\/\s*/, '').replace(/(?:\\[rn]|["'`,;\s\\]|\s\+)+$/, ''); return /^[A-Za-z0-9+/=]*$/.test(t) || /^[A-Za-z][A-Za-z-]*: \S/.test(t) ? t : null; };
 function cutKeys(text) {
   if (!KEY_BEGIN.test(text)) return text;
   const lines = text.split('\n');
@@ -62,14 +62,23 @@ export function cleanText(text) {
   s = s.replace(/\b((?:bearer|basic)\s+)([A-Za-z0-9._~+/=-]{16,})/gi, (all, head, v) => swap(all, head, v));
   s = s.replace(/\b((?:set-)?cookie\s*:\s*)([^\n"'`]+)/gi, (all, head, v) => (v.includes('=') ? swap(all, head, v) : all));
   // --api-key 值、--api-key=值、X-Api-Key: 值、NAME_TOKEN=值
-  s = s.replace(/(^|[\s"'`(=])(--?[A-Za-z][\w-]*)(=|\s+)(["']?)([^\s"'`]+)/g, (all, pre, name, eq, q, v) => (secretName(name) && !/^-/.test(v) && !/^\d{1,9}$/.test(v) ? swap(all, `${pre}${name}${eq}${q}`, v) : all));
-  s = s.replace(/\b([A-Za-z][\w-]*)(\s*:\s*|=)(["']?)([^\s"'`,;]+)/g, (all, name, eq, q, v) => (/^[A-Z][A-Z0-9_]+$/.test(name) || /^(?:x-|api-?key$)/i.test(name) ? (secretName(name) && !/^\d{1,9}$/.test(v) ? swap(all, `${name}${eq}${q}`, v) : all) : all));
-  s = s.replace(/(^|\s)(-u|--user)(\s+|=)(["']?)([^\s:"'`]+):([^\s"'`]+)/g, (all, pre, f, eq, q, who, v) => swap(all, `${pre}${f}${eq}${q}${who}:`, v));
+  s = s.replace(/(^|[\s"'`(=])(--?[A-Za-z][\w-]*)(=|\s+)(?:(["'])([^"'\r\n]+)\4|(["']?)([^\s"'`]+))/g, (all, pre, name, eq, q, qv, q2, uv) => {
+    const v = q ? qv : uv;
+    return secretName(name) && !/^-/.test(v) && !/^\d{1,9}$/.test(v) ? swap(all, `${pre}${name}${eq}${q || q2 || ''}`, v, q || '') : all;
+  });
+  s = s.replace(/\b([A-Za-z][\w-]*)(\s*:\s*|=)(?:(["'])([^"'\r\n]+)\3|(["']?)([^\s"'`,;]+))/g, (all, name, eq, q, qv, q2, uv) => {
+    const v = q ? qv : uv;
+    return (/^[A-Z][A-Z0-9_]+$/.test(name) || /^(?:x-|api-?key$)/i.test(name)) && secretName(name) && !/^\d{1,9}$/.test(v) ? swap(all, `${name}${eq}${q || q2 || ''}`, v, q || '') : all;
+  });
+  s = s.replace(/(^|\s)(-u|--user)(\s+|=)(?:(["'])([^\s:"'`]+):([^"'\r\n]+)\4|(["']?)([^\s:"'`]+):([^\s"'`]+))/g, (all, pre, f, eq, q, qw, qv, q2, uw, uv) => swap(all, `${pre}${f}${eq}${q || q2 || ''}${q ? qw : uw}:`, q ? qv : uv, q || ''));
   return s.replace(TOKEN, GONE);
 }
 // 注释里、不按格式写的行里的「名字 = 值」：名字像密钥、或值像随机串的都算
 const cleanLoose = text => cleanText(text)
-  .replace(/([A-Za-z][\w-]*)(["']?\s*[:=]\s*)(["']?)([^\s"'`,;]+)/g, (all, name, eq, q, v) => (secretName(name) && /[!-~]{4,}/.test(v) && !/^\d{1,9}$/.test(v) && !/^(?:true|false|null|none)$/i.test(v) ? swap(all, `${name}${eq}${q}`, v) : all))
+  .replace(/([A-Za-z][\w-]*)(["']?\s*[:=]\s*)(?:(["'])([^"'\r\n]+)\3|(["']?)([^\s"'`,;]+))/g, (all, name, eq, q, qv, q2, uv) => {
+    const v = q ? qv : uv;
+    return secretName(name) && /[!-~]{4,}/.test(v) && !/^\d{1,9}$/.test(v) && !/^(?:true|false|null|none)$/i.test(v) ? swap(all, `${name}${eq}${q || q2 || ''}`, v, q || '') : all;
+  })
   .replace(/[A-Za-z0-9_+=.~-]{24,}/g, w => (randomish(w) && w !== GONE && !w.includes(GONE) ? GONE : w));
 // 一个值：at 是一路的键名（数组里的不算一层），prev 是数组里前一项。回抹过的，没抹回原样
 function cleanValue(value, at, prev = '') {
@@ -245,16 +254,41 @@ function cleanToml(raw, hidden) {
   return { gone, text: safe };
 }
 
+// YAML 中 secretName 键后跟块标量（| / > 及其修饰符）的缩进正文整块抹掉，行数不变
+const YAML_BLOCK = /^([ \t]*(?:-[ \t]+)?)(["']?)([A-Za-z][\w.-]*)\2([ \t]*:[ \t]*)[|>](?:[+-]\d*|\d+[+-]?)?(?:[ \t]+#.*)?[ \t]*(\r?)$/;
+function cleanYamlBlocks(text) {
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = YAML_BLOCK.exec(lines[i]);
+    if (!m || !secretName(m[3])) continue;
+    const baseIndent = /^([ \t]*)/.exec(lines[i])[1].length;
+    let end = i + 1, lastContent = i;
+    while (end < lines.length) {
+      if (/^[ \t]*\r?$/.test(lines[end])) { end++; continue; }
+      const indent = /^([ \t]*)/.exec(lines[end])[1].length;
+      if (indent <= baseIndent) break;
+      lastContent = end;
+      end++;
+    }
+    if (lastContent === i) continue;
+    lines[i] = `${m[1]}${m[2]}${m[3]}${m[2]}${m[4]}${GONE}${m[5]}`;
+    for (let j = i + 1; j <= lastContent; j++) lines[j] = '';
+    i = lastContent;
+  }
+  return lines.join('\n');
+}
+
 // 一份设置文件抹掉密钥、拿掉无痕对话目录（hidden）的条目：{ text, gone: [抹了哪几处密钥] }；读不懂抛错
 export function cleanConfig(raw, file, hidden = []) {
   const kind = path.extname(file).toLowerCase();
-  if (kind === '.json' || kind === '.toml') {
-    const { gone, text } = kind === '.json' ? cleanJson(raw, hidden) : cleanToml(raw, hidden);
+  if (kind === '.json' || kind === '.jsonc' || kind === '.json5' || kind === '.toml') {
+    const { gone, text } = kind === '.toml' ? cleanToml(raw, hidden) : cleanJson(raw, hidden);
     return { text, gone: [...new Set(gone.map(at => at.join(' › ')))] };
   }
   // 程序只认固定样子的令牌：别的规则会改坏代码
   const line = /\.(?:sh|js|mjs|ts|py)$/.test(kind) ? l => l.replace(TOKEN, GONE) : /\.(?:md|txt|rules)$/.test(kind) ? cleanText : cleanLoose;
-  const gone = [], text = cutKeys(raw).split('\n').map((l, i) => { const s = line(l); if (s !== l || had(l)) gone.push(`第 ${i + 1} 行`); return s; }).join('\n');
+  const pre = kind === '.yaml' || kind === '.yml' ? cleanYamlBlocks(cutKeys(raw)) : cutKeys(raw);
+  const gone = [], text = pre.split('\n').map((l, i) => { const s = line(l); if (s !== l || had(l)) gone.push(`第 ${i + 1} 行`); return s; }).join('\n');
   return { text, gone };
 }
 

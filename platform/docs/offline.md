@@ -18,7 +18,7 @@
 - 能离线改的文稿由模板 `template.json` 的 `offline.docs`（`[{ path, name, also }]`，`also` 是同一份稿子可能放的别处）声明，手机、平板连着时预存。没网时能改稿、新建对话、说话，先写进设备的待交箱（安卓在 App 自己的目录、按电脑分，`Outbox.java`；别的用 IndexedDB），写进去才说存好，连上自动补交。
 - 只比内容、不比时间；每次改动带唯一编号，重交不做第二遍；对话按 `chat.json` 的 `uid` 认，移动改名都找得到。
 - 电脑先把原件写进 `sync/inbox/` 再分诊：没分叉的直接落地；两边都改过的在对话的 `.catbox/sync/<编号>/` 留原稿、电脑版、离线版三份，正本不动，用户点了采用才写，能撤回。
-- 按句三方比对：两边改的不是同一句就由平台拼好；同一句都改了的交给这段对话的 Agent，只许写 `merged.txt`，写完报 `POST /api/sync/merged`，平台核对有没有漏掉的改动；真矛盾照 `catbox-triage` 记待议。
+- 按句三方比对：两边改的不是同一句就由平台拼好；同一句都改了的交给这段对话的 Agent，只许写 `merged.txt`，写完报 `POST /api/sync/merged`，平台核对有没有漏掉的改动；真矛盾照 `catbox-triage` 记待议（公开版没有该技能时调 `POST /api/dev/todos` 带 `kind: "triage"`）。
 - 别的服务也写这些文稿的，读一遍到写完之间用 `portable.mjs` 的 `withFileLock`；在外壳里打开的页面改这些文稿一律经 `window.top.catboxOutbox`，不自己另存一路。
 
 相关测试：`sw-rules`、`sw-cache`、`ui-offline`、`ui-shell-offline`、`ui-chat-veil`、`ui-chat-slow-switch`、`sync`、`outbox`、`merge-text`、`ui-write`。

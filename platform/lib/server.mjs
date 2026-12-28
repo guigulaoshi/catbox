@@ -154,7 +154,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       else if (!remote && !LOCAL.test(req.headers.host || '')) return send(403, { error: '只接受本机访问' });
       // 对话服务（单独一个进程）在 /term/ 下面：客户端只认这一个入口；POST 同样要求 X-Catbox: 1 防跨站伪造
       if (!outside && url.pathname.startsWith('/term/')) {
-        if (req.method === 'POST' && req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
+        if (req.method !== 'GET' && req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
         return await term(req, res, url);
       }
       // 本机项目服务反向代理（/svc/<端口>/… 及来自它的同源子资源）：让手机和外网配对设备直接打开各项目界面
@@ -162,6 +162,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       // 设备配对与网页版访问密码：拿一次性地址、查看/开关/重置网页密码、看配过的、移除（配过对的设备跟本机一样能管）
       const webUrls = () => (tls ? [...new Set([...hosts(), ...reachHosts()])].map(h => `https://${h}:${sitePort}/`) : []);
       if (url.pathname === '/api/devices/web' && req.method === 'GET') {
+        if (req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
         const info = devices.webInfo ? await devices.webInfo() : { enabled: false, password: '', at: 0 };
         return send(200, { ...info, urls: webUrls(), name: computerName() });
       }
@@ -183,7 +184,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         if (removed) cut(id, res);
         return;
       }
-      if (req.method === 'POST' && req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
+      if (req.method !== 'GET' && req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
       // remote：从外网口（4502）来的，到这里已经是配对过的设备；权限跟本机一样，不再按它挡
       const ctx = { req, res, url, send, body, remote, device: device?.name || device?.id || '', deviceId: device?.id || '' };
       for (const h of handlers) if (await h(ctx)) return;

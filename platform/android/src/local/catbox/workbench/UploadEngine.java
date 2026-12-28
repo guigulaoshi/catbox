@@ -103,10 +103,15 @@ final class UploadEngine {
     return c;
   }
 
+  // 并发断开连接时 JDK 的 HttpURLConnection.disconnect() 可能抛 NPE，统一兜底
+  private static void close(HttpURLConnection c) {
+    if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+  }
+
   // 正在传的这个不要了（取消、换掉）：断开连接，传的那个线程马上出来
   void abort(Task t) {
     HttpURLConnection c = live;
-    if (current == t && c != null) new Thread(c::disconnect).start();   // 可能在界面线程上调的，关连接不能在那儿做
+    if (current == t && c != null) new Thread(() -> close(c)).start();   // 可能在界面线程上调的，关连接不能在那儿做
   }
 
   synchronized void cancel(Task t) {
@@ -145,7 +150,7 @@ final class UploadEngine {
         c.setReadTimeout(15000);
         if (!c.getRequestMethod().equals("GET") && !c.getRequestMethod().equals("DELETE")) { c.setDoOutput(true); c.setFixedLengthStreamingMode(0); c.getOutputStream().close(); }
         int code = c.getResponseCode();
-        c.disconnect();
+        close(c);
         if (code >= 500) return false;
         synchronized (this) { t.drops.remove(n); }
       } catch (Exception e) { t.originAt++; return false; }
@@ -180,7 +185,7 @@ final class UploadEngine {
       final HttpURLConnection conn = c;
       long tick = Math.max(50, stallMs / 4);
       watch.schedule(new TimerTask() { @Override public void run() {
-        if (sending[0] && System.nanoTime() - last[0] > stallMs * 1000000L) { stalled = true; conn.disconnect(); }
+        if (sending[0] && System.nanoTime() - last[0] > stallMs * 1000000L) { stalled = true; close(conn); }
       } }, tick, tick);
       byte[] buf = new byte[64 * 1024];
       boolean readFailed = false;
@@ -199,7 +204,7 @@ final class UploadEngine {
         }
         if (t.size >= 0 && t.loaded != t.size) { readFailed = true; throw new IOException("size changed"); }
       } catch (IOException e) {
-        if (readFailed) { c.disconnect(); fail(t, "file"); return; }
+        if (readFailed) { close(c); fail(t, "file"); return; }
         // 电脑没读完就回了话（比如直接拒收）：照它回的算
         if (stale(t) || stalled || !replied(t, c)) throw e;
         return;
@@ -212,7 +217,7 @@ final class UploadEngine {
       watch.cancel();
       live = null; current = null;
       if (in != null) try { in.close(); } catch (IOException ignored) { }
-      if (c != null) c.disconnect();
+      close(c);
       if (stale(t)) queueDrop(t, t.nonce);
       t.updatedAt = env.now();
       env.progress(t);

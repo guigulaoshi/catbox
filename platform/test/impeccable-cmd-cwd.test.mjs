@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const file = path.join(import.meta.dirname, '../../skills/impeccable/scripts/impeccable.cmd');
 
-test('impeccable.cmd 不执行当前目录里的同名程序', { skip: !existsSync(file) }, () => {
+test('impeccable.cmd 不执行当前目录里的同名程序', { skip: !existsSync(file) && '独立导出的 platform 仓库不含该技能' }, () => {
   const text = readFileSync(file, 'utf8');
   assert.match(text, /set "NoDefaultCurrentDirectoryInExePath=1"/);
   assert.match(text, /where\.exe "\$PATH:impeccable"/);

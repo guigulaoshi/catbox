@@ -19,7 +19,7 @@ const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.dirname(plat);
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-test('从图形 App 拉起（PATH 里没有 /usr/sbin）也查得到进程的工作目录：收工靠它认出 CatBox 的残留', { skip: process.platform === 'win32' }, async () => {
+test('从图形 App 拉起（PATH 里没有 /usr/sbin）也查得到进程的工作目录：收工靠它认出 CatBox 的残留', { skip: process.platform === 'win32' && 'Windows 不走 lsof' }, async () => {
   const code = `import('${path.join(plat, 'lib/os.mjs')}').then(async m => console.log(JSON.stringify([...(await m.cwdMap([process.pid])).values()])))`;
   const out = await new Promise((resolve, reject) => execFile(process.execPath, ['-e', code], { cwd: tmpdir(), env: { HOME: process.env.HOME, PATH: '/usr/bin:/bin' } }, (e, so) => (e ? reject(e) : resolve(so))));
   const got = JSON.parse(out);

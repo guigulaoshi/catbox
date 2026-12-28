@@ -161,3 +161,28 @@ test('网页版密码和临时令牌的回应不进缓存', async () => {
   await w.get('/api/dev/todos');
   assert.deepEqual(names(w), ['/api/dev/todos']);
 });
+
+test('/api/file/read 不走 30 秒节流：同名文件刚改过，紧接着再读立刻更新缓存', async () => {
+  let n = 0;
+  const w = await worker(() => new Response(`v${++n}`, { headers: { 'Content-Type': 'text/plain' } }));
+  const p = `/api/file/read?path=${encodeURIComponent('/d/a/n.md')}`;
+  await w.get(p);
+  await w.get(p);
+  assert.equal(await (await w.cache.match(p)).text(), 'v2');
+});
+
+test('汇总接口剔除无痕对话：覆盖 /api/sync(chat)、/api/runs(from)、/api/tokens(byId)', async () => {
+  const nodes = [{ id: 'catbox', dir: '/d/catbox' }, { id: 'h', dir: '/d/h', hidden: true }, { id: 'n', dir: '/d/n' }];
+  const replies = {
+    '/api/sync': { items: [{ chat: 'h', text: '密' }, { chat: 'n', text: '明' }] },
+    '/api/runs': { runs: [{ id: 'r1', from: 'h', name: '密进程' }, { id: 'r2', from: 'n', name: '明进程' }], orphans: [] },
+    '/api/tokens': { grandTotal: { total: 300 }, byId: { h: { own: { total: 100 } }, n: { own: { total: 200 } } } },
+  };
+  const w = await worker(u => (u.pathname === '/api/tree' ? treeOf(nodes) : new Response(JSON.stringify(replies[u.pathname]), { headers: { 'Content-Type': 'application/json' } })));
+  await w.get('/api/tree');
+  await nextMs();
+  for (const p of Object.keys(replies)) await w.get(p);
+  assert.deepEqual(await (await w.cache.match('/api/sync')).json(), { items: [{ chat: 'n', text: '明' }] });
+  assert.deepEqual(await (await w.cache.match('/api/runs')).json(), { runs: [{ id: 'r2', from: 'n', name: '明进程' }], orphans: [] });
+  assert.deepEqual(await (await w.cache.match('/api/tokens')).json(), { grandTotal: { total: 300 }, byId: { n: { own: { total: 200 } } } });
+});

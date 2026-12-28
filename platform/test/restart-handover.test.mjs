@@ -276,11 +276,10 @@ test('存储清点写不进去：歇一阵再数，不跟着「变了」一遍�
   let events = 0, inv; const again = () => { if (++events < 8) void inv.get(); };
   inv = createInventory({ home, tree: { nodes: async () => [] }, toolsDir: path.join(top, 't'), trash: path.join(top, 'trash'), codeDir: '', onChange: again });
   assert.equal((await inv.get()).scanning, true);
-  // 要真数一遍本机的工具和缓存，机器忙时要好一会儿
-  await until(() => events > 0, '第一次失败', 60000);
-  await until(async () => (await inv.get()).failed === true, '记下失败并进入冷却');
+  // 要真数一遍本机的工具和缓存，机器忙时要好一会儿；失败不发事件，记下失败并进入冷却
+  await until(async () => (await inv.get()).failed === true, '记下失败并进入冷却', 60000);
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
-  assert.equal(events, 1); assert.equal((await inv.get()).failed, true);
+  assert.equal(events, 0); assert.equal((await inv.get()).failed, true);
 });
 
 test('换 Agent 时原来那段没开着：交接稿照对话目录里的档案写；对话服务没回话时先等着，不写空稿', async t => {

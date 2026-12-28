@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, renameSync, statSync } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const IS_WIN = process.platform === 'win32';
 export const IS_MAC = process.platform === 'darwin';
@@ -17,6 +18,17 @@ export function strayNetPath(p, roots = [], win = IS_WIN) {
   if (!win || !/^[\\/](?:[\\/]|\?\?[\\/])/.test(String(p || ''))) return false;
   const norm = v => path.win32.resolve(String(v)).replace(/\\+$/, '').toLowerCase(), at = norm(p);
   return !roots.some(r => r && (at === norm(r) || at.startsWith(`${norm(r)}\\`)));
+}
+
+// 网址、清单里来的路径换成这个系统的写法：Windows 上 C:/a、C:\\a/b、c:\\a 都是同一个地方，正反斜杠混着写就和自己拼的对不上。别的系统原样
+export const nativePath = (p, win = IS_WIN) => (win ? String(p || '').replace(/\//g, '\\').replace(/^[a-z](?=:)/, d => d.toUpperCase()) : String(p || ''));
+// 比两个路径是不是同一个写法：Windows 上不分大小写
+export const foldPath = (p, win = IS_WIN) => (win ? nativePath(p, true).toLowerCase() : String(p || ''));
+
+// 工程、清单里的地址（file:// 或本机绝对路径）在这台电脑上的路径；网上的、别的系统写的（没有盘符的 file:///Users/… 拿到 Windows 上）认不出回 null，不抛
+export function fileOf(url) {
+  const u = String(url || '');
+  try { return u.startsWith('file:') ? nativePath(fileURLToPath(u)) : path.isAbsolute(u) ? nativePath(u) : null; } catch { return null; }
 }
 
 // 环境变量里 PATH 那一项的名字（Windows 上常是 Path，且不分大小写）

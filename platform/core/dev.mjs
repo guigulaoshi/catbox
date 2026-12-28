@@ -575,26 +575,31 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const targetItem = payload?.itemId || (payload?.id !== id ? payload?.id : '');
       const it = items.find(x => x.id === targetItem);
       if (it) {
-        if (it.problem) { clearProblem(it); delete it.kind; }
         let next = String(payload?.status || '');
         if (!['todo', 'waiting', 'doing', 'done'].includes(next)) {
           next = typeof payload?.done === 'boolean' ? (payload.done ? 'done' : 'todo') : (it.status === 'done' ? 'todo' : 'done');
         }
-        // 到期转成待议的，挪去别处时换回原话；又放回去等就算延过一次
-        const late = it.overdue, waited = (it.waitTimes || 0) + 1;
-        if (late) { clearOverdue(it); delete it.kind; }
-        it.status = next;
-        it.done = next === 'done';
         if (next === 'doing') {
+          if (it.kind === 'triage') throw Object.assign(new Error('这条待议需要先拍板，才能开始执行'), { status: 400 });
           // Agent 自己开工时标的：带 from 就记下是哪段对话在做，没带的照选定的执行对话算
           const by = from && await resolveTodoTarget(from) ? from : it.target && await resolveTodoTarget(it.target) ? it.target : id;
-          it.startedAt = now(); it.runBy = by; delete it.waitingAt; delete it.kind; delete it.options;
+          if (it.status === 'doing' && it.runBy && it.runBy !== by) throw Object.assign(new Error(`这条待办已经在「${it.runBy}」里做了`), { status: 409 });
+          it.status = 'doing';
+          it.done = false;
+          it.startedAt = now(); it.runBy = by; delete it.waitingAt; delete it.waitUntil; delete it.waitTimes; delete it.kind; delete it.options;
+        } else {
+          if (it.problem) { clearProblem(it); delete it.kind; }
+          // 到期转成待议的，挪去别处时换回原话；又放回去等就算延过一次
+          const late = it.overdue, waited = (it.waitTimes || 0) + 1;
+          if (late) { clearOverdue(it); delete it.kind; }
+          it.status = next;
+          it.done = next === 'done';
+          delete it.runBy;
+          if (next !== 'waiting') { delete it.waitUntil; delete it.waitTimes; }
+          if (next === 'waiting') { it.waitingAt = now(); it.waitUntil = now() + waitDaysOf(payload?.waitDays) * DAY; it.startedAt = 0; delete it.waitTimes; delete it.kind; delete it.options; if (late) { it.waitingAt = late.waitingAt || now(); it.waitTimes = waited; } }
+          if (next === 'done') { it.doneAt = now(); delete it.waitingAt; }
+          if (next === 'todo') { it.startedAt = 0; it.doneAt = 0; delete it.waitingAt; }
         }
-        if (next !== 'doing') delete it.runBy;
-        if (next !== 'waiting') { delete it.waitUntil; delete it.waitTimes; }
-        if (next === 'waiting') { it.waitingAt = now(); it.waitUntil = now() + waitDaysOf(payload?.waitDays) * DAY; it.startedAt = 0; delete it.waitTimes; delete it.kind; delete it.options; if (late) { it.waitingAt = late.waitingAt || now(); it.waitTimes = waited; } }
-        if (next === 'done') { it.doneAt = now(); delete it.waitingAt; }
-        if (next === 'todo') { it.startedAt = 0; it.doneAt = 0; delete it.waitingAt; }
       }
     } else if (act === 'kind') {
       // 在「待办 / 待议」之间挪
@@ -794,9 +799,11 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         const idx = list.map(x => x?.k === 'me' && String(x.text || '').startsWith(mark)).lastIndexOf(true);
         if (idx >= 0) {
           if (!seenAt) seenAt = now();
-          const after = list.slice(idx + 1);
+          const nextMe = list.findIndex((x, i) => i > idx && x?.k === 'me');
+          const after = nextMe >= 0 ? list.slice(idx + 1, nextMe) : list.slice(idx + 1);
           const aiText = after.filter(x => x?.k === 'ai' && x.text).map(x => String(x.text).trim()).filter(Boolean).pop() || '';
           if (aiText) lastReply = aiText;
+          if (nextMe >= 0) break;   // 下一条用户消息已进入，本轮必已结束，不再等下一轮或串取下一轮回复
           if ((phase === 'done' || phase === 'idle') && (lastReply || now() - seenAt >= graceMs)) break;
           if (phase === 'ask') { failReason = '选定的对话正在等你回答，先处理完或换一个对话'; break; }
           if (phase === 'error' || phase === 'gone') { if (!lastReply) failReason = '选定的对话出错或已关闭，未收到回应'; break; }
@@ -1001,40 +1008,99 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
 
   // swarm it!：在这些待办关联的对话下面新开 n 段子对话（用那段对话的模型），把待办平均分给它们，照常执行。
   // 关联的对话：选的待办都指向同一段（target，没选就是它所在的对话）用它，不然用待办页所在的那段
+  const swarming = new Set();
   async function swarmTodos(payload = {}) {
     const scope = String(payload?.id || 'catbox');
     const picks = (Array.isArray(payload?.items) ? payload.items : []).map(x => ({ owner: String(x?.owner || ''), id: String(x?.id || '') })).filter(x => x.owner && x.id);
-    const found = [];
-    let taken = false;
-    for (const p of picks) {
-      const t = await resolveTodoTarget(p.owner);
-      const list = t ? await readTodosToWrite(t) : [];
-      const it = list.find(x => x.id === p.id && x.status === 'todo' && x.kind !== 'triage');
-      taken ||= list.some(x => x.id === p.id && x.status === 'doing');
-      if (it) found.push({ ...p, target: it.target && await resolveTodoTarget(it.target) ? it.target : p.owner });
-    }
+    if (!tree?.add) return { status: 500, error: '建不了子对话' };
+    // 创建子对话前先原子校验并占位，防止并发重复开空子对话
+    const claimed = [];
+    const { found, taken } = await inLine(async () => {
+      const found = [], seen = new Set();
+      let taken = false;
+      for (const p of picks) {
+        const key = `${p.owner}:${p.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (swarming.has(key)) { taken = true; continue; }
+        const t = await resolveTodoTarget(p.owner);
+        const list = t ? await readTodosToWrite(t) : [];
+        const it = list.find(x => x.id === p.id && x.status === 'todo' && x.kind !== 'triage');
+        taken ||= list.some(x => x.id === p.id && x.status === 'doing');
+        if (it) {
+          swarming.add(key);
+          claimed.push(key);
+          found.push({ ...p, key, prevTarget: it.target || '', target: it.target && await resolveTodoTarget(it.target) ? it.target : p.owner });
+        }
+      }
+      return { found, taken };
+    });
     if (!found.length) return { status: 400, error: taken ? '选的待办已经在做了' : '请先选择待办' };
     const n = Math.max(1, Math.min(Math.round(Number(payload?.n) || 1), swarmCap(), found.length));
     const targets = new Set(found.map(x => x.target));
     const parent = targets.size === 1 ? [...targets][0] : scope;
-    if (!tree?.add) return { status: 500, error: '建不了子对话' };
     const kids = [];
-    // 编号接着这段下面已有的「并行 k」往后排，名字不重
-    const had = ((await tree.nodes?.().catch(() => [])) || []).filter(x => x.parent === parent).map(x => Number(/^并行 (\d+)$/.exec(x.name || '')?.[1]) || 0);
-    const base = Math.max(0, ...had);
-    for (let k = base + 1; k <= base + n; k++) {
-      const kid = await tree.add({ parent, name: `并行 ${k}` });
-      try { await talks?.born(kid); } catch { /* 第一次打开时再沿用上级的 */ }
-      kids.push(kid);
+    const cleanupKids = async list => {
+      for (const kid of list) await tree.remove?.(kid, { purge: true }).catch(() => {});
+    };
+    try {
+      // 编号接着这段下面已有的「并行 k」往后排，名字不重
+      const had = ((await tree.nodes?.().catch(() => [])) || []).filter(x => x.parent === parent).map(x => Number(/^并行 (\d+)$/.exec(x.name || '')?.[1]) || 0);
+      const base = Math.max(0, ...had);
+      for (let k = base + 1; k <= base + n; k++) {
+        const kid = await tree.add({ parent, name: `并行 ${k}` });
+        try { await talks?.born(kid); } catch { /* 第一次打开时再沿用上级的 */ }
+        kids.push(kid);
+      }
+      // 原子校验并分配 target：若期间有待办被外部抢占，只给仍可执行的分配并清理空子对话
+      const { assigned, usedKids } = await inLine(async () => {
+        const byOwner = new Map(), assigned = [], usedKids = new Set();
+        for (const x of found) {
+          if (!byOwner.has(x.owner)) byOwner.set(x.owner, []);
+          byOwner.get(x.owner).push(x);
+        }
+        let slot = 0;
+        for (const [owner, list] of byOwner) {
+          const t = await resolveTodoTarget(owner);
+          if (!t) continue;
+          const items = await readTodosToWrite(t);
+          let changed = false;
+          for (const x of list) {
+            const it = items.find(y => y.id === x.id && y.status === 'todo' && y.kind !== 'triage');
+            if (!it) continue;
+            const kid = kids[slot++ % kids.length];
+            it.target = kid;
+            usedKids.add(kid);
+            assigned.push({ ...x, kid });
+            changed = true;
+          }
+          if (changed) {
+            const removed = await readRemoved(t);
+            await writeJson(t.file, removed.length ? { items, removed } : { items });
+          }
+        }
+        return { assigned, usedKids };
+      });
+      const unusedKids = kids.filter(k => !usedKids.has(k));
+      if (unusedKids.length) await cleanupKids(unusedKids);
+      const activeKids = kids.filter(k => usedKids.has(k));
+      if (!assigned.length) {
+        events?.emit('tree');
+        return { status: 400, error: '选的待办已经在做了' };
+      }
+      const byOwner = new Map();
+      for (const x of assigned) { if (!byOwner.has(x.owner)) byOwner.set(x.owner, []); byOwner.get(x.owner).push(x.id); }
+      const errs = [];
+      for (const [owner, itemIds] of byOwner) { const r = await runTodos({ id: owner, itemIds }); if (r?.error) errs.push(r.error); }
+      events?.emit('tree');
+      return { status: errs.length ? 502 : 200, chats: activeKids, parent, ...(errs.length ? { error: [...new Set(errs)].join('；') } : {}) };
+    } catch (e) {
+      await cleanupKids(kids);
+      events?.emit('tree');
+      throw e;
+    } finally {
+      for (const key of claimed) swarming.delete(key);
     }
-    // 平均分：按顺序轮着发，每段差不超过一条
-    for (const [i, x] of found.entries()) await mutateTodo({ id: x.owner, action: 'target', itemId: x.id, target: kids[i % n] });
-    const byOwner = new Map();
-    for (const x of found) { if (!byOwner.has(x.owner)) byOwner.set(x.owner, []); byOwner.get(x.owner).push(x.id); }
-    const errs = [];
-    for (const [owner, itemIds] of byOwner) { const r = await runTodos({ id: owner, itemIds }); if (r?.error) errs.push(r.error); }
-    events?.emit('tree');
-    return { status: errs.length ? 502 : 200, chats: kids, parent, ...(errs.length ? { error: [...new Set(errs)].join('；') } : {}) };
   }
 
   async function runTodos(payload = {}) {
@@ -2169,7 +2235,9 @@ try {
       const b = await body();
       const refused = await todoRefusal(b);
       if (refused) { send(refused[0], { error: refused[1] }); return true; }
-      const todos = await mutateTodo(b);
+      let todos;
+      try { todos = await mutateTodo(b); }
+      catch (e) { send(e?.status || 400, { error: String(e?.message || e).slice(0, 200) }); return true; }
       if (!todos) { send(404, { error: '没有这段对话' }); return true; }
       const id = String(b?.id || 'catbox');
       events?.emit('todos', { id });

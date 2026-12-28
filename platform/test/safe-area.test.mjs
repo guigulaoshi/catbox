@@ -96,6 +96,15 @@ test('模板页的样式不单写 env(safe-area-inset-*)：iframe 里恒为 0，
   assert.deepEqual(bad, []);
 });
 
+test('模板页不硬编码轮询 4500/api/theme：语言与深浅色由外壳通过 ?lang= 和 postMessage 下发', { skip: noTemplates }, () => {
+  const bad = [];
+  for (const f of tplFiles()) readFileSync(path.join(repoRoot, f), 'utf8').split('\n').forEach((line, i) => {
+    if (/^\s*(\/\/|\*)/.test(line)) return;
+    if (/4500\/api\/theme/.test(line)) bad.push(`${f}:${i + 1}`);
+  });
+  assert.deepEqual(bad, []);
+});
+
 test('每个模板页都收外壳换语言发的 { catbox: \'lang\' }，弹浮层的都报给外壳让返回键先关它', { skip: noTemplates }, () => {
   const bad = [];
   for (const { page, text } of pagesWithParts()) {
@@ -155,13 +164,14 @@ const listen = server => new Promise(r => server.listen(0, '127.0.0.1', () => r(
 const shut = server => new Promise(r => { server.close(r); server.closeAllConnections?.(); });
 const load = rel => import(pathToFileURL(path.join(tplRoot, rel)));
 
-async function check(url, ready, { stuck, exit = false } = {}) {
+async function check(url, ready, { stuck, exit = false, afterReady } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce', userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' });
   try {
     await ctx.route(u => u.hostname !== '127.0.0.1', r => r.abort());
     const page = await ctx.newPage();
     await page.goto(url);
     await page.waitForSelector(ready);
+    if (afterReady) await afterReady(page);
     await page.evaluate(() => document.fonts.ready);
     const before = await page.evaluate(layout);
 
@@ -229,7 +239,15 @@ test('行程、健康、手机剪辑预览、手机录音、资料、数据：�
       const url = new URL(req.url, 'http://x'), p = url.pathname;
       const json = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
       if (p === '/edit/cut/film' || p === '/edit/cut/recorder') return cut.handle({ req, res, url, send: json, body: async () => ({}) });
-      if (p === '/edit/materials/data') return json(200, { id: 'p:x', scripts: [{ path: 'a.md', name: 'a.md', kind: 'doc', size: 1, at: 1 }], links: [{ name: '网页', where: 'https://a.example', url: 'https://a.example', kind: 'web' }], docs: [], images: [] });
+      if (p === '/edit/materials/data') return json(200, { id: 'p:x', scripts: [{ path: 'a.md', name: 'very-long-document-title-for-exit-button-check.md', kind: 'doc', size: 1, at: 1 }], links: [{ name: '网页', where: 'https://a.example', url: 'https://a.example', kind: 'web' }], docs: [], images: [] });
+      if (p === '/edit/materials/doc') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 段正文内容`).join('\n\n')); }
+      if (p === '/health-gen') {
+        const html = (await readFile(path.join(tplRoot, 'life/health/scripts/page.html'), 'utf8'))
+          .replace('/*__DATA__*/null', JSON.stringify({ 2026: { '2026-04-01': ['push'] }, 2025: { '2025-12-01': ['pull'] } }))
+          .replace('/*__BUILT__*/null', JSON.stringify('2026-04-01'));
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(html);
+      }
       const file = p.startsWith('/trip/') ? path.join(site, p.slice(6) || 'index.html') : p === '/health' ? path.join(tplRoot, 'life/health/empty.html')
         : p.startsWith('/edit/cut/web/') ? path.join(media, 'cut', path.basename(p)) : path.join(media, 'web', path.basename(p));
       const body = TYPES[path.extname(file)] && await readFile(file).catch(() => null);
@@ -242,9 +260,15 @@ test('行程、健康、手机剪辑预览、手机录音、资料、数据：�
     await Promise.all([
       check(`${base}/trip/?lang=zh`, '.tab-nav', { stuck: '.tab-nav', exit: true }),
       check(`${base}/health?lang=zh`, '#t'),
+      check(`${base}/health-gen?lang=zh`, 'header .seg button', { exit: true }),
       check(`${base}/edit/cut/film?id=x&phone=1`, '#cards'),
       check(`${base}/edit/cut/recorder?id=x&phone=1&lang=zh`, '#deck'),
       check(`${base}/materials.html?id=x&lang=zh`, '.mat-docrow'),
+      check(`${base}/materials.html?id=x&lang=zh`, '.mat-docrow', {
+        stuck: '.mat-bar',
+        exit: true,
+        afterReady: async page => { await page.click('.mat-docrow'); await page.waitForSelector('#reader:not([hidden]) .mat-doc p'); },
+      }),
       check(`${base}/accounts.html?lang=zh`, '#acctabs button'),
     ]);
   } finally {
@@ -253,10 +277,17 @@ test('行程、健康、手机剪辑预览、手机录音、资料、数据：�
   }
 });
 
-test('平台自己直接铺的页面（写稿、等服务、缺工具）全屏时也让开挖孔区', () => {
+test('平台自己直接铺的页面（写稿、等服务、缺工具）全屏时也让开挖孔区，且不单写 env(safe-area-inset-*)', () => {
   for (const [js, css] of [['write/write.js', 'write/write.css'], ['wait/wait.js', 'wait/index.html'], ['need/need.js', 'need/index.html']]) {
     const read = f => readFileSync(path.join(repoRoot, 'platform', 'tabs', f), 'utf8');
     assert.match(read(js), /catbox !== 'safe'/, js);
     assert.match(read(css), /var\(--safe-top, 0px\)/, css);
   }
+  const tabFiles = execFileSync('git', ['ls-files', '-z', '-co', '--exclude-standard', '--', 'platform/tabs'], { cwd: repoRoot, encoding: 'utf8' }).split('\0')
+    .filter(f => /\.(html|css|js|mjs)$/.test(f) && existsSync(path.join(repoRoot, f)));
+  const bad = [];
+  for (const f of tabFiles) readFileSync(path.join(repoRoot, f), 'utf8').split('\n').forEach((line, i) => {
+    for (const [, side] of line.matchAll(/env\(safe-area-inset-(\w+)/g)) if (!line.includes(`var(--safe-${side}`)) { bad.push(`${f}:${i + 1}`); break; }
+  });
+  assert.deepEqual(bad, []);
 });

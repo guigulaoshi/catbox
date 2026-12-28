@@ -291,7 +291,7 @@ test('发文件：对方中途断开、或还没开始发就走了，文件都�
     assert.deepEqual([...new Set(opened.map(s => path.basename(s.path)))].sort(), ['CatBox.apk', 'p.png', 'v.mp4'], '三处都是边读边发');
     await until(() => opened.every(s => s.closed), '断开了就关');
     for (const [i, p] of paths.entries()) { await get(p, true); await until(() => handled === i + 1, '断开后才处理'); }
-    await host.handle({ req: { method: 'GET' }, res: { destroyed: true }, url: new URL(paths[2], 'http://x'), id: 'c', send() {} });   // 排在前面的都处理完了
+    await host.handle({ req: { method: 'GET', headers: {} }, res: { destroyed: true }, url: new URL(paths[2], 'http://x'), id: 'c', send() {} });   // 排在前面的都处理完了
     await until(() => opened.every(s => s.closed), '人走了才轮到发的也不留着');
     // 正在打开文件的那一下断开：关掉、不抛错；已经断开的不去打开
     const mid = new PassThrough();
@@ -430,4 +430,100 @@ test('待办、定时文件坏了：接口报出是哪段对话，不当成空�
   const s = createSchedules({ home: top, tree, chat: null, notify: () => {}, alerts: { report: async () => {} } });
   const got = await get(s, '/api/schedules?id=demo');
   assert.deepEqual([got.tasks, got.broken], [[], [{ id: 'demo', name: '示例' }]]);
+});
+
+test('跨对话任务在运行期间被 forget：不再写回结果、不再回传、不再弹窗', async t => {
+  const home = temp(t), state = relayState();
+  const relay = relayRig(home, state);
+  try {
+    await relay.send({ from: 'a', to: 'b', text: '去干活', force: true });
+    assert.equal(relay.isOpen('b'), true);
+    await relay.forget(['a']);
+    assert.equal(openBook(home).length, 0);
+    state.b.push({ k: 'ai', text: '做完了' });
+    state.done = true;
+    // 等 waitDone 的下一轮 poll 跑完
+    let polls = 0;
+    const orig = state.nodes;
+    state.nodes = orig;
+    await until(() => ++polls >= 5, '等后台轮询结束');
+    assert.equal(openBook(home).length, 0, 'forget 后不再落盘');
+    assert.equal(state.a.length, 0, 'forget 后不再回传发起方');
+    assert.equal(state.notes.length, 0, 'forget 后不再弹窗通知');
+  } finally { relay.stopAll(); }
+});
+
+test('定时任务并发取消/删除：start 的 fail 与 tick 的 catch 不再写死记录或报警', async t => {
+  const top = temp(t), dir = path.join(top, 'demo');
+  const node = { id: 'demo', name: '示例', dir };
+  let exists = true;
+  const tree = { nodes: async () => (exists ? [node] : []), find: async id => (exists && id === 'demo' ? node : null) };
+  const ensureGate = Promise.withResolvers(), ensureStarted = Promise.withResolvers();
+  const reported = [];
+  const chat = {
+    ensure: async () => { ensureStarted.resolve(); return ensureGate.promise; },
+    term: async () => ({ ok: true, json: async () => ({}) }),
+  };
+  const s = createSchedules({ home: top, tree, chat, notify: () => {}, alerts: { report: async x => reported.push(x) } });
+  const { id } = await s.save('demo', { name: '提醒', when: '* * * * *', prompt: '做一下' });
+  const starting = s.start('demo', id, { timer: true });
+  await ensureStarted.promise;
+  // 还在 ensure 时手动 stop（或删掉）
+  await s.stop('demo', id);
+  ensureGate.resolve({ ok: false, error: '打不开' });
+  const res = await starting;
+  assert.deepEqual(res, { stopped: true }, '已停止的任务 fail 不再写回失败历史');
+  assert.equal(reported.length, 0, '已停止的任务不报警');
+
+  // tick 中 start 抛错且此时对话/任务已被删：不记历史、不报警
+  const top2 = temp(t), dir2 = path.join(top2, 'gone');
+  let alive = true, clock = Date.parse('2026-12-01T10:00:00');
+  const n2 = { id: 'gone', name: '将删', dir: dir2 };
+  let findCalls = 0;
+  const t2 = {
+    nodes: async () => (alive ? [n2] : []),
+    find: async id => {
+      findCalls++;
+      // 第 1 次是 save，第 2 次是 tick -> start -> find：模拟刚进 start 时对话已删
+      if (findCalls >= 2) alive = false;
+      return alive && id === 'gone' ? n2 : null;
+    },
+  };
+  const s2 = createSchedules({ home: top2, tree: t2, chat: null, now: () => clock, notify: () => {}, alerts: { report: async x => reported.push(x) } });
+  await s2.save('gone', { name: '将删任务', when: '* * * * *', prompt: '跑' });
+  await s2.tick();
+  clock += 60e3;
+  await s2.tick();
+  assert.equal(reported.length, 0, '已删对话在 tick.catch 中不再报警');
+  const st = JSON.parse(readFileSync(path.join(top2, 'schedules', 'state.json'), 'utf8'));
+  const entry = Object.values(st).find(x => x && Array.isArray(x.history) && x.history.length);
+  assert.equal(entry, undefined, '已删对话在 tick.catch 中不再写回失败历史');
+});
+
+test('对话服务顶层 catch 错误脱敏：errno 与英文运行时错误返回「内部错误」，中文与带 status 原样返回', async t => {
+  const { createTerm } = await import('../lib/term/service.mjs');
+  const top = temp(t);
+  let errToThrow = null;
+  const svc = await createTerm({
+    port: 0,
+    runtimeDir: top,
+    resolve: async () => { if (errToThrow) throw errToThrow; return null; },
+  });
+  t.after(() => svc.close());
+  const postOpen = async () => {
+    const r = await fetch(`http://127.0.0.1:${svc.port}/api/open?id=demo`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${svc.token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  errToThrow = Object.assign(new Error('ENOENT: no such file /Users/secret/x.json'), { code: 'ENOENT' });
+  assert.deepEqual(await postOpen(), { status: 500, body: { error: '内部错误' } });
+  errToThrow = new TypeError('Cannot read properties of undefined (reading "foo")');
+  assert.deepEqual(await postOpen(), { status: 500, body: { error: '内部错误' } });
+  errToThrow = new Error('找不到这条记录');
+  assert.deepEqual(await postOpen(), { status: 400, body: { error: '找不到这条记录' } });
+  errToThrow = Object.assign(new Error('custom status msg'), { status: 418 });
+  assert.deepEqual(await postOpen(), { status: 418, body: { error: 'custom status msg' } });
 });

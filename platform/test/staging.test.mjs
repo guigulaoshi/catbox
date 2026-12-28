@@ -101,3 +101,28 @@ test('「猫窝测试」App：包名另起一个，不覆盖正式 App；只有�
   assert.match(sh, /am start -n "\$app_id\/local\.catbox\.workbench\.Pair" --es direct/);
   assert.match(java, /getBoolean\("webview_debug", getPackageName\(\)\.endsWith\("\.test"\)\)/);
 });
+
+test('试用版启动异常清理、冲突日志与错误日志覆盖 .err.log', async () => {
+  const stagingSrc = await readFile(path.join(plat, 'bin', 'staging.mjs'), 'utf8');
+  const startSrc = await readFile(path.join(plat, 'bin', 'start.mjs'), 'utf8');
+  assert.match(stagingSrc, /'main\.log',\s*'main\.err\.log',\s*'chat\.log',\s*'chat\.err\.log'/);
+  assert.match(startSrc, /\.err\.log/);
+  // 启动中途抛错（例如 --copy 指定不存在的对话）时，临时目录与 instance.json 应被清掉不残留
+  const top = await temp();
+  const srv = http.createServer((req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ nodes: [] })); });
+  try {
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const { port } = srv.address();
+    const res = await new Promise(resolve => execFile(process.execPath, [path.join(plat, 'bin', 'staging.mjs'), 'start', '--copy', 'nonexistent-chat'], {
+      env: { ...process.env, CATBOX_STAGING_DIR: top, CATBOX_PROD_API: `http://127.0.0.1:${port}` },
+      timeout: 30e3,
+    }, (err, stdout, stderr) => resolve({ err, stdout, stderr })));
+    assert.ok(res.err, '应因找不到对话而失败');
+    assert.match(res.stderr, /正式版里没有这段对话/);
+    const name = path.basename(path.dirname(path.dirname(plat))) === '.worktrees' ? path.basename(path.dirname(plat)) : 'main';
+    assert.equal(existsSync(path.join(top, name)), false, '抛错后不应残留临时目录或 instance.json');
+  } finally {
+    await new Promise(r => srv.close(r));
+    await clean(top);
+  }
+});

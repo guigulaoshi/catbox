@@ -76,18 +76,18 @@ export async function downRunning(plat) {
   return (await processRows()).some(r => r.pid !== me && norm(r.cmd).includes(script));
 }
 
-// 这条起停命令要不要先挪到对话服务的进程树外面再做：Windows 上收对话服务用 taskkill /T，按父子关系整棵收，
-// 在对话里（Agent 跑的命令带 CATBOX_EDIT_ID）调的起停脚本也在这棵树上，会把自己收掉、死在半路，两个服务都停了没人再起。
-// mac / Linux 的 Agent 各自一个进程组，收对话服务那一组碰不到它，不用挪；已经挪出来的（CATBOX_START_OUT）不再挪
+// 这条起停命令要不要先挪到对话服务的进程树外面再做：收对话服务会连它底下的 Agent 和 Agent 起的命令一起收
+// （Windows 用 taskkill /T 按父子关系整棵收；mac / Linux 按进程组收，有的 Agent 跑命令不另开进程组），
+// 在对话里（Agent 跑的命令带 CATBOX_EDIT_ID）调的起停脚本会把自己收掉、死在半路，两个服务都停了没人再起。已经挪出来的（CATBOX_START_OUT）不再挪
 export const STOPS_CHAT = new Set(['restart', 'all', 'boot', 'fresh', 'stop', 'down']);
 // hosts：要停的那套对话服务是不是本进程的上级（null = 没查，照旧按在对话里算）。停的是别的一套（试用版、测试起的）就不用挪
-export function mustLeaveTree({ isWin, env = {}, cmd = '', hosts = null }) {
-  return !!isWin && !!env.CATBOX_EDIT_ID && !env.CATBOX_START_OUT && STOPS_CHAT.has(cmd) && hosts !== false;
+export function mustLeaveTree({ env = {}, cmd = '', hosts = null }) {
+  return !!env.CATBOX_EDIT_ID && !env.CATBOX_START_OUT && STOPS_CHAT.has(cmd) && hosts !== false;
 }
-// 本进程的上级链里有没有这些进程
+// 收这些进程会不会连本进程一起收：本进程的上级链里有它们，或本进程所在进程组的组长在它们底下（中间那层先退了，上级链断了，进程组还在）
 export function underAny(rows, pid, targets) {
   const byPid = new Map(rows.map(r => [r.pid, r])), want = new Set(targets);
-  for (let r = byPid.get(pid), n = 0; r && n < 64; r = byPid.get(r.ppid), n++) if (want.has(r.ppid)) return true;
+  for (const from of [pid, byPid.get(pid)?.pgid]) for (let r = byPid.get(from), n = 0; r && n < 64; r = byPid.get(r.ppid), n++) if (want.has(r.ppid)) return true;
   return false;
 }
 

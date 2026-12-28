@@ -60,3 +60,58 @@ test('没传上去的图片：点它只重传，不顺带打开大图', { skip: 
     assert.equal(await page.$eval('#viewer', e => e.hidden), true, '没打开大图');
   } finally { await page.close(); srv.close(); }
 });
+
+test('同名图片被盖成新的：点开放大看到新的、对话里那张也换上；后说的消息再贴同一个地址直接是新的；取不到时留着手上那张', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  let width = 40, push = null, asked = 0;
+  const at = Date.now() - 60e3, said = { k: 'ai', text: '![图](/tmp/a.png)', at };
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/agent/image') { asked++; if (!width) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-cache' }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"/>`); }
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); push = items => res.write(`data: ${JSON.stringify({ op: 'reset', items, phase: 'idle', now: Date.now() })}\n\n`); push([said]); }
+  });
+  const page = await browser.newPage();
+  const wide = (sel, w) => page.waitForFunction(([s, n]) => [...document.querySelectorAll(s)].at(-1)?.naturalWidth === n, [sel, w]);
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x`);
+    await wide('img.pic', 40);
+    width = 80;
+    await page.click('img.pic');
+    await wide('#viewer-img', 80); await wide('img.pic', 80);
+    await page.click('#viewer-close');
+    width = 120;
+    push([said, { ...said, at: at + 30e3 }]);
+    await page.waitForFunction(() => document.querySelectorAll('img.pic').length === 2);
+    await wide('img.pic', 120);
+    width = 0; const before = asked;
+    const failed = page.waitForResponse(r => r.url().includes('agent/image') && r.status() === 404);
+    await page.click('.row:last-child img.pic');
+    await failed;
+    assert.ok(asked > before);
+    await wide('#viewer-img', 120);
+  } finally { await page.close(); srv.close(); }
+});
+
+test('用户贴图同名覆盖：点开放大看到新的、对话里缩略图也换上；后发消息再贴同一路径直接是新的', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  let width = 40, push = null;
+  const at = Date.now() - 60e3, said = { k: 'me', text: '看这张\n（贴了一张图：/tmp/u.png）', at };
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/agent/image') { res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-cache' }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"/>`); }
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); push = items => res.write(`data: ${JSON.stringify({ op: 'reset', items, phase: 'idle', now: Date.now() })}\n\n`); push([said]); }
+  });
+  const page = await browser.newPage();
+  const wide = (sel, w) => page.waitForFunction(([s, n]) => [...document.querySelectorAll(s)].at(-1)?.naturalWidth === n, [sel, w]);
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x`);
+    await wide('.thumb img', 40);
+    assert.match(await page.getAttribute('.thumb img', 'src'), new RegExp(`&t=${at}$`));
+    width = 80;
+    await page.click('.thumb img');
+    await wide('#viewer-img', 80); await wide('.thumb img', 80);
+    await page.click('#viewer-close');
+    width = 120;
+    push([said, { ...said, at: at + 30e3 }]);
+    await page.waitForFunction(() => document.querySelectorAll('.thumb img').length === 2);
+    await wide('.thumb img', 120);
+  } finally { await page.close(); srv.close(); }
+});

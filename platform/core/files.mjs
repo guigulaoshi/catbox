@@ -347,6 +347,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       const info = hit && await stat(hit.real).catch(() => null);
       if (!info?.isFile()) { send(404, { exists: false, error: '找不到这个文件' }); return true; }
       const ext = path.extname(hit.real).toLowerCase(), name = path.basename(hit.real);
+      // 图和 PDF 的地址带上文件版本：同名文件被盖成新的，再看不会拿到旧的
+      const stamped = hit.rawUrl && `${hit.rawUrl}${hit.rawUrl.includes('?') ? '&' : '?'}v=${Math.round(info.mtimeMs)}-${info.size}`;
       if (url.searchParams.get('raw') === '1') {
         const type = TYPES[ext] || (TEXTY.test(hit.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
         const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Content-Length': info.size, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}` };
@@ -355,11 +357,11 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
         return true;
       }
       if (IMAGE_EXT.has(ext)) {
-        send(200, { exists: true, kind: 'image', path: hit.real, name, ext, size: info.size, rawUrl: hit.rawUrl });
+        send(200, { exists: true, kind: 'image', path: hit.real, name, ext, size: info.size, rawUrl: stamped });
         return true;
       }
       if (ext === '.pdf') {
-        send(200, { exists: true, kind: 'pdf', path: hit.real, name, ext, size: info.size, rawUrl: hit.rawUrl });
+        send(200, { exists: true, kind: 'pdf', path: hit.real, name, ext, size: info.size, rawUrl: stamped });
         return true;
       }
       const type = TYPES[ext] || (TEXTY.test(hit.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');

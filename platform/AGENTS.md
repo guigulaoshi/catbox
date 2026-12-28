@@ -42,8 +42,8 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 **钥匙和个人信息**
 
 - 钥匙、登录态、会话编号、设备配对和运行状态只放 `runtime/`，不跟用户的设置写在同一个文件里。
-- 快照里不许有密钥：Agent 设置文件（用户目录下的、平台的 `agents.json`、各对话和项目自己的 `.mcp.json` 等）里写着密钥的，原件不动也不进快照，改备一份抹掉密钥、拿掉无痕对话条目的拷贝；读不懂的那份不备并报出来。新加要备的 Agent 设置文件登记进 `core/agent-config.mjs` 的 `AGENT_FILES` 或 `LOCAL_CONFIGS`。
-- `~/.claude`、`~/.codex` 下的东西一律经 `lib/agent/dirs.mjs` 取（认 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`）；起 Agent 时的环境变量由 `lib/login-env.mjs` 定：会话变量（`sessionVar`）始终去掉，登录配置变量（`loginVar`）只在命令行没有订阅登录时带上。起 Claude 的地方都经它；剪辑模板带一份相同的拷贝。
+- 快照里不许有密钥：Agent 设置文件（用户目录下的、平台的 `agents.json`、各对话和项目自己的 `.mcp.json` 等）里写着密钥的，原件不动也不进快照，改备一份抹掉密钥、拿掉无痕对话条目的拷贝；读不懂的那份不备并报出来。新加要备的 Agent 设置文件登记进 `core/snapshot-plan.mjs` 的 `AGENT_FILES` 或 `core/agent-config.mjs` 的 `LOCAL_CONFIGS`。
+- `~/.claude`、`~/.codex` 下的东西一律经 `lib/agent/dirs.mjs` 取（认 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`）；起 Agent 时的环境变量由 `lib/login-env.mjs` 定：会话变量（`sessionVar`）始终去掉，登录配置变量（`loginVar`）只在命令行没有订阅登录时带上。起 Claude 的地方都经它；自媒体模板（`templates/media/media/platform/agent/login-env.mjs`）带一份相同的拷贝。
 - 反馈问题（Agent 照开场说明附的 `catbox-issue` 卡片、「设置 › 通用 › 反馈问题」，同一个预览页 `tabs/feedback/`）：草稿在本机拼、本机抹个人信息（`core/feedback.mjs` 的 `scrub`，新增会带个人信息的字段要接进去），平台只用系统浏览器打开预填好的公开 issue 网址，不带令牌、不代为提交。
 
 **无痕对话**（`chat.json` 写 `hidden: true`，目录根写 `.catbox-nobackup`，下级自动继承；新建时勾选，左栏底部与 `⌘⇧H` 一键显隐）
@@ -73,7 +73,7 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 ## 平台规矩
 
 - 界面不写操作说明或状态解释的小字；新加中文界面文案同步补进 `web/i18n.js`（用户内容元素标 `translate="no"`）。
-- 没有全局默认 Agent：用哪个 Agent、模型、强度只记在各段对话上。待办、定时、跨对话和平台代某段对话发起的调用一律用那段的；新加要叫 Agent 的功能先说清替哪段对话叫（`talks.ownAgent`）。
+- 没有全局默认 Agent：用哪个 Agent、模型、强度只记在各段对话上。待办、定时、跨对话和平台代某段对话发起的调用一律用那段的；新加要叫 Agent 的功能先说清替哪段对话叫（`chats.ownAgent`）。
 - **先问再收**：平台自己发起的收和重起对话，一律先问 `GET /api/chat/waiting`，这段还在后台等着就先不动，等完了再做。
 - 后台一直跑的一律经 `bin/catbox-run.mjs`，要跨过对话收掉还活着的长任务也是。
 - **后台出错不许静悄悄**：没人在旁边看着时出的问题一律经 `alerts.report` 告诉用户，新加的后台活照此接上；脚本出错要让退出码不是 0，别只写日志照样算成功。
@@ -129,7 +129,7 @@ Mac / Linux / Windows 都要能用（`test/portable.test.mjs`、`test/os.test.mj
 4. 合回后马上按改动范围让正式版生效（网页一合回就是新的，服务不重启就是新网页配旧服务；`worktree-done.mjs` 最后会写明要跑哪条）：
    - `web/`、`tabs/` 前端：外壳右上角刷新钮亮起，点了换新。`lib/agent/chat.*`、`lib/term/` 前端：开着的对话页空下来（没在打字、没有正在发的、没在录音）自动换成新的，藏着的切过去时换。都不用重启。
    - `server.mjs`、`core/`、`lib/`：`scripts/start.sh main`（不断对话）。
-   - `lib/agent/`、`lib/term/` 服务端、`chat-server.mjs` 和它直接间接引到的文件：`scripts/start.sh all --wait`（会收掉在线对话，等它们空下来；在对话里怎么选、怎么跑照 `skills/catbox-restart`）。
+   - `lib/agent/`、`lib/term/` 服务端、`chat-server.mjs` 和它直接间接引到的文件：`scripts/start.sh all --wait`（会收掉在线对话，等它们空下来；在对话里怎么选、怎么跑照 `skills/catbox-restart`；公开版没有该技能时直接跑 `scripts/start.sh all --wait` 或 `node bin/start.mjs all --wait`）。
    - `app/`、标志：`node scripts/build-app.mjs`，打包完请用户自己退出再打开（退出会停掉全部服务、断开所有对话；命令行里不在对话中时可用 `scripts/reopen-app.sh`，旧的没退出就报错）。Windows 外壳开着时文件被占、换不了（退出码 3），退出外壳再打。
 
 ## 目录速查

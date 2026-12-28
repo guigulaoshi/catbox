@@ -1,15 +1,22 @@
 #!/usr/bin/env node
 // 在导出目录里把每个包的全部测试跑一遍：package.json 里的 test 和所有 test:*（test:all 与别的重复；test:push、test:release 归推送档和模拟，单独跑、模拟还花额度，这里都不跑），
 // 加上没被哪个包的测试命令管到的 test/ 目录（node --test）。缺依赖的包先 npm ci --ignore-scripts。
-// 汇总每一组的通过、失败、跳过；跳过的逐条列出原因（跳过不等于过了，要逐条看是不是该跳）。有失败退出码 1。
-// 用法：node test-export.mjs <导出目录>
+// 汇总每一组的通过、失败、跳过；跳过的逐条列出原因（跳过不等于过了，要逐条看是不是该跳）。加 --strict-skips 时，不在明确平台/导出版边界内的跳过直接算失败。有失败退出码 1。
+// 用法：node test-export.mjs [--strict-skips] <导出目录>
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { command } from './portable.mjs';
 
-const top = path.resolve(process.argv[2] || '');
-if (!process.argv[2] || !existsSync(top)) { console.error('用法：node test-export.mjs <导出目录>'); process.exit(2); }
+const argv = process.argv.slice(2);
+const strictSkips = argv.includes('--strict-skips');
+const targetArg = argv.find(a => !a.startsWith('--'));
+const top = path.resolve(targetArg || '');
+if (!targetArg || !existsSync(top)) { console.error('用法：node test-export.mjs [--strict-skips] <导出目录>'); process.exit(2); }
+
+// --strict-skips 下只放行明确的平台专属、独立导出版边界或可选大模型边界；
+// 缺核心运行环境（如无头浏览器、Playwright、Chrome、Python、ffmpeg）或没写原因的跳过一律算失败
+const ALLOWED_SKIP_RE = /(?:独立导出的|导出的公开版|导出版没有|导出的仓库不带|单独的仓库里没有平台|脱离平台单独用|没有导出清单|没有导出技能的脚本|不含外部模板|没有自媒体模板|没有模板|不随公开版发布|只支持 !?(?:darwin|linux|win32)|Windows 上没有|Windows 上不适用|Windows 不打安卓包|Windows 不走|Windows 上改权限拦不住|Windows 建软链要特权|Windows 上 spawnCommand|Windows 上收进程是硬杀|非 macOS|只在 macOS|只在 Mac|只在 mac \/ Linux|不是 macOS|只有 Mac 用|这台不是 Windows|对话没支持 Windows|这里改权限拦不住|这里去掉读权限也照样读得出来|这里用只读目录模拟占用|建软链要权限|打包脚本只在 Mac 上跑|假 .* (?:是|用的是).*脚本|桩是 shell 脚本|这台没有 \/usr\/bin\/openssl|没装 JDK|本机语音合成|本机没有 whisper-cli|没装官方 OpenTimelineIO)/;
 // 导出的仓库不带 tools/（界面测试用的 Playwright 等装在这台机器 CatBox 根目录的 tools/ 里）：指给测试，
 // 不然界面测试在导出版里全部跳过、等于没测。已经设了 CATBOX_TOOLS 的照用。
 // 在工作树里（<根>/.worktrees/<名>/skills/…）往上找到主目录那份。
@@ -72,9 +79,11 @@ for (const s of suites) {
     Object.assign(s, { pass: num('pass'), fail: num('fail') || (r.status === 0 ? 0 : 1), out,
       skips: [...new Set([...out.matchAll(/^\s*﹣ (.*?) \([\d.]+m?s\) # (.*?)\r?$/gm), ...out.matchAll(/^\s*ok \d+ - (.*?) # SKIP(?: (.*?))?\r?$/gm)].map(m => `${m[1]}（${m[2] || '没写原因'}）`))] });
   }
-  failed += s.fail;
-  console.log(`${s.fail ? '✖' : '✔'} ${s.name}：过 ${s.pass}，挂 ${s.fail}，跳过 ${s.skips.length}`);
-  for (const k of s.skips) console.log(`    跳过：${k}`);
+  const badSkips = strictSkips ? s.skips.filter(k => !ALLOWED_SKIP_RE.test(k)) : [];
+  const suiteFail = s.fail + badSkips.length;
+  failed += suiteFail;
+  console.log(`${suiteFail ? '✖' : '✔'} ${s.name}：过 ${s.pass}，挂 ${s.fail}，跳过 ${s.skips.length}${badSkips.length ? `（其中 ${badSkips.length} 条不允许跳过）` : ''}`);
+  for (const k of s.skips) console.log(`    ${badSkips.includes(k) ? '✖ 不允许的跳过' : '跳过'}：${k}`);
   if (s.fail) {
     const names = [...new Set([...s.out.matchAll(/^\s*✖ (.*?) \([\d.]+m?s\)\r?$/gm), ...s.out.matchAll(/^\s*not ok \d+ - (.*?)\r?$/gm)].map(m => m[1]))];
     for (const m of names) console.log(`    挂了：${m}`);

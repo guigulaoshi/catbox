@@ -36,7 +36,11 @@ test('指到别处章节的「…」对得上：写了文件又写了章节或�
     const to = m[1] || m[2];
     for (const [, name] of m[3].matchAll(/「([^」]+)」/g)) if (!new RegExp(`(^#+ |\\*\\*)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').test(textOf(to))) bad.push(`${f} → ${to}「${name}」`);
   }
-  for (const f of ['AGENTS.md', 'skills/catbox-export/SKILL.md', 'skills/catbox-restart/SKILL.md', 'skills/catbox-test-commit/SKILL.md', 'skills/catbox-test-push/SKILL.md']) {
+  const ossRoot = path.join(plat, 'oss', 'root');
+  const ossDocs = existsSync(ossRoot)
+    ? readdirSync(ossRoot).filter(f => f.endsWith('.md')).map(f => path.join('platform', 'oss', 'root', f))
+    : [];
+  for (const f of ['AGENTS.md', 'skills/catbox-export/SKILL.md', 'skills/catbox-restart/SKILL.md', 'skills/catbox-test-commit/SKILL.md', 'skills/catbox-test-push/SKILL.md', ...ossDocs]) {
     if (!existsSync(path.join(root, f))) continue;
     for (const m of readFileSync(path.join(root, f), 'utf8').matchAll(/(?:平台 `|platform\/(?:docs\/)?)([\w-]+\.md)`(?: 的)?「([^」]+)」/g)) {
       if (m[1] !== 'AGENTS.md' && !docs.includes(m[1])) bad.push(`${f} → ${m[1]}`);

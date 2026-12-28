@@ -73,7 +73,7 @@ async function alive({ port, token }) {
     return r.ok;
   } catch { return false; }
 }
-export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
+export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
   const voice = transcribe ? null : createVoiceTranscriber({ env: () => sessionEnv(process.env) });
   const doTranscribe = transcribe || voice.transcribe;
   await mkdir(runtimeDir, { recursive: true });
@@ -83,7 +83,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
   const token = /^[0-9a-f]{32,}$/.test(saved.token || '') ? saved.token : randomBytes(24).toString('hex');
   const sessions = new Map(), fails = new Map(), whys = new Map();   // whys：上一次没起来的原因
   // 对话（不是终端）的会话：见 platform/agent/host.mjs。一条要么是终端、要么是对话
-  const agents = createAgentHost({ runtimeDir, archiveDir, onNative, onLimit, stillWaiting, refresh: id => resolve(id), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
+  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onLimit, stillWaiting, refresh: id => resolve(id), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
   const ptyOpen = id => { const s = sessions.get(id); return !!s && !s.exited; };
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
@@ -348,6 +348,10 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         return send(200, {});
       }
       if (req.method === 'POST' && url.pathname === '/api/voice') {
+        // 边说边认：正在说的那段先认一遍，认不了就回 skip，等说完那次
+        if (req.headers['x-voice-partial']) {
+          try { return send(200, voice ? await voice.partial(await readBody(req, VOICE_MAX), String(req.headers['content-type'] || '')) : { skip: 'none' }); } catch (e) { return send(e?.status === 413 ? 413 : 500, { error: '没认出来' }); }
+        }
         // 对方断开（关页、等太久）就停下，不占着后面的
         const gone = new AbortController(), came = Date.now();
         res.once('close', () => { if (!res.writableEnded) gone.abort(); });
@@ -398,7 +402,17 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', she
         return send(got.file ? 200 : 400, got);
       }
       return send(404, { error: '没有这个页面' });
-    } catch (e) { return send(e?.status || 500, { error: String(e?.message || e).slice(0, 200) }); }
+    } catch (e) {
+      if (res.destroyed || res.writableEnded || e?.code === 'ECONNRESET' || e?.code === 'EPIPE') return;
+      const sys = !e?.status && typeof e?.code === 'string' && /^E[A-Z]+$/.test(e.code);
+      const plain = !!e?.status || /[\u3400-\u9fff]/.test(e?.message || '');
+      if (sys || !plain) console.error('[对话服务出错]', url?.pathname || '', e);
+      if (!res.headersSent) {
+        const status = sys ? 500 : (e?.status || (plain || e instanceof SyntaxError ? 400 : 500));
+        return send(status, { error: sys ? '内部错误' : plain ? String(e.message).slice(0, 200) : e instanceof SyntaxError ? '请求格式不正确' : '内部错误' });
+      }
+      res.end();
+    }
   });
 
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });

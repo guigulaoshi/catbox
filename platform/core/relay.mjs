@@ -130,12 +130,13 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
 
   function extractReply(items, mark) {
     const idx = items.map(x => x?.k === 'me' && String(x.text || '').startsWith(mark)).lastIndexOf(true);
-    if (idx < 0) return { found: false, reply: '', lastNote: '' };
-    const after = items.slice(idx + 1);
-    // 取本轮最后一条非空 ai 回复（避免把中途等待后台任务的过渡提示拼进最终回传）
+    if (idx < 0) return { found: false, closed: false, reply: '', lastNote: '' };
+    const nextMe = items.findIndex((x, i) => i > idx && x?.k === 'me');
+    const after = nextMe >= 0 ? items.slice(idx + 1, nextMe) : items.slice(idx + 1);
+    // 取本轮最后一条非空 ai 回复（截断到下一条用户消息之前，避免串取后续无关轮次的回复）
     const reply = after.filter(x => x?.k === 'ai' && x.text).map(x => String(x.text).trim()).filter(Boolean).pop() || '';
     const lastNote = after.filter(x => x?.k === 'note' && x.text).map(x => String(x.text).trim()).pop() || '';
-    return { found: true, reply, lastNote };
+    return { found: true, closed: nextMe >= 0, reply, lastNote };
   }
 
   async function waitDone(targetId, mark, startedAt, maxMs) {
@@ -153,8 +154,9 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
         return { done: true, ok: !!kept, phase: 'gone', reply: kept, error: kept ? '' : '目标对话已关闭，结果在对话记录里' };
       }
       const j = r?.ok ? await r.json().catch(() => null) : null;
-      const got = j && Array.isArray(j.items) ? extractReply(j.items, mark) : { found: false, reply: '', lastNote: '' };
+      const got = j && Array.isArray(j.items) ? extractReply(j.items, mark) : { found: false, closed: false, reply: '', lastNote: '' };
       if (got.reply) lastReply = got.reply;
+      if (got.closed) return { done: true, ok: !!lastReply, phase: 'done', reply: lastReply, ...(lastReply ? {} : { error: got.lastNote || '目标对话已进入下一轮且未产出回复' }) };
       if (phase === 'ask') return { done: true, ok: false, phase: 'ask', reply: lastReply, error: '目标对话正在等待用户确认' };
       if (phase === 'error') return { done: true, ok: !!lastReply, phase, reply: lastReply, error: lastReply ? '' : (got.lastNote || '目标对话异常结束') };
       if ((phase === 'done' || phase === 'idle') && (lastReply || now() - startedAt >= graceMs)) return { done: true, ok: true, phase, reply: lastReply };
@@ -197,6 +199,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
   // 送一次；没送成的留着，隔一会儿再送，太久了才作罢
   async function handBack(job, rec) {
     resend.delete(job.tag);
+    if (!openJobs.has(job.tag)) return;
     const ok = await deliverReply(job).catch(() => false);
     if (!openJobs.has(job.tag) || (stopped && !ok)) return;
     if (ok || now() - job.doneAt >= giveUpMs) {
@@ -227,10 +230,13 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
       rec.firstLine = firstLine(res.reply || res.error || '');
       // 结果先记下再送：送到一半主服务停了，起来接着送
       if (job) {
+        if (!openJobs.has(tag)) return;
         job.result = { reply: res.reply || '', error: res.error || '', ...(res.done ? {} : { timeout: true }) };
         job.doneAt = rec.doneAt;
         await saveOpen();
+        if (!openJobs.has(tag)) return;
         await handBack(job, rec);
+        if (!openJobs.has(tag) && rec.delivered === undefined) return;
       }
       if (res.done && !stopped) notify(`${targetNode.name} → ${fromNode ? fromNode.name : '完成'}`, rec.firstLine || '跨对话任务已完成');
     })();

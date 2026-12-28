@@ -112,7 +112,11 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     assert.deepEqual(JSON.parse(m0.body), { password: false });
     assert.equal((await reqHttps(sitePort, '/api/devices/web')).status, 403);
 
-    // 2. 本机开启网页版并拿密码
+    // 2. 本机开启网页版并拿密码；缺 X-Catbox: 1 时 GET /api/devices/web 与非 GET 方法均返 403
+    assert.equal((await fetch(`http://127.0.0.1:${localPort}/api/devices/web`)).status, 403);
+    for (const method of ['PUT', 'DELETE', 'PATCH']) {
+      assert.equal((await fetch(`http://127.0.0.1:${localPort}/api/devices/web`, { method })).status, 403, `${method} 缺 X-Catbox: 1 应返 403`);
+    }
     const on = await fetch(`http://127.0.0.1:${localPort}/api/devices/web`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ enabled: true }),
     }).then(r => r.json());
@@ -148,8 +152,9 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     await page.waitForSelector('#real', { timeout: 5000 });
     assert.equal((await devices.list()).length, 1);
 
-    // 登录进来的浏览器跟本机一样能看网页版设置
-    assert.equal(await page.evaluate(() => fetch('/api/devices/web').then(r => r.status)), 200);
+    // 登录进来的浏览器跟本机一样能看网页版设置（但缺 X-Catbox: 1 仍返 403）
+    assert.equal(await page.evaluate(() => fetch('/api/devices/web').then(r => r.status)), 403);
+    assert.equal(await page.evaluate(() => fetch('/api/devices/web', { headers: { 'X-Catbox': '1' } }).then(r => r.status)), 200);
 
     // 切换到「配对码」标签仍能用 6 位配对码登录，同时验证英文登录页标题为 CatBox
     const ctxPin = await browser.newContext({ ignoreHTTPSErrors: true });

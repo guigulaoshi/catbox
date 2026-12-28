@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { manifest, stale } from '../bin/portable-sync.mjs';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
@@ -63,7 +64,7 @@ function macOnlyDirs() {
 const LAYER = new Set(['platform/lib/portable.mjs', 'platform/lib/os.mjs', 'platform/app/os-shell.mjs', ...manifest().copies]);
 const RULES = [
   [/process\.platform\s*[!=]==?\s*['"]win32['"]/, "直接判断 win32：用兼容层的 IS_WIN"],
-  [/\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*['"](?:npm|npx|pnpm|yarn)(?:\.cmd)?['"]/, '直接起 npm：Windows 上它是 .cmd，用兼容层的 command()'],
+  [/\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\(\s*['"`](?:npm|npx|pnpm|yarn)(?:\.cmd)?(?:['"`]|\s)/, '直接起 npm：Windows 上它是 .cmd，用兼容层的 command()'],
   [/['"]python3?['"]/, "写死 python / python3：Windows 上没有 python3，用兼容层的 python()"],
   [/Scripts[\\/]+python(?:\.exe)?/, '写死虚拟环境里 python 的位置：用兼容层的 venvPython()'],
   [/venv['"]?\s*,?\s*['"/]?\s*bin['"]?\s*[,/]\s*['"]?python/, '写死 venv/bin/python：Windows 上在 Scripts\\python.exe，用兼容层的 venvPython()'],
@@ -106,6 +107,24 @@ test('兼容层：找得到 node、npm 真能起来、Python 命令能跑、虚�
 });
 
 // PowerShell 统一 UTF-8：命令经 -EncodedCommand、输出 UTF-8，脚本文件带 BOM、CRLF
+test('路径写法：Windows 上正反斜杠混着、盘符大小写都换成一种；别的系统原样', async () => {
+  const { foldPath, nativePath } = await import('../lib/portable.mjs');
+  assert.equal(nativePath('c:\\a\\b/project/剪辑.otio', true), 'C:\\a\\b\\project\\剪辑.otio');
+  assert.equal(nativePath('//nas/share/a', true), '\\\\nas\\share\\a');
+  assert.equal(foldPath('C:/A/b.MP4', true), foldPath('c:\\a\\B.mp4', true));
+  assert.equal(nativePath('/a\\b/c', false), '/a\\b/c');
+  assert.equal(nativePath(null, true), '');
+});
+
+test('工程里的素材地址换成本机路径：认不出的回空，不抛（别的系统写的地址、写坏的、网上的）', async () => {
+  const { fileOf } = await import('../lib/portable.mjs'), win = process.platform === 'win32';
+  const here = path.join(import.meta.dirname, '片 1.mp4');
+  assert.equal(fileOf(pathToFileURL(here).href), here);
+  assert.equal(fileOf(here), here);
+  assert.equal(fileOf(win ? 'file:///Users/x/a.mp4' : 'file://nas/share/a.mp4'), null);
+  for (const bad of ['https://example.com/a.mp4', 'file://%%%', 'a.mp4', '', null]) assert.equal(fileOf(bad), null, String(bad));
+});
+
 test('改名盖过去被占着：隔一会儿再试；别的错、一直占着的照样抛', async () => {
   const { renameRetry } = await import('../lib/portable.mjs'), waits = [];
   const busy = (n, code) => { let k = 0; return async () => { if (k++ < n) throw Object.assign(new Error(code), { code }); return k; }; }, wait = async ms => { waits.push(ms); };
@@ -117,10 +136,39 @@ test('改名盖过去被占着：隔一会儿再试；别的错、一直占着�
   assert.deepEqual(waits, []);
 });
 
-test('模板存文件（写临时文件再改名盖过去）都用会重试的 renameRetry：Windows 上文件正被读着时不会悄悄存不上', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
-  const files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '--', 'templates/*.mjs'], { encoding: 'utf8' }).split('\n').filter(f => f && !/\/(test|dist)\//.test(f) && existsSync(path.join(root, f)));
-  const bad = files.filter(f => /(?<![\w.])rename\((?:tmp|temp|part|`\$\{\w+\}\.tmp`), (?:file|\w+(?:File|Path))\)/.test(readFileSync(path.join(root, f), 'utf8')));
+test('模板与平台存文件（写临时文件再改名盖过去）都用会重试的 renameRetry：Windows 上文件正被读着时不会悄悄存不上', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '--', 'templates/*.mjs', 'platform/*.mjs'], { encoding: 'utf8' })
+    .split('\n').filter(f => f && !/\/(test|dist)\//.test(f) && !LAYER.has(f) && existsSync(path.join(root, f)));
+  const ATOMIC = /(?<![\w.])(?:fs\.)?rename(?:Sync)?\(\s*(?:tmp\w*|temp\w*|part\w*|half\w*|to|`[^`]*\.(?:tmp|part)[^`]*`)\s*,/;
+  const bad = files.filter(f => {
+    const src = readFileSync(path.join(root, f), 'utf8');
+    if (/renameRetry(?:Sync)?\s+as\s+rename/.test(src)) return false;
+    return src.split('\n').some(l => !/^\s*(\/\/|\*)/.test(l) && ATOMIC.test(l) && !/catch\s*\{[^}]*copyFile/.test(l));
+  });
   assert.deepEqual(bad, []);
+
+  // platform/{core,lib,bin}/**/*.mjs 一律不直接从 node:fs(/promises) 引入或调用裸 rename/renameSync（豁免兼容层与 jsonfile.mjs）
+  const platFiles = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '--', 'platform/core/*.mjs', 'platform/lib/*.mjs', 'platform/bin/*.mjs'], { encoding: 'utf8' })
+    .split('\n').filter(f => f && !LAYER.has(f) && f !== 'platform/lib/agent/jsonfile.mjs' && existsSync(path.join(root, f)));
+  const platBad = platFiles.filter(f => {
+    const src = readFileSync(path.join(root, f), 'utf8');
+    return /import\s*\{[^}]*\brename(?:Sync)?\b[^}]*\}\s*from\s*['"]node:fs(?:\/promises)?['"]/.test(src)
+      || /\bfs\.rename(?:Sync)?\s*\(/.test(src);
+  });
+  assert.deepEqual(platBad, [], '平台 core/lib/bin 改名一律走 renameRetry / renameRetrySync');
+});
+
+test('跨系统路径解析用 realpathSync.native：Windows 上普通 realpathSync 会退回 8.3 短名（process.argv[1] 入口判断除外）', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '--', '*.mjs', '*.js', '*.cjs'], { encoding: 'utf8' })
+    .split('\n').filter(f => f && !f.includes('node_modules/') && !/(^|\/)(test|tests|dist|vendor)\//.test(f) && !/\.min\.js$/.test(f) && !LAYER.has(f) && existsSync(path.join(root, f)));
+  const bad = [];
+  for (const f of files) {
+    readFileSync(path.join(root, f), 'utf8').split('\n').forEach((line, i) => {
+      if (/^\s*(\/\/|\*)/.test(line)) return;
+      if (/\brealpathSync\s*\(/.test(line) && !/process\.argv\[1\]/.test(line)) bad.push(`${f}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(bad, [], '改用 realpathSync.native()');
 });
 
 test('兼容层：PowerShell 的命令和脚本文件都按 UTF-8 走', async () => {

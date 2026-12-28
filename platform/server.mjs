@@ -125,7 +125,9 @@ const safeId = id => String(id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_');
 // 平台代码（selfDir）只放程序，猫窝的清单 catbox.json 跟着代码走。测试另给 selfDir 又没给 chatsDir 时就用 selfDir，免得碰到真数据
 export const catboxHome = (chatsDir = defaultChats()) => path.join(chatsDir, '猫窝');
 export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here, bundleDir = '', tls = null, sitePort = 4502, hosts = () => [], fetchImpl = fetch, agentOptions = {}, devOptions = {}, tokenOptions = {}, toolsOptions = {}, chatsDir = '', catboxDir = '', toolsDir = defaultTools(), skillsDir = defaultSkills(), templatesDir = '', onDevices = () => {}, clusterOptions = {}, restartServices = null, selfUpdateOptions = {}, ownsAgents = false } = {}) {
-  const topChats = chatsDir || defaultChats();
+  // 测试或隔离实例（自定义 home 或 CATBOX_TEST）未显式传 chatsDir 且未设 CATBOX_CHATS 时，绝不回落到正式版 chats/
+  const isolatedHome = path.resolve(home) !== path.resolve(homeDir());
+  const topChats = chatsDir || ((isolatedHome || inTest()) && !process.env.CATBOX_CHATS ? path.join(home, 'chats') : defaultChats());
   const nestDir = catboxDir || (chatsDir || selfDir === here ? catboxHome(topChats) : selfDir);
   if (!existsSync(nestDir)) mkdirSync(nestDir, { recursive: true });
   const tplDir = templatesDir || defaultTemplates();
@@ -540,7 +542,8 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     const jobs = [
       () => marksLine(async () => { const book = await loadRenamed(); for (const [a, x] of Object.entries(book)) if (ids.includes(a) || ids.includes(x.to)) delete book[a]; await writeJson(renamedFile, book); }),
       () => sync.forget({ ids, uids }), () => relay.forget(ids), () => notices.forget(ids), () => alerts.forget(ids),
-      () => schedules.forget(ids), ...ids.map(id => () => limits.clear(id)), () => tokens.remap(Object.fromEntries(ids.map(id => [id, '_other']))),
+      () => switcher.forget(ids), () => limits.forget(ids), () => bgResume.forget(ids),
+      () => schedules.forget(ids), () => tokens.forget(ids),
       async () => { const book = await loadSeen(); for (const id of ids) delete book[id]; await writeJson(seenFile, book); },
       async () => { for (const id of ids) for (const ext of ['', '.1']) await rm(path.join(home, 'logs', `${safeId(id).slice(0, 80)}.ui.log${ext}`), { force: true }); },
       async () => { for (const id of ids) await rm(path.join(home, 'run', 'chat-cache', `${safeId(id)}.json`), { force: true }); },
@@ -771,7 +774,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     cleaned = true;
     clearInterval(pulseTimer);
     tokens.close?.(); contextDocs.close?.(); inventory.close?.(); locks.close();
-    maintenance.stop(); recycle.stop?.(); limits.stop?.(); hotplug.stop?.(); relay.stopAll?.();
+    maintenance.stop(); recycle.stop?.(); limits.stop?.(); hotplug.stop?.(); relay.stopAll?.(); connections.stop?.();
   };
   const origClose = server.close.bind(server);
   server.close = (...a) => { cleanup(); return origClose(...a); };

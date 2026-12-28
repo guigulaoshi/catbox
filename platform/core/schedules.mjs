@@ -174,8 +174,8 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     return me ? all.filter(n => n.id === id || n.id.startsWith(`${id}.`)) : [];
   }
   async function list(id, broken = null) {
-    // 跑完了的先收进记录（试用版不按时跑，也靠这里收）
-    await check();
+    // 跑完了的先收进记录（试用版不按时跑，也靠这里收）；只读接口不发事件，事件由定时 tick 发
+    await check({ emit: false });
     const st = (await readJson(stateFile, {})) || {}, out = [];
     const nightlyQueue = new Set(Array.isArray(st.__nightly?.queue) ? st.__nightly.queue : []);
     for (const n of await scope(id)) {
@@ -292,7 +292,19 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         return true;
       }, { emit: false });
       if (!claimed) return { running: true };
-      const fail = async why => { await record(key, { at, end: now(), ok: false, summary: why, talk: true }); if (timer) await report(n, t, why); return { failed: why }; };
+      const fail = async why => {
+        const wrote = await change(st => {
+          if (st[key]?.run?.at !== at || st[key]?.run?.stopped) return false;
+          const s = (st[key] ||= {});
+          delete s.run;
+          (s.history ||= []).unshift({ at, end: now(), ok: false, summary: why, talk: true });
+          s.history.length = Math.min(s.history.length, KEEP_HISTORY);
+          return true;
+        });
+        if (!wrote) return { stopped: true };
+        if (timer) await report(n, t, why);
+        return { failed: why };
+      };
       const r = chat ? await chat.ensure(n.id).catch(e => ({ ok: false, error: e.message })) : { ok: false, error: '对话服务没起来' };
       if (!r.ok || r.kind !== 'chat') return fail(r.busy ? '这段对话正开在 Claude 应用里，没发进去' : `对话打不开：${r.error || r.kind || r.status || ''}`.replace(/：$/, ''));
       const stillActive = await change(st => st[key]?.run?.at === at && !st[key]?.run?.stopped, { emit: false });
@@ -357,7 +369,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
 
   // 半夜顺序队列：全平台同一时间只跑一个 nightly 任务，跑完/失败/超时立刻推进下一个，不撞车也不卡死
   let pumping = false;
-  async function pumpNightly() {
+  async function pumpNightly({ emit = true } = {}) {
     if (pumping) return;
     pumping = true;
     try {
@@ -396,10 +408,12 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         } catch (e) {
           console.error(`半夜队列任务 ${owner}/${id} 起不来：${e.message}`);
           const n = await tree.find(owner).catch(() => null), t = n && (await tasksOf(n)).find(x => x.id === id);
-          await record(picked, { at: now(), end: now(), ok: false, summary: '起不来' }).catch(() => {});
-          await report(n || { id: owner, name: owner }, t || { id }, '起不来（原因在平台日志里）').catch(() => {});
+          if (n && t) {
+            await record(picked, { at: now(), end: now(), ok: false, summary: '起不来' }).catch(() => {});
+            await report(n, t, '起不来（原因在平台日志里）').catch(() => {});
+          }
         }
-        if (okStarted) { onChange?.(); break; }
+        if (okStarted) { if (emit) onChange?.(); break; }
         await change(st => { if (st.__nightly?.active === picked) st.__nightly.active = ''; if (st.__nightly && !st.__nightly.active && !st.__nightly.queue?.length) delete st.__nightly; }, { emit: false });
       }
     } finally {
@@ -408,7 +422,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
   }
 
   // 正在跑的跑完了没有：跑完的记一笔，要提醒的发通知；太久的收掉
-  async function check({ pump = true } = {}) {
+  async function check({ pump = true, emit = true } = {}) {
     const done = [], en = await isEn();
     await change(async st => {
       for (const [key, s] of Object.entries(st)) {
@@ -454,8 +468,8 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         for (const f of files.slice(KEEP_LOGS)) for (const ext of ['.log', '.code', '.prompt']) await rm(path.join(dir, f.replace(/\.log$/, ext)), { force: true });
       }
     }, { emit: false });
-    // 真有跑完的才说「变了」：页面收到会重新来取列表，取列表又会走到这里，每次都说就成了死循环
-    if (done.length) onChange?.();
+    // 真有跑完的才说「变了」：只读接口顺手收记录时不发，事件统一由定时 tick 或写操作发
+    if (emit && done.length) onChange?.();
     for (const d of done.filter(x => x.failed)) {
       const [owner, id] = d.key.split('/'), n = await tree.find(owner).catch(() => null), t = n && (await tasksOf(n)).find(x => x.id === id);
       await report(n || { id: owner, name: owner }, t || { id }, d.summary, d.failed === true ? '' : d.failed).catch(e => console.error(`定时任务出错没报出去：${e.message}`));
@@ -472,7 +486,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
         await notices?.post(n.id, noticeText).catch(e => console.error(`定时任务的提醒没写进对话：${e.message}`));
       }
     }
-    if (pump && done.length) await pumpNightly();
+    if (pump && done.length) await pumpNightly({ emit });
     return done;
   }
 
@@ -523,8 +537,9 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     for (const [owner, id] of due) await start(owner, id, { timer: true }).catch(async e => {
       console.error(`定时任务 ${owner}/${id} 起不来：${e.message}`);
       const n = await tree.find(owner).catch(() => null), t = n && (await tasksOf(n)).find(x => x.id === id);
+      if (!n || !t) return;
       await record(keyOf(owner, id), { at: now(), end: now(), ok: false, summary: '起不来' }).catch(() => {});
-      await report(n || { id: owner, name: owner }, t || { id }, '起不来（原因在平台日志里）').catch(() => {});
+      await report(n, t, '起不来（原因在平台日志里）').catch(() => {});
     });
     await pumpNightly();
     return [...due, ...nightlyDue.map(x => [x.owner, x.id])];

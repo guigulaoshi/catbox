@@ -15,6 +15,7 @@ import { createRuns } from '../core/runs.mjs';
 import { createDev } from '../core/dev.mjs';
 import { createFiles } from '../core/files.mjs';
 import { keepCopies } from '../core/snapshot-plan.mjs';
+import { createCatbox } from '../server.mjs';
 
 const call = async (mod, { method = 'POST', pathname, body = {}, remote = false } = {}) => {
   let status = 0, payload = null;
@@ -371,5 +372,35 @@ test('安全：/api/devices/* 写接口同样校验 Origin，拦截恶意跨站�
     srv.server.closeAllConnections?.();
     await new Promise(r => srv.server.close(r));
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('安全：createCatbox 使用临时 home 且未传 chatsDir 时，新建顶层对话自动隔离到临时目录，绝不写进真实 chats/', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'cb-chats-iso-'));
+  const home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  const plat = path.dirname(import.meta.dirname);
+  const realChats = path.resolve(path.dirname(plat), 'chats');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  try {
+    await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+    const port = box.server.address().port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/tree/add`, {
+      method: 'POST',
+      headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'fresh' }),
+    });
+    assert.equal(res.status, 200);
+    const { id } = await res.json();
+    const { nodes } = await (await fetch(`http://127.0.0.1:${port}/api/tree`)).json();
+    const node = nodes.find(n => n.id === id);
+    assert.ok(node?.dir, '应返回新建对话的目录');
+    const dir = path.resolve(node.dir);
+    assert.ok(dir.startsWith(path.resolve(path.join(home, 'chats')) + path.sep), `新建目录应落在临时 home/chats 下，实际：${dir}`);
+    assert.ok(!dir.startsWith(realChats + path.sep), `绝不能落盘到真实 chats/：${dir}`);
+  } finally {
+    box.server.closeAllConnections?.();
+    await new Promise(r => box.server.close(r));
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

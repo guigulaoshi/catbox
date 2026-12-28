@@ -6,6 +6,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.X509TrustManagerExtensions;
 import android.os.Environment;
@@ -54,8 +55,70 @@ final class Saver {
 
   static final class Saved { final String name; final boolean image, video, existed; Saved(String n, boolean i, boolean v, boolean e) { name = n; image = i; video = v; existed = e; } }
   static final class Downloaded { final File file; final String mime; Downloaded(File f, String m) { file = f; mime = m; } }
+  interface Progress { void onProgress(long done, long total); }
+
+  static String formatSize(long bytes) {
+    long b = Math.max(0L, bytes);
+    if (b >= 1024L * 1024L * 1024L) return String.format(Locale.US, "%.1f GB", b / (1024.0 * 1024.0 * 1024.0));
+    if (b >= 1024L * 1024L) return String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0));
+    return String.format(Locale.US, "%d KB", Math.round(b / 1024.0));
+  }
+
+  static String formatProgress(long done, long total) {
+    long d = Math.max(0L, done);
+    if (total > 0) {
+      int pct = d >= total ? 100 : (int) Math.min(99L, Math.round((d * 100.0) / total));
+      String span;
+      if (total >= 1024L * 1024L * 1024L) {
+        double div = 1024.0 * 1024.0 * 1024.0;
+        span = String.format(Locale.US, "%.1f / %.1f GB", d / div, total / div);
+      } else if (total >= 1024L * 1024L) {
+        double div = 1024.0 * 1024.0;
+        span = String.format(Locale.US, "%.1f / %.1f MB", d / div, total / div);
+      } else {
+        span = String.format(Locale.US, "%d / %d KB", Math.round(d / 1024.0), Math.max(1L, Math.round(total / 1024.0)));
+      }
+      return t("正在存到手机 ", "Saving to phone ") + pct + "% · " + span;
+    }
+    return t("正在存到手机 · 已下 ", "Saving to phone · ") + formatSize(d);
+  }
   // 同一个目录里已经存好的一条
   private static final class Row { final Uri uri; final String name; final long size; Row(Uri u, String n, long s) { uri = u; name = n; size = s; } }
+
+  // 是否为空或通用二进制 MIME，需要进一步用响应头或扩展名细化
+  static boolean isGenericMime(String m) {
+    if (m == null) return true;
+    String s = m.trim().toLowerCase(Locale.ROOT);
+    return s.isEmpty() || s.equals("application/octet-stream") || s.equals("*/*");
+  }
+
+  // 按文件名扩展名兜底推断常见图片/视频 MIME，避免视频误落入 Download/
+  static String mimeFromName(String name) {
+    if (name == null) return "";
+    int dot = name.lastIndexOf('.');
+    if (dot < 0 || dot == name.length() - 1) return "";
+    String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    switch (ext) {
+      case "mp4": return "video/mp4";
+      case "mov": return "video/quicktime";
+      case "m4v": return "video/x-m4v";
+      case "webm": return "video/webm";
+      case "png": return "image/png";
+      case "jpg": case "jpeg": return "image/jpeg";
+      case "webp": return "image/webp";
+      case "gif": return "image/gif";
+      default:
+        String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return mapped != null ? mapped : "";
+    }
+  }
+
+  private static String pathOf(ContentResolver cr, Uri item) {
+    try (Cursor cur = cr.query(item, new String[] { MediaStore.MediaColumns.DATA }, null, null, null)) {
+      if (cur != null && cur.moveToNext() && cur.getString(0) != null) return cur.getString(0);
+    } catch (Exception ignored) { }
+    return "";
+  }
 
   // 去掉系统给重名文件编的「 (1)」：同一个名字的一家
   static String family(String name) { return name == null ? "" : name.replaceAll(" \\(\\d+\\)(\\.[^.]*)?$", "$1").toLowerCase(Locale.ROOT); }
@@ -128,17 +191,18 @@ final class Saver {
     byte[] data = null;
     InputStream in = null;
     HttpURLConnection c = null;
-    String type = mime == null ? "" : mime;
+    String type = mime == null ? "" : mime.split(";")[0].trim();
     String disposition = null;
     if (url.startsWith("data:")) {
       int comma = url.indexOf(',');
       if (comma < 0) throw new IllegalArgumentException("bad data url");
       String head = url.substring(5, comma), body = url.substring(comma + 1);
-      if (type.isEmpty()) type = head.split(";")[0];
+      if (isGenericMime(type)) type = head.split(";")[0].trim();
       data = head.endsWith(";base64") ? Base64.decode(body, Base64.DEFAULT) : percentBytes(body);
       if (data.length > MAX) throw new IllegalStateException("too large");
     } else if (url.startsWith("https://") || url.startsWith("http://")) {
       c = (HttpURLConnection) new URL(url).openConnection();
+      c.setInstanceFollowRedirects(false);
       c.setConnectTimeout(15000);
       c.setReadTimeout(120000);
       if (ours) {
@@ -148,7 +212,7 @@ final class Saver {
       }
       int code = c.getResponseCode();
       if (code < 200 || code >= 300) { c.disconnect(); throw new IllegalStateException("HTTP " + code); }
-      if (type.isEmpty() && c.getContentType() != null) type = c.getContentType().split(";")[0].trim();
+      if (isGenericMime(type) && c.getContentType() != null) type = c.getContentType().split(";")[0].trim();
       disposition = c.getHeaderField("Content-Disposition");
       in = c.getInputStream();
     } else {
@@ -157,6 +221,10 @@ final class Saver {
     try {
       if (type.isEmpty()) type = "application/octet-stream";
       String name = (wantName != null && !wantName.trim().isEmpty()) ? wantName.trim() : pickName(url, disposition, type);
+      if (isGenericMime(type)) {
+        String byExt = mimeFromName(name);
+        if (!byExt.isEmpty()) type = byExt;
+      }
       name = name.replaceAll("[/\\\\:*?\"<>|]", "_");
       if (!dir.exists()) dir.mkdirs();
       File outFile = new File(dir, System.currentTimeMillis() + "-" + name);
@@ -197,19 +265,24 @@ final class Saver {
   // ours：这个地址是不是配过对的那台电脑（同源才带凭据、才认指纹）。
   // 图片进相册「Pictures/CatBox」，视频进相册「Movies/CatBox」（发布用的 App 都从相册里挑视频），别的进「下载」；网上下的边下边写，不整个读进内存，大视频也存得下
   static Saved save(Context ctx, String url, String mime, String disposition, boolean ours, String pin) throws Exception {
+    return save(ctx, url, mime, disposition, ours, pin, null);
+  }
+
+  static Saved save(Context ctx, String url, String mime, String disposition, boolean ours, String pin, Progress cb) throws Exception {
     byte[] data = null;
     InputStream in = null;
     HttpURLConnection c = null;
-    String type = mime == null ? "" : mime;
+    String type = mime == null ? "" : mime.split(";")[0].trim();
     if (url.startsWith("data:")) {
       int comma = url.indexOf(',');
       if (comma < 0) throw new IllegalArgumentException("bad data url");
       String head = url.substring(5, comma), body = url.substring(comma + 1);
-      if (type.isEmpty()) type = head.split(";")[0];
+      if (isGenericMime(type)) type = head.split(";")[0].trim();
       data = head.endsWith(";base64") ? Base64.decode(body, Base64.DEFAULT) : percentBytes(body);
       if (data.length > MAX) throw new IllegalStateException("too large");
     } else if (url.startsWith("https://") || url.startsWith("http://")) {
       c = (HttpURLConnection) new URL(url).openConnection();
+      c.setInstanceFollowRedirects(false);
       c.setConnectTimeout(15000);
       c.setReadTimeout(120000);
       if (ours) {
@@ -219,7 +292,7 @@ final class Saver {
       }
       int code = c.getResponseCode();
       if (code < 200 || code >= 300) { c.disconnect(); throw new IllegalStateException("HTTP " + code); }
-      if (type.isEmpty() && c.getContentType() != null) type = c.getContentType().split(";")[0].trim();
+      if (isGenericMime(type) && c.getContentType() != null) type = c.getContentType().split(";")[0].trim();
       if (disposition == null || disposition.isEmpty()) disposition = c.getHeaderField("Content-Disposition");
       in = c.getInputStream();
     } else {
@@ -228,16 +301,22 @@ final class Saver {
     try {
       if (type.isEmpty()) type = "application/octet-stream";
       String name = pickName(url, disposition, type);
+      if (isGenericMime(type)) {
+        String byExt = mimeFromName(name);
+        if (!byExt.isEmpty()) type = byExt;
+      }
       boolean image = type.startsWith("image/"), video = type.startsWith("video/");
       String relPath = image ? Environment.DIRECTORY_PICTURES + "/CatBox" : video ? Environment.DIRECTORY_MOVIES + "/CatBox" : Environment.DIRECTORY_DOWNLOADS;
       ContentResolver cr = ctx.getContentResolver();
       Uri where = image ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         : video ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         : MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+      long now = System.currentTimeMillis();
       ContentValues v = new ContentValues();
       v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
       v.put(MediaStore.MediaColumns.MIME_TYPE, type);
       v.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+      if (image || video) v.put(MediaStore.MediaColumns.DATE_TAKEN, now);
       v.put(MediaStore.MediaColumns.IS_PENDING, 1);
       Uri item = cr.insert(where, v);
       if (item == null) throw new IllegalStateException("insert failed");
@@ -245,11 +324,35 @@ final class Saver {
       String source = video ? sourceOf(url) : "";
       SharedPreferences from = ctx.getSharedPreferences("saved-films", Context.MODE_PRIVATE);
       try {
+        if (cb != null) cb.onProgress(0, want);
+        long lastAt = System.nanoTime(), lastDone = 0;
+        int lastPct = 0;
         try (OutputStream out = cr.openOutputStream(item)) {
-          if (data != null) { out.write(data); total = data.length; }
-          else { byte[] buf = new byte[256 * 1024]; for (int n; (n = in.read(buf)) > 0; total += n) out.write(buf, 0, n); }
+          if (data != null) {
+            out.write(data);
+            total = data.length;
+          } else {
+            byte[] buf = new byte[256 * 1024];
+            for (int n; (n = in.read(buf)) > 0; ) {
+              out.write(buf, 0, n);
+              total += n;
+              if (cb != null) {
+                long nowNs = System.nanoTime();
+                int pct = want > 0 ? (int) Math.min(100L, (total * 100L) / want) : -1;
+                boolean pctStep = want > 0 && pct - lastPct >= 2;
+                boolean timeStep = (nowNs - lastAt) >= 200_000_000L;
+                if (pctStep || timeStep) {
+                  lastAt = nowNs;
+                  lastDone = total;
+                  if (pct >= 0) lastPct = pct;
+                  cb.onProgress(total, want);
+                }
+              }
+            }
+          }
         }
         if (want >= 0 && total != want) throw new IllegalStateException("incomplete");
+        if (cb != null && total != lastDone) cb.onProgress(total, want);
       } catch (Exception e) { cr.delete(item, null, null); throw e; }
       List<Row> rows = siblings(cr, where, nameOf(cr, item, name), relPath);
       // 手机里已经有内容一样的：不另存一份
@@ -260,6 +363,7 @@ final class Saver {
       }
       ContentValues done = new ContentValues();
       done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+      if (image || video) done.put(MediaStore.MediaColumns.DATE_TAKEN, now);
       cr.update(item, done, null, null);
       // 新的存完了才处理旧的：只有同一个来源重新导出的成片换掉上一版，别的同名都留着（系统编「 (1)」）
       String last = source.isEmpty() ? "" : from.getString(source, "");
@@ -272,6 +376,15 @@ final class Saver {
           }
         } catch (Exception ignored) { /* 删不掉旧的、改不了名：两份都留着 */ }
       }
+      // 主动通知媒体库并按需触发扫描，缩短相册（如 Google Photos）识别延迟
+      try {
+        cr.notifyChange(item, null);
+        cr.notifyChange(where, null);
+        if (image || video) {
+          String filePath = pathOf(cr, item);
+          if (!filePath.isEmpty()) MediaScannerConnection.scanFile(ctx, new String[] { filePath }, new String[] { type }, null);
+        }
+      } catch (Exception ignored) { }
       if (!source.isEmpty()) from.edit().putString(source, ContentUris.parseId(item) + " " + total).apply();
       return new Saved(nameOf(cr, item, name), image, video, false);
     } finally {

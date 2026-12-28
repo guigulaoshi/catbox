@@ -58,6 +58,24 @@ test('swarm it!：开子对话、平均分、跟父对话同一个模型、段�
     // 没选可执行的：报错，不开对话
     const r3 = await post('/api/dev/todos/swarm', { id: 'catbox', items: [], n: 2 });
     assert.ok(r3.error);
+    // 并发 swarm 同一批待办：只有一个成功开子对话，另一个返回 400 不留空子对话
+    await writeFile(file, JSON.stringify({ items: [item('t_8', '八'), item('t_9', '九')] }));
+    const beforeCount = (await box.tree.nodes()).filter(x => x.parent === 'catbox').length;
+    const reqSwarm = () => fetch(base + '/api/dev/todos/swarm', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id: 'catbox', items: [{ owner: 'catbox', id: 't_8' }, { owner: 'catbox', id: 't_9' }], n: 2 }) }).then(async res => ({ status: res.status, body: await res.json() }));
+    const [c1, c2] = await Promise.all([reqSwarm(), reqSwarm()]);
+    const rejected = [c1, c2].filter(x => x.status === 400);
+    assert.equal(rejected.length, 1, '并发请求中后到的直接 400 拒绝');
+    assert.equal((await box.tree.nodes()).filter(x => x.parent === 'catbox').length, beforeCount + 2, '只建了一组 2 个子对话，没留空子对话');
+
+    // mutateTodo status=doing 校验：待议抛 400，已被别的对话 doing 抛 409
+    await writeFile(file, JSON.stringify({ items: [item('t_tri', '待拍板', { kind: 'triage' }), item('t_do', '普通活')] }));
+    const rTri = await fetch(base + '/api/dev/todos', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id: 'catbox', from: 'catbox', action: 'status', itemId: 't_tri', status: 'doing' }) });
+    assert.equal(rTri.status, 400);
+    const otherKid = r.chats[0];
+    const rOk = await fetch(base + '/api/dev/todos', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id: 'catbox', from: 'catbox', action: 'status', itemId: 't_do', status: 'doing' }) });
+    assert.equal(rOk.status, 200);
+    const rConflict = await fetch(base + '/api/dev/todos', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id: 'catbox', from: otherKid, action: 'status', itemId: 't_do', status: 'doing' }) });
+    assert.equal(rConflict.status, 409);
   } finally {
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

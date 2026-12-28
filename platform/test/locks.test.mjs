@@ -11,7 +11,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { busyInBackground, waitingOf } from '../core/waiting.mjs';
@@ -366,14 +366,19 @@ test('锁：一次要几样的排在前面等久了，后来只要其中一样�
   locks.close();
 });
 
-test('排过队的带着票号回来（主服务重启，排队的记录没了）：这段对话这时拿着别的也接着排，不当新申的拒绝', async () => {
+test('带票号续排：只放行同对话另一进程续排同一资源；同进程或同对话申新资源无论是否带票号都拒绝', async () => {
   const make = () => createLocks({ ...fake(), alive: () => true }), locks = make(), other = make();
-  await other.take({ name: 'chrome', chat: 'b', pid: 9 });
-  const { ticket } = await other.take({ name: 'chrome', chat: 'a', pid: 2 });   // 先排上的
-  await locks.take({ name: 'chrome', chat: 'b', pid: 9 }); await locks.take({ name: 'windows', chat: 'a', pid: 1 });
-  const again = await locks.take({ name: 'chrome', chat: 'a', pid: 2, ticket });
-  assert.deepEqual([again.ok, again.ahead], [false, 1]);
-  await assert.rejects(async () => locks.take({ name: 'chrome', chat: 'a', pid: 3 }), /已持有/, '新申的照样拒绝');
+  await other.take({ name: 'windows', chat: 'a', pid: 1 });
+  const { ticket } = await other.take({ name: 'windows', chat: 'a', pid: 2 });   // 先排上的同对话另一进程
+  await locks.take({ name: 'windows', chat: 'a', pid: 1 });
+  // 同对话另一进程带 ticket 续排同一资源（extra.length === 0）：放行排队
+  const sameRes = await locks.take({ name: 'windows', chat: 'a', pid: 2, ticket });
+  assert.deepEqual([sameRes.ok, sameRes.ahead], [false, 1]);
+  // 同对话已持 windows，带 ticket 申新资源 chrome（!hold && extra.length）：拒绝
+  await assert.rejects(() => locks.take({ name: 'chrome', chat: 'a', pid: 2, ticket }), /已持有/);
+  // 同进程 pid=1 已持 windows，带 ticket 申同一资源或新资源：一律拒绝
+  await assert.rejects(() => locks.take({ name: 'windows', chat: 'a', pid: 1, ticket }), /已持有/);
+  await assert.rejects(() => locks.take({ name: 'chrome', chat: 'a', pid: 1, ticket }), /已持有/);
   locks.close(); other.close();
 });
 
@@ -409,5 +414,36 @@ test('主服务重启：谁占着照旧认（进程没了的放掉），排队�
     down = false;
     locks.give({ name: 'adb:x', ticket: x.ticket });
     assert.equal((await phone)?.ok, true);
+  } finally { locks.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('locks.json 不持久化 asking，重启恢复历史遗留 asking: true 时自动清理并可正常过期释放', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-locks-ask-')), file = path.join(dir, 'locks.json');
+  const c = fake();
+  const busyGate = Promise.withResolvers();
+  let busyCalls = 0;
+  let locks = createLocks({ ...c, alive: () => true, file, idleMs: 1000, holdMs: 60000, chatBusy: async () => { busyCalls++; return busyGate.promise; } });
+  try {
+    const got = await locks.take({ name: 'adb:p1', chat: 'a', pid: 1, hold: true });
+    assert.equal(got.ok, true);
+    c.add(1500);
+    c.tick();
+    assert.equal(busyCalls, 1, '触发一次 chatBusy 探测');
+    // 探测挂起期间，磁盘文件不得包含 asking 字段
+    const rawWhileAsking = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal('asking' in rawWhileAsking.entries[0], false, 'asking 仅存内存，不落盘');
+    locks.close();
+
+    // 模拟历史版本遗留的 asking: true 落盘文件
+    rawWhileAsking.entries[0].asking = true;
+    await writeFile(file, JSON.stringify(rawWhileAsking));
+    let busyCalls2 = 0;
+    locks = createLocks({ ...c, alive: () => true, file, idleMs: 1000, holdMs: 60000, chatBusy: async () => { busyCalls2++; return false; } });
+    const cleaned = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal('asking' in cleaned.entries[0], false, '恢复时清理遗留 asking 字段');
+    c.tick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(busyCalls2, 1, '清理后可正常触发 chatBusy');
+    assert.deepEqual(locks.list(), [], '空闲后正常过期释放');
   } finally { locks.close(); await rm(dir, { recursive: true, force: true }); }
 });

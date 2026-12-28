@@ -155,7 +155,7 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     return false;
   }
   async function reopen(id, handed, { bg = false, label = '', say = '', turn = nextTurn(id), onFail = null } = {}) {
-    const superseded = () => !handed && turns.get(id) !== turn;
+    const superseded = () => turns.get(id) !== turn;
     if (superseded()) return { held: false, dropped: true };
     const r = await chat.term('close', { method: 'POST', id, body: { whenFree: true, whenIdle: true, ...(label ? { label } : {}) } }).catch(() => null);
     const res = await r?.json?.().catch(() => null);
@@ -182,7 +182,9 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (superseded()) return { held: false, dropped: true };
     if (!ok.ok) { const e = new Error(ok.error || `开不起来（${ok.status}）`); e.status = ok.status; throw e; }
     if (handed) await edit.doneHandoff(id);
+    if (superseded()) return { held: false, dropped: true };
     const said = say ? await sayAfterLimit(id, say) : false;
+    if (superseded()) return { held: false, dropped: true };
     onUsageChange?.('models');
     return { held: false, said };
   }
@@ -448,7 +450,25 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     if (p === '/api/chat/model' && req.method === 'POST') return answer(j => choose(String(j.id || ''), { agent: String(j.agent || ''), model: String(j.model || ''), effort: String(j.effort || '') }));
     return false;
   }
-  // 对话换了编号：等着换的 Agent 不跟着搬（对话空着才能移动，这时不会有），留下的旧记号清掉
-  const forget = ids => { for (const id of ids) dropHold(id); };
+  // 对话换了编号或彻底删除：先递增 turn 作废进行中的切换，再把内存和落盘里的旧记号一并清掉
+  const forget = async ids => {
+    const drop = new Set(ids || []);
+    if (!drop.size) return;
+    let changed = false;
+    for (const id of drop) {
+      nextTurn(id);
+      if (holding.has(id)) { clearTimeout(holding.get(id)); holding.delete(id); }
+      if (pendingMoves.has(id)) { clearTimeout(pendingMoves.get(id).timer); pendingMoves.delete(id); changed = true; }
+    }
+    if (changed) { await savePending(); return; }
+    if (!pendingFile) return;
+    await (saving = saving.then(async () => {
+      const saved = await readJson(pendingFile, null);
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return;
+      let hit = false;
+      for (const id of drop) if (Object.prototype.hasOwnProperty.call(saved, id)) { delete saved[id]; hit = true; }
+      if (hit) await writeJson(pendingFile, saved);
+    }).catch(e => console.error(`等着换的 Agent 没清掉：${e.message || e}`)));
+  };
   return { forget, move, resume, retune, choose, catalog, current, handle, usage, bindLimits };
 }

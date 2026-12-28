@@ -269,7 +269,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
       await writeJson(file, out);
       last = out;
       return out;
-    })().then(v => { failedAt = 0; return v; }, e => { failedAt = now(); console.error(`存储清点没成：${e.message || e}`); throw e; }).finally(() => { running = null; if (!signal.aborted) onChange?.(); });
+    })().then(v => { failedAt = 0; if (!signal.aborted) onChange?.(); return v; }, e => { failedAt = now(); console.error(`存储清点没成：${e.message || e}`); throw e; }).finally(() => { running = null; });
     return running;
   }
   // 上次数完以后对话归档、移动、改名了：没了的对话那一段、已经不在的条目不再列（点不动的东西不摆着），名字用现在的

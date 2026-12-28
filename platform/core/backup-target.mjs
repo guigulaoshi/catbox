@@ -10,6 +10,7 @@ import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
+import { strayNetPath } from '../lib/portable.mjs';
 
 export const KINDS = ['drive', 'folder', 'timemachine', 'none'];
 export const DRIVE_REPO = 'rclone:cbdrive:CatBox/snapshots';
@@ -44,6 +45,7 @@ export const expandHome = f => { const v = String(f || '').trim(); return /^~(?=
 export async function checkFolder(folder, root) {
   const f = expandHome(folder);
   if (!f || !path.isAbsolute(f)) return '要写完整的文件夹路径';
+  if (strayNetPath(f)) return '不能选网络路径';
   let st; try { st = statSync(f); } catch { return '这个文件夹不存在'; }
   if (!st.isDirectory()) return '这不是文件夹';
   if (await access(f, constants.W_OK).then(() => false, () => true)) return '这个文件夹写不进去';

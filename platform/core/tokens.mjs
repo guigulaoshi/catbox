@@ -1050,11 +1050,13 @@ export function createTokens({
     return true;
   }
 
-  // 对话换了编号：用量跟着走，不当成新来源再数一遍。彻底删掉的对话映射到 _other，总量不变、编号不留
+  // 对话换了编号：用量跟着走，不当成新来源再数一遍。彻底删掉的对话映射到 _other，总量不变、编号和路径不留
   async function remap(map) {
     while (scanning) await scanning.catch(() => {});
     const pairs = Object.entries(map || {}).filter(([a, b]) => a && b && a !== b);
     if (!pairs.length || !existsSync(dbFile)) return;
+    const moves = pairs.filter(([, to]) => to !== '_other');
+    const wipes = pairs.filter(([, to]) => to === '_other').map(([from]) => from);
     const conn = openDb(), ts = now();
     conn.exec('BEGIN IMMEDIATE');
     try {
@@ -1068,16 +1070,51 @@ export function createTokens({
         conn.prepare('DELETE FROM token_daily WHERE talk_id = ?').run(from);
         for (const d of days) addDailyDelta(conn, d.day, to, d.agent, { input: d.input_tokens, cacheRead: d.cache_read_tokens, cacheWrite: d.cache_write_tokens, output: d.output_tokens, total: d.total_tokens, turns: d.turns }, ts);
       };
-      pairs.forEach(([from], i) => step(from, `\u0001${i}`));
-      pairs.forEach(([, to], i) => step(`\u0001${i}`, to));
+      moves.forEach(([from], i) => step(from, `\u0001${i}`));
+      moves.forEach(([, to], i) => step(`\u0001${i}`, to));
+      if (wipes.length) {
+        const upAnon = conn.prepare(`
+          INSERT INTO token_sources (source_key, talk_id, agent, native_id, file_path, byte_offset, mtime_ms, file_size, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, total_tokens, turns, updated_at)
+          VALUES (?, '_other', ?, '_wiped', '', 0, 0, 0, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(source_key) DO UPDATE SET
+            input_tokens = input_tokens + excluded.input_tokens,
+            cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+            cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+            output_tokens = output_tokens + excluded.output_tokens,
+            total_tokens = total_tokens + excluded.total_tokens,
+            turns = turns + excluded.turns,
+            updated_at = excluded.updated_at
+        `);
+        for (const from of wipes) {
+          const srcs = conn.prepare(`
+            SELECT agent,
+              SUM(input_tokens) AS inp, SUM(cache_read_tokens) AS cr, SUM(cache_write_tokens) AS cw,
+              SUM(output_tokens) AS out, SUM(total_tokens) AS tot, SUM(turns) AS turns
+            FROM token_sources WHERE talk_id = ? GROUP BY agent
+          `).all(from);
+          for (const s of srcs) {
+            upAnon.run(`_other|${s.agent}|_wiped`, s.agent, Number(s.inp || 0), Number(s.cr || 0), Number(s.cw || 0), Number(s.out || 0), Number(s.tot || 0), Number(s.turns || 0), ts);
+          }
+          conn.prepare('DELETE FROM token_sources WHERE talk_id = ?').run(from);
+          conn.prepare('DELETE FROM token_claude_msgs WHERE talk_id = ?').run(from);
+          const days = conn.prepare('SELECT * FROM token_daily WHERE talk_id = ?').all(from);
+          conn.prepare('DELETE FROM token_daily WHERE talk_id = ?').run(from);
+          for (const d of days) addDailyDelta(conn, d.day, '_other', d.agent, { input: d.input_tokens, cacheRead: d.cache_read_tokens, cacheWrite: d.cache_write_tokens, output: d.output_tokens, total: d.total_tokens, turns: d.turns }, ts);
+        }
+      }
       conn.exec('COMMIT');
     } catch (e) { conn.exec('ROLLBACK'); throw e; }
+    if (wipes.length) {
+      try { conn.exec('PRAGMA wal_checkpoint(TRUNCATE)'); conn.exec('VACUUM'); conn.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* 整理失败不影响已提交的数据 */ }
+    }
     cachedSummary = null; lastScan = 0;
   }
+  const forget = ids => remap(Object.fromEntries((ids || []).filter(Boolean).map(id => [id, '_other'])));
 
   return {
     scan,
     remap,
+    forget,
     async summary() {
       if (cachedSummary) {
         if (now() - lastScan >= refreshMs && !scanning) void scan(false).catch(() => {});

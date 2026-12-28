@@ -24,7 +24,7 @@ test('入口没有静态 import；太老的 Node 只说要升级', () => {
 
 const unix = process.platform !== 'win32';
 
-test('数据目录写不进去：装和起服务都说清楚', { skip: !unix || process.getuid?.() === 0 }, t => {
+test('数据目录写不进去：装和起服务都说清楚', { skip: (!unix || process.getuid?.() === 0) && 'Windows 上改权限拦不住写或当前是 root' }, t => {
   const home = path.join(temp(t), '只读 数据');
   mkdirSync(home);
   chmodSync(home, 0o500);
@@ -36,7 +36,7 @@ test('数据目录写不进去：装和起服务都说清楚', { skip: !unix || 
   } } finally { chmodSync(home, 0o700); }   // 放回写权限，临时目录才删得掉
 });
 
-test('git 找得到但跑不起来（没装命令行工具的占位）算没装', { skip: !unix }, t => {
+test('git 找得到但跑不起来（没装命令行工具的占位）算没装', { skip: !unix && '假 git 是 shell 脚本，Windows 上不适用' }, t => {
   const home = temp(t), bin = path.join(home, '.local', 'bin');
   mkdirSync(bin, { recursive: true });
   writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -45,7 +45,7 @@ test('git 找得到但跑不起来（没装命令行工具的占位）算没装'
 });
 
 // 沙盒里起不了 ps（setuid 程序）：查进程表按没拿到算，不抛错
-test('不许起 ps 时进程表给空', { skip: process.platform !== 'darwin' }, t => {
+test('不许起 ps 时进程表给空', { skip: process.platform !== 'darwin' && '只在 macOS 上用 ps 查进程' }, t => {
   const code = `import(${JSON.stringify(pathToFileURL(path.join(plat, 'lib', 'os.mjs')).href)}).then(m => m.processRows()).then(r => console.log('rows', r.length))`;
   const r = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', process.execPath, '-e', code], { encoding: 'utf8' });
   if (/sandbox_apply/.test(r.stderr || '')) return t.skip('这里不能再套一层沙盒');

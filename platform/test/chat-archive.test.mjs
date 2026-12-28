@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ test('对话档案：按月追加、去重、贴的文件一起存', async () =>
     await mkdir(path.dirname(pic), { recursive: true });
     await writeFile(pic, 'PNG');
     const nov = Date.parse('2026-11-20T10:00:00'), dec = Date.parse('2026-12-02T10:00:00');
-    const a = createArchive({ dir });
+    const a = createArchive({ dir, uploadsDir: path.join(root, 'uploads') });
     const items = [
       { k: 'me', text: `看这个（贴了一张图：${pic}）`, at: nov },
       { k: 'ai', text: '好的', at: nov + 1 },
@@ -110,7 +110,7 @@ test('对话档案：同一时刻的几条不互相顶掉、不越记越多，�
     const old = JSON.stringify({ key: 'me|1', h: 'h', seg: 'claude:n0', agent: 'claude', k: 'me', at: 1, text: '旧的' });
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, `${old}\n${old}\n${old}\n`);
-    const a = createArchive({ dir });
+    const a = createArchive({ dir, uploadsDir: path.join(root, 'uploads') });
     const items = [{ k: 'ai', text: '第一条', at }, { k: 'ai', text: '第二条', at }, { k: 'ai', text: '第三条', at }];
     assert.equal(await a.append('x', items, { agent: 'claude', native: 'n1' }), 3);
     for (let i = 0; i < 5; i++) assert.equal(await a.append('x', items, { agent: 'claude', native: 'n1' }), 0, '没变的不再记');
@@ -124,18 +124,58 @@ test('对话档案：同一时刻的几条不互相顶掉、不越记越多，�
   }
 });
 
-test('对话档案：贴文件只拷上传目录或本对话目录内的，不拷任意磁盘文件', async () => {
+test('对话档案：贴文件只拷指定 uploadsDir 或本对话目录内的普通文件，拒绝别处 uploads、符号链接和密钥文件', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'arch-keep-'));
   try {
     const dir = path.join(root, 'archive'), home = path.join(root, 'chat'), uploads = path.join(root, 'uploads');
-    const secret = path.join(root, 'secret.txt'), okUp = path.join(uploads, 'a.txt'), okOwn = path.join(home, 'b.txt');
-    await mkdir(home, { recursive: true }); await mkdir(uploads, { recursive: true });
-    await writeFile(secret, 'TOPSECRET'); await writeFile(okUp, 'UP'); await writeFile(okOwn, 'OWN');
-    const a = createArchive({ dir }), at = Date.parse('2026-12-03T10:00:00');
-    await a.append('c1', [{ k: 'me', at, text: `看\n（贴了一个文件：${secret}）\n（贴了一个文件：${okUp}）\n（贴了一个文件：${okOwn}）` }], { home });
+    const fakeUploads = path.join(root, 'other', 'uploads');
+    const secret = path.join(root, 'secret.txt'), fakeUp = path.join(fakeUploads, 'fake.txt');
+    const okUp = path.join(uploads, 'a.txt'), okOwn = path.join(home, 'b.txt');
+    const localFile = path.join(home, '.local', 'cache.txt');
+    const envFile = path.join(home, '.env'), tokenFile = path.join(home, 'tokens.json'), pemFile = path.join(home, 'priv.pem');
+    const symFile = path.join(home, 'link.txt'), symUp = path.join(uploads, 'up-link.txt');
+    await mkdir(home, { recursive: true });
+    await mkdir(uploads, { recursive: true });
+    await mkdir(fakeUploads, { recursive: true });
+    await mkdir(path.dirname(localFile), { recursive: true });
+    await writeFile(secret, 'TOPSECRET');
+    await writeFile(fakeUp, 'FAKEUP');
+    await writeFile(okUp, 'UP');
+    await writeFile(okOwn, 'OWN');
+    await writeFile(localFile, 'LOCAL');
+    await writeFile(envFile, 'SECRET=1');
+    await writeFile(tokenFile, '{"token":"x"}');
+    await writeFile(pemFile, '-----BEGIN ' + 'PRIVATE KEY-----');
+    await symlink(secret, symFile);
+    await symlink(secret, symUp);
+    const a = createArchive({ dir, uploadsDir: uploads }), at = Date.parse('2026-12-03T10:00:00');
+    await a.append('c1', [{
+      k: 'me',
+      at,
+      text: [
+        '看',
+        `（贴了一个文件：${secret}）`,
+        `（贴了一个文件：${fakeUp}）`,
+        `（贴了一个文件：${okUp}）`,
+        `（贴了一个文件：${okOwn}）`,
+        `（贴了一个文件：${localFile}）`,
+        `（贴了一个文件：${envFile}）`,
+        `（贴了一个文件：${tokenFile}）`,
+        `（贴了一个文件：${pemFile}）`,
+        `（贴了一个文件：${symFile}）`,
+        `（贴了一个文件：${symUp}）`,
+      ].join('\n'),
+    }], { home });
     const filesDir = path.join(home, '.catbox', 'history', '2026-12', 'files');
     assert.equal(existsSync(path.join(filesDir, 'secret.txt')), false, '目录外文件不得拷进归档');
-    assert.equal(existsSync(path.join(filesDir, 'a.txt')), true, 'uploads 里的文件正常归档');
-    assert.equal(existsSync(path.join(filesDir, 'b.txt')), true, '本对话目录里的文件正常归档');
+    assert.equal(existsSync(path.join(filesDir, 'fake.txt')), false, '非平台 uploadsDir 下同名 uploads 目录不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, 'cache.txt')), false, '对话内 .local/ 不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, '.env')), false, '对话内 .env 不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, 'tokens.json')), false, '对话内 tokens.json 不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, 'priv.pem')), false, '对话内密钥文件不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, 'link.txt')), false, '对话内符号链接不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, 'up-link.txt')), false, 'uploadsDir 内符号链接不得拷进归档');
+    assert.equal(existsSync(path.join(filesDir, 'a.txt')), true, 'uploadsDir 里的普通文件正常归档');
+    assert.equal(existsSync(path.join(filesDir, 'b.txt')), true, '本对话目录里的普通文件正常归档');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

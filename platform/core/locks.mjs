@@ -38,6 +38,7 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
   const holders = new Map();    // name → entry（一次锁多个资源时，这些资源指向同一 entry）
   let queue = [];               // 全局 FIFO 等待队列：[{ ticket, names, chat, what, pid, at, seen }]
   const wakers = new Set();     // 等着的 take 请求：有变化就叫醒它们再看一眼
+  const asking = new Set();     // 正在查 chatBusy 的 hold ticket（仅内存态，不落盘）
   let ticker = null;
   const changed = () => { save(); for (const w of [...wakers]) w(); onChange?.(); };
   let saved = '';
@@ -51,6 +52,7 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
   const live = e => !!e && ((e.hold && e.since) || !e.pid || alive(e.pid));   // 按对话占的不看进程：每条命令一个进程，跑完就没了
   const ownHold = (n, chat) => { const h = holders.get(n); return !!(h?.hold && chat && h.chat === chat); };
   const releaseTicket = ticket => {
+    asking.delete(ticket);
     let hit = false;
     for (const [n, h] of [...holders]) if (h.ticket === ticket) {
       // 这段对话自己的脚本用完了：还给它原来占着的，不让别人插进来
@@ -99,10 +101,10 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
       if (!h.hold) continue;
       const quiet = now() - h.seen;
       if (quiet > holdMs) { if (releaseTicket(h.ticket)) { settle(); changed(); } continue; }
-      if (quiet <= idleMs || h.asking) continue;
-      h.asking = true;
+      if (quiet <= idleMs || asking.has(h.ticket)) continue;
+      asking.add(h.ticket);
       void Promise.resolve(chatBusy(h.chat)).catch(() => true).then(busy => {
-        h.asking = false;
+        asking.delete(h.ticket);
         if (!busy && now() - h.seen > idleMs && releaseTicket(h.ticket)) { settle(); changed(); }
       });
     }
@@ -133,8 +135,8 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
       // 防死锁：拿着一把再申另一把，拒绝。认对话，没报对话的认进程；同一个进程连同一样东西也不许再申（自己等自己）
       const mineHeld = [...new Set(holders.values())].filter(h => !h.hold && (chat ? h.chat === chat : pid > 0 && !h.chat && h.pid === pid));
       const other = mineHeld.flatMap(h => h.names), extra = names.filter(n => !other.includes(n));
-      // 带着票号来的是排过队的（主服务重启、电脑睡过，排队的记录没了）：接着排，不当新申的
-      if (!ticket && mineHeld.length && ((!hold && extra.length) || (pid > 0 && mineHeld.some(h => h.pid === pid)))) {
+      // 同进程已持锁（无论是否带 ticket）或同对话已持其他锁再申新资源（!hold && extra.length）一律拒绝；只放行同对话另一进程续排同一资源（extra.length === 0）
+      if (mineHeld.length && ((!hold && extra.length) || (pid > 0 && mineHeld.some(h => h.pid === pid)))) {
         if (moved) changed();
         throw new Error(refusal(mineHeld, extra));
       }
@@ -211,8 +213,11 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
   if (file) try {
     const was = JSON.parse(readFileSync(file, 'utf8'));
     if (was.at > Date.now() - uptime() * 1000) {
+      let cleaned = false;
+      for (const e of was.entries || []) if (e && 'asking' in e) { delete e.asking; cleaned = true; }
       for (const [n, i] of Object.entries(was.names || {})) if (was.entries[i]) holders.set(n, was.entries[i]);
-      settle(); arm();
+      if (settle() || cleaned) save();
+      arm();
     }
   } catch { /* 没记过，或记坏了 */ }
   function close() { if (ticker) { stop(ticker); ticker = null; } for (const w of [...wakers]) w(); }

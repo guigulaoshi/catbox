@@ -198,3 +198,22 @@ test('/api/voice：对方断开，转写收到停下的信号', async t => {
   cut.abort(); await assert.rejects(asked);
   await until(() => got.aborted, '停下');
 });
+
+test('边说边认：只用常驻的 Qwen，在忙就跳过（转码期间变忙也跳过），出错不回退 whisper；没装 Qwen 说明不会', async () => {
+  const ran = []; let busy = false, fail = false, busyDuringFfmpeg = false, entered = 0;
+  const make = qwen => createVoiceTranscriber({
+    findQwen3: () => (qwen ? { python: 'py', model: 'm' } : null), findWhisper: () => '/m/whisper.bin',
+    runFile: async cmd => { ran.push(cmd); if (cmd === 'ffmpeg' && busyDuringFfmpeg) busy = true; return ''; },
+    workerFactory: () => ({ transcribe: async () => { entered++; if (fail) throw new Error('boom'); return '半句'; }, busy: () => busy, close: () => {} }),
+  });
+  const v = make(true);
+  assert.deepEqual(await v.partial(Buffer.from('a'), 'audio/webm'), { text: '半句' });
+  busy = true; assert.deepEqual(await v.partial(Buffer.from('a'), 'audio/webm'), { skip: 'busy' });
+  busy = false; busyDuringFfmpeg = true; const before = entered;
+  assert.deepEqual(await v.partial(Buffer.from('a'), 'audio/webm'), { skip: 'busy' });
+  assert.equal(entered, before, '转码期间 worker 变忙：不再进 worker.transcribe');
+  busy = false; busyDuringFfmpeg = false; fail = true;
+  assert.deepEqual(await v.partial(Buffer.from('a'), 'audio/webm'), { skip: 'failed' });
+  assert.deepEqual(await make(false).partial(Buffer.from('a'), 'audio/webm'), { skip: 'none' });
+  assert.ok(!ran.includes('whisper-cli'));
+});

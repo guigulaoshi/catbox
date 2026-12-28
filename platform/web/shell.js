@@ -2192,14 +2192,17 @@ function showWaitFrame(frame, key, st) {
 // 服务型页面（本机服务地址）：先问平台它在不在跑，按需起停的顺手叫醒（等它听上，最多十几秒）；还不在就换成平台等待页（写出哪个服务没在跑、能一键启动，服务起来自己换回），不让浏览器报错页露给用户。
 // 外壳页的 CSP 只许连本站，所以不从这里直接去探那个端口
 async function loadFrame(v, src) {
+  const seq = (v._loadSeq = (v._loadSeq || 0) + 1);
   // 模板的页：这段对话的模板要的工具（requiresTools，必须的）没装，先换成「需要工具」页（列出缺的、能装的一键装），装好它自己换回来
   if (v.needsTools && v.nodeId) {
     const r = await api(`/api/tools/missing?id=${encodeURIComponent(v.nodeId)}`).catch(() => null);
+    if (!v.isConnected || v._loadSeq !== seq) return;
     if (r?.missing?.length) { v.dataset.loading = '1'; v.addEventListener('load', () => { delete v.dataset.loading; }, { once: true }); v.src = `/raw/catbox/tabs/need/index.html?${new URLSearchParams({ id: v.nodeId, url: src, lang: curLang() })}`; return; }
   }
   if (isLocalSvcUrl(src)) {
     v.dataset.loading = '1';
     const r = await api('/api/procs/wake', { url: src, wait: 15000 }).catch(() => null);
+    if (!v.isConnected || v._loadSeq !== seq) return;
     if (!r?.up) src = waitUrl(v, src);
   }
   // 页面还没打开（手机远程连着时尤其慢）：框上先转圈，打开了收掉

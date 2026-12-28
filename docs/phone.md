@@ -33,7 +33,7 @@ The app is in this repository's [Releases](https://github.com/guigulaoshi/catbox
    ```
    If `adb` is missing it prints the command to install it. Otherwise it downloads the latest app, installs it and pairs it with this computer. The app opens already connected.
 
-To update the app later, run the same command again. Your pairing stays.
+To update the app later, check and install over the air in the phone app under **Settings › General › Mobile App**, or run `phone.mjs` again to reinstall over USB. Your pairing stays either way.
 
 One phone can use several computers: run the same command on each computer that has CatBox. The app remembers all of them; tap the computer name at the top left of the screen to switch, add or remove one. If the current computer is off, the “can’t connect” screen and the offline bar both offer **Switch computer**.
 

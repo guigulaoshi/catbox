@@ -43,6 +43,22 @@ test('导出自测：TAP 输出里挂的那条报出名字和原因，退出码 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('导出自测：--strict-skips 下缺工具或没写原因的跳过算失败，明确的平台与导出版边界放行', { skip: !existsSync(script) && '没有导出技能的脚本（独立导出的仓库）' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'test-export-'));
+  try {
+    put(path.join(dir, 'ok', 'package.json'), JSON.stringify({ name: 'ok', scripts: { test: 'node --test --test-reporter=tap --test-timeout=60000 test/a.test.mjs' } }));
+    put(path.join(dir, 'ok', 'test', 'a.test.mjs'), `${T}test('过的一条', () => {});\ntest('平台边界', { skip: 'Windows 上没有 lp，打印接口直说不支持' }, () => {});\n`);
+    const okRun = spawnSync(process.execPath, [script, '--strict-skips', dir], { encoding: 'utf8', env });
+    assert.equal(okRun.status, 0, okRun.stdout + okRun.stderr);
+
+    put(path.join(dir, 'bad', 'package.json'), JSON.stringify({ name: 'bad', scripts: { test: 'node --test --test-reporter=tap --test-timeout=60000 test/b.test.mjs' } }));
+    put(path.join(dir, 'bad', 'test', 'b.test.mjs'), `${T}test('缺工具偷懒跳了', { skip: '这台机器没有 Python' }, () => {});\n`);
+    const badRun = spawnSync(process.execPath, [script, '--strict-skips', dir], { encoding: 'utf8', env });
+    assert.equal(badRun.status, 1, badRun.stdout + badRun.stderr);
+    assert.match(badRun.stdout, /不允许的跳过：缺工具偷懒跳了（这台机器没有 Python）/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('导出自测：测试进程被杀掉（没有汇总行、也没有退出码）算挂', { skip: (!existsSync(script) && '没有导出技能的脚本（独立导出的仓库）') || (process.platform === 'win32' && 'Windows 上没有信号') }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'test-export-'));
   try {

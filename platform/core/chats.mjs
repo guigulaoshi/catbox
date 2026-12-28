@@ -110,6 +110,7 @@ export function createChats({ file, modelsFile = path.join(path.dirname(file), C
     const jobs = [[hiddenModelsFile, secret, nextSecret, nextOpen], [modelsFile, open, nextOpen, nextSecret]];
     for (const [f, was, next, other] of jobs) { const full = { ...next, ...Object.fromEntries(Object.entries(was).filter(([id]) => other[id])) }; if (!same(full, was)) await writeJson(f, full); }
     for (const [f, was, next, other] of jobs) if (Object.keys(was).some(id => other[id])) await writeJson(f, next);
+    for (const id of Object.keys(book)) back.delete(id);
   }
   const find = async id => { const n = await tree.find(id); return n ? { ...n, title: n.name, project: n.id } : null; };
 

@@ -36,11 +36,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // 这次起的服务写进日志的起点：没起来时只从这往后找原因
 const logFrom = new Map();
 const logFile = log => path.join(home, 'logs', `${log}.log`);
+const errLogFile = log => path.join(home, 'logs', `${log}.err.log`);
 // 日志里这次新写的、给人看的最后几句（堆栈和版本行去掉）
 function whyNot() {
   const out = [];
-  for (const [log, from] of logFrom) {
-    let text = ''; try { text = readFileSync(logFile(log)).subarray(from).toString('utf8'); } catch { continue; }
+  for (const [file, from] of logFrom) {
+    let buf; try { buf = readFileSync(file); } catch { continue; }
+    const text = buf.subarray(buf.length < from ? 0 : from).toString('utf8');
     const lines = text.split(/\r?\n/).filter(l => l.trim() && !/^(\s|Node\.js |node:|file:|[{}^])/.test(l)).map(l => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ''));
     const hit = lines.filter(l => /Error|没起|不能|失败|占/.test(l)).at(-1) || lines.at(-1);
     if (hit && !out.includes(hit)) out.push(hit);
@@ -49,7 +51,10 @@ function whyNot() {
 }
 
 function run(script, log) {
-  try { logFrom.set(log, statSync(logFile(log)).size); } catch { logFrom.set(log, 0); }
+  for (const file of [logFile(log), errLogFile(log)]) {
+    if (IS_WIN) logFrom.set(file, 0);
+    else try { logFrom.set(file, statSync(file).size); } catch { logFrom.set(file, 0); }
+  }
   mkdirSync(path.join(home, 'logs'), { recursive: true });
   mkdirSync(path.join(home, 'run'), { recursive: true });
   writeFileSync(path.join(home, 'run', `${log}.started`), '');
@@ -76,9 +81,9 @@ async function stop(p) {
   process.exit(1);
 }
 
-// 在对话里调、又要收对话服务（Windows）：先把自己挪到进程树外面接着做（经 PowerShell 起，同 run），这一份说一声就退出。结果记在 logs/start.log
+// 在对话里调、又要收对话服务：先把自己挪到进程树外面接着做（同 run），这一份说一声就退出。结果记在 logs/start.log
 async function leaveTree() {
-  if (!mustLeaveTree({ isWin: IS_WIN, env: process.env, cmd: process.argv[2] || '' })) return;
+  if (!mustLeaveTree({ env: process.env, cmd: process.argv[2] || '' })) return;
   // 停的那套对话服务不是调用方的上级（停试用版、测试起的另一套）：不会把自己收掉，就地做完
   const hosting = await portPids(cport).catch(() => []);
   if (!hosting.length || !underAny(await processRows().catch(() => []), process.pid, hosting)) return;

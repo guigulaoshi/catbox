@@ -25,7 +25,7 @@ test('mac-computer-use SKILL.md：文件选择框 ⌘⇧G 写明只贴目录路�
   assert.doesNotMatch(doc, /paste '\/Users\/me\/Movies\/a\.mp4'/);
 });
 
-test('mac-ax：macOS 下可正常编译运行 --help', { skip: process.platform !== 'darwin' || !hasSkill }, async () => {
+test('mac-ax：macOS 下可正常编译运行 --help', { skip: (process.platform !== 'darwin' && '只在 macOS 上跑') || (!hasSkill && '独立导出的 platform 仓库不含该技能') }, async () => {
   const bin = path.join(skillDir, 'scripts', 'mac-ax');
   const out = await new Promise((resolve, reject) => {
     execFile(bin, ['--help'], { timeout: 60000 }, (err, stdout, stderr) => {
@@ -37,7 +37,7 @@ test('mac-ax：macOS 下可正常编译运行 --help', { skip: process.platform 
 });
 
 // 只跑 pause：它不发任何鼠标键盘事件；鼠标位置从文件给，不碰真鼠标
-test('human pause：不改记下的鼠标位置；停之前或停的工夫鼠标被动过就退出 3', { skip: process.platform !== 'darwin' || !hasSkill }, async t => {
+test('human pause：不改记下的鼠标位置；停之前或停的工夫鼠标被动过就退出 3', { skip: (process.platform !== 'darwin' && '只在 macOS 上跑') || (!hasSkill && '独立导出的 platform 仓库不含该技能') }, async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'catbox-human-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const run = (cmd, args, env = {}) => new Promise(resolve => execFile(cmd, args, { timeout: 60000, env: { ...process.env, ...env } }, (err, out, stderr) => resolve({ code: err ? err.code : 0, stderr })));

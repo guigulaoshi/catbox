@@ -43,6 +43,35 @@ before(async () => {
     }
     if (u.pathname === '/image') { r.writeHead(200, { 'Content-Type': 'image/png', ...(u.searchParams.has('name') ? { 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(u.searchParams.get('name'))}` } : {}) }); return r.end(u.searchParams.get('body')); }
     if (u.pathname === '/read') { r.writeHead(200, { 'Content-Type': 'video/mp4' }); return r.end(u.searchParams.get('path')); }
+    if (u.pathname === '/octet/clip.mp4') { r.writeHead(200, { 'Content-Type': 'application/octet-stream' }); return r.end('mp4-bytes'); }
+    if (u.pathname === '/octet/photo.webp') { r.writeHead(200, { 'Content-Type': 'application/octet-stream' }); return r.end('webp-bytes'); }
+    if (u.pathname === '/typed/clip') { r.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }); return r.end('mp4-typed'); }
+    if (u.pathname === '/progress/known.mp4') {
+      const chunk = Buffer.alloc(128 * 1024, 0x41);
+      const count = 8;
+      r.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': chunk.length * count });
+      let i = 0;
+      const send = () => {
+        if (i++ < count) { r.write(chunk); setTimeout(send, 15); }
+        else r.end();
+      };
+      return send();
+    }
+    if (u.pathname === '/progress/unknown.mp4') {
+      const chunk = Buffer.alloc(64 * 1024, 0x42);
+      const count = 3;
+      r.writeHead(200, { 'Content-Type': 'video/mp4' });
+      let i = 0;
+      const send = () => {
+        if (i++ < count) { r.write(chunk); setTimeout(send, 230); }
+        else r.end();
+      };
+      return send();
+    }
+    if (u.pathname === '/redirect') {
+      r.writeHead(302, { Location: `${base}/image?body=leaked` });
+      return r.end();
+    }
     if (u.pathname === '/cut') film.cut = true;
     r.writeHead(404); r.end();
   });
@@ -93,6 +122,73 @@ test('新版下到一半断线：旧的还在，没下完的不留', { skip }, a
   assert.equal(got[2], '没存上 → film.mp4=v1');
 });
 
+test('302 重定向不自动跟随，防止携带配对 Cookie 泄露给跳转目标', { skip }, async () => {
+  const got = await save(`${base}/redirect`);
+  assert.equal(got[0], '没存上 →');
+});
+
+test('视频和图片写入 DATE_TAKEN 并主动通知媒体库与扫描；通用 MIME 按响应头和扩展名兜底进相册', { skip }, async () => {
+  const got = await save(
+    '--detail',
+    `mime=application/octet-stream ${base}/typed/clip`,
+    `mime=application/octet-stream ${base}/octet/clip.mp4`,
+    `mime= ${base}/octet/photo.webp`,
+  );
+  assert.deepEqual(got, [
+    '存了 clip.mp4 | rel=Movies/CatBox | mime=video/mp4 | taken=true | notified=2 | scanned=1',
+    '存了 clip (1).mp4 | rel=Movies/CatBox | mime=video/mp4 | taken=true | notified=2 | scanned=1',
+    '存了 photo.webp | rel=Pictures/CatBox | mime=image/webp | taken=true | notified=2 | scanned=1',
+  ]);
+});
+
+test('已知 Content-Length 时 Progress 回调递增且最终达到 total == want', { skip }, async () => {
+  const [line] = await save('--progress', `${base}/progress/known.mp4`);
+  const [head, raw] = line.split(' | ');
+  assert.equal(head, '存了 known.mp4');
+  const events = raw.split(',').map(s => s.split('/').map(Number));
+  const want = 8 * 128 * 1024;
+  assert.ok(events.length >= 3, `期望至少 3 次进度回调，实际 ${events.length}: ${raw}`);
+  assert.deepEqual(events[0], [0, want]);
+  assert.deepEqual(events.at(-1), [want, want]);
+  for (let i = 1; i < events.length; i++) {
+    assert.equal(events[i][1], want);
+    assert.ok(events[i][0] > events[i - 1][0], `已下载字节应严格递增: ${raw}`);
+    const prevPct = Math.floor((events[i - 1][0] * 100) / want);
+    const curPct = Math.floor((events[i][0] * 100) / want);
+    assert.ok(curPct >= prevPct, `百分比应单调递增: ${raw}`);
+  }
+});
+
+test('未知 Content-Length 时 Progress 回调 total < 0 且已下载字节递增', { skip }, async () => {
+  const [line] = await save('--progress', `${base}/progress/unknown.mp4`);
+  const [head, raw] = line.split(' | ');
+  assert.equal(head, '存了 unknown.mp4');
+  const events = raw.split(',').map(s => s.split('/').map(Number));
+  const totalBytes = 3 * 64 * 1024;
+  assert.ok(events.length >= 3, `期望至少 3 次进度回调，实际 ${events.length}: ${raw}`);
+  assert.equal(events[0][0], 0);
+  assert.ok(events[0][1] < 0);
+  assert.equal(events.at(-1)[0], totalBytes);
+  for (let i = 1; i < events.length; i++) {
+    assert.ok(events[i][1] < 0, `未知大小时 total 应 < 0: ${raw}`);
+    assert.ok(events[i][0] > events[i - 1][0], `已下载字节应严格递增: ${raw}`);
+  }
+});
+
+test('formatProgress 中英文格式化正确', { skip }, async () => {
+  const got = await save('--format');
+  assert.deepEqual(got, [
+    '正在存到手机 42% · 12.4 / 29.6 MB',
+    '正在存到手机 50% · 256 / 512 KB',
+    '正在存到手机 · 已下 12.4 MB',
+    '正在存到手机 · 已下 512 KB',
+    'Saving to phone 42% · 12.4 / 29.6 MB',
+    'Saving to phone 50% · 256 / 512 KB',
+    'Saving to phone · 12.4 MB',
+    'Saving to phone · 512 KB',
+  ]);
+});
+
 test('对话图片和看文件的原文接口在响应头里给出真文件名', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-saver-name-')), home = path.join(top, 'home'), aa = path.join(top, 'aa');
   await mkdir(path.join(aa, '.catbox'), { recursive: true }); await mkdir(home, { recursive: true });
@@ -109,5 +205,16 @@ test('对话图片和看文件的原文接口在响应头里给出真文件名',
     assert.equal(r.headers.get('content-disposition'), want);
     const i = await fetch(`http://127.0.0.1:${imgs.address().port}/api/agent/image?id=aa&path=${encodeURIComponent(pic)}`); await i.text();
     assert.equal(i.headers.get('content-disposition'), want);
+    // 没变回 304；同名文件被盖成新的就给新的，看文件那页的图片地址也跟着换
+    const imgUrl = `http://127.0.0.1:${imgs.address().port}/api/agent/image?id=aa&path=${encodeURIComponent(pic)}`, ask = () => fetch(imgUrl, { headers: { 'If-None-Match': i.headers.get('etag') } });
+    const shown = async () => (await (await fetch(`${at}/api/file/read?path=${encodeURIComponent(pic)}`)).json()).rawUrl;
+    const was = await shown();
+    assert.equal((await ask()).status, 304);
+    assert.equal(await shown(), was);
+    await writeFile(pic, 'newer png');
+    const again = await ask();
+    assert.deepEqual([again.status, await again.text()], [200, 'newer png']);
+    assert.notEqual(await shown(), was);
+    assert.equal(await (await fetch(at + await shown())).text(), 'newer png');
   } finally { imgs.closeAllConnections(); imgs.close(); box.server.closeAllConnections(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

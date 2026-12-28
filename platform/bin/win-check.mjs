@@ -28,7 +28,7 @@ export function readConfig(file = configFile()) {
 }
 
 // 远端跑的 PowerShell 脚本：写成文件时用 ps1File（UTF-8 带 BOM，输出也是 UTF-8）
-export const RUNNER = `param([string]$Name, [switch]$Prep)
+export const RUNNER = `param([string]$Name, [switch]$Prep, [switch]$E2eEdit)
 $ErrorActionPreference = 'Continue'
 $base = Join-Path $HOME '${REMOTE_DIR}'
 # WinGet puts command links under WinGet\\Links; SSH service sessions refuse to follow them, so add the real folders to PATH
@@ -45,21 +45,48 @@ if (-not (Test-Path (Join-Path $pw 'node_modules\\playwright'))) {
 }
 if (Test-Path (Join-Path $pw 'node_modules\\playwright')) { $env:CATBOX_TOOLS = $tools }
 if ($Prep) { exit 0 }
+$env:CI = 'true'
+if (!(Get-Command node -ErrorAction SilentlyContinue)) { Write-Output 'NODE NOT FOUND'; exit 1 }
+if ($E2eEdit) {
+  $catboxRepo = Join-Path $base 'e2e-catbox'
+  $cupcatRepo = Join-Path $base 'e2e-cupcat'
+  $tmp = Join-Path $base 'e2e-edit-tmp'
+  foreach ($d in @($catboxRepo, $cupcatRepo, $tmp)) { Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue }
+  foreach ($pair in @(@($catboxRepo, 'catbox.bundle'), @($cupcatRepo, 'cupcat.bundle'))) {
+    git init -q $pair[0]
+    git -C $pair[0] fetch -q (Join-Path $base $pair[1]) refs/wincheck/snap
+    git -C $pair[0] checkout -q FETCH_HEAD
+    if ($LASTEXITCODE -ne 0) { Write-Output 'CHECKOUT FAILED'; exit 1 }
+  }
+  New-Item -ItemType Directory -Force $tmp | Out-Null
+  $env:CATBOX_TEST_TMP = $tmp; $env:TMPDIR = $tmp
+  $start = Get-Date
+  node (Join-Path $base 'win-e2e-edit.mjs') $catboxRepo $cupcatRepo
+  $rc = if ($?) { $LASTEXITCODE } else { 1 }
+  Set-Location $base
+  $marks = @($catboxRepo.ToLower(), $cupcatRepo.ToLower(), $tmp.ToLower())
+  $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CreationDate -ge $start -and $_.CommandLine -and ($_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[0]) -or $_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[1]) -or $_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[2])) })
+  foreach ($p in $left) {
+    Write-Output ('LEFTOVER PROCESS (a test started it and never stopped it; killed now): ' + $p.CommandLine)
+    taskkill /PID $p.ProcessId /T /F 2>&1 | Out-Null
+  }
+  if ($left.Count -gt 0) { $rc = 1 }
+  foreach ($d in @($catboxRepo, $cupcatRepo, $tmp)) { Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue }
+  exit $rc
+}
 $repo = Join-Path $base $Name
 Remove-Item -Recurse -Force $repo -ErrorAction SilentlyContinue
 git init -q $repo
 git -C $repo fetch -q (Join-Path $base "$Name.bundle") refs/wincheck/snap
 git -C $repo checkout -q FETCH_HEAD
 if ($LASTEXITCODE -ne 0) { Write-Output 'CHECKOUT FAILED'; exit 1 }
-$env:CI = 'true'
 # Temp files of this repo's tests go to a folder of its own, so leftovers can be told apart from other repos running at the same time
 $tmp = Join-Path $base "$Name-tmp"
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $env:CATBOX_TEST_TMP = $tmp; $env:TMPDIR = $tmp
 $start = Get-Date
-if (!(Get-Command node -ErrorAction SilentlyContinue)) { Write-Output 'NODE NOT FOUND'; exit 1 }
-node (Join-Path $base 'test-export.mjs') $repo
+node (Join-Path $base 'test-export.mjs') --strict-skips $repo
 $rc = if ($?) { $LASTEXITCODE } else { 1 }
 Set-Location $base
 # Processes the tests started and never stopped: they would keep this SSH session open forever (paths may be written with / or \\). Report, kill the whole tree, count as failed
@@ -72,7 +99,6 @@ foreach ($p in $left) {
 if ($left.Count -gt 0) { $rc = 1 }
 Remove-Item -Recurse -Force $repo -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-Remove-Item -Force (Join-Path $base "$Name.bundle") -ErrorAction SilentlyContinue
 exit $rc
 `;
 
@@ -120,6 +146,8 @@ export function windowsTestResult({ code, text }) {
   if (code === 0) return { ok: true, note: '全过' };
   const leftover = (text.match(/^LEFTOVER PROCESS/gm) || []).length;
   if (leftover) return { ok: false, note: `测试漏下 ${leftover} 个进程没收（已收掉，算没过）` };
+  const badSkip = text.match(/^    ✖ 不允许的跳过：(.+)$/m)?.[1];
+  if (badSkip) return { ok: false, note: `不允许的跳过：${badSkip}` };
   const failed = text.match(/^    挂了：(.+)$/m)?.[1];
   return { ok: false, note: failed ? `测试失败：${failed}` : `退出码 ${code}` };
 }
@@ -138,27 +166,51 @@ async function checkNow(dirs, { config, log }) {
   const results = [];
   try {
     writeFileSync(path.join(tmp, 'run.ps1'), ps1File(RUNNER));
-    // 导出自测脚本连同它引用的兼容层一起传过去
+    // 导出自测脚本与真实剪辑端到端脚本连同兼容层一起传过去
     const scripts = path.join(path.dirname(plat), 'skills', 'catbox-export', 'scripts');
-    const files = [path.join(tmp, 'run.ps1'), path.join(scripts, 'test-export.mjs'), path.join(scripts, 'portable.mjs')];
-    for (const d of dirs) {
+    const files = [
+      path.join(tmp, 'run.ps1'),
+      path.join(scripts, 'test-export.mjs'),
+      path.join(scripts, 'portable.mjs'),
+      path.join(scripts, 'win-e2e-edit.mjs'),
+    ];
+    const bundled = new Set();
+    const addBundle = d => {
       const name = path.basename(d);
+      if (bundled.has(name)) return;
+      bundled.add(name);
       snapshotBundle(d, path.join(tmp, `${name}.bundle`));
       files.push(path.join(tmp, `${name}.bundle`));
-    }
+    };
+    for (const d of dirs) addBundle(d);
+    // 测到 catbox 或 cupcat 且同级同时存在两份导出仓库时，自动加跑真实剪辑端到端流程
+    const names = dirs.map(d => path.basename(d));
+    const parent = dirs[0] ? path.dirname(dirs[0]) : '';
+    const sibling = n => dirs.find(d => path.basename(d) === n) || (parent && existsSync(path.join(parent, n, '.git')) ? path.join(parent, n) : '');
+    const runE2e = names.some(n => n === 'catbox' || n === 'cupcat') && Boolean(sibling('catbox') && sibling('cupcat'));
+    if (runE2e) { addBundle(sibling('catbox')); addBundle(sibling('cupcat')); }
     const up = await scp(files);
     if (up.code !== 0) return { ok: false, results: [{ name: config.ssh, ok: false, note: `传不过去：${up.text.trim()}` }] };
     // 先备好界面测试要的浏览器（只第一次真装），再几个仓库同时跑：各自的输出攒着，跑完一个打一个
     const run1 = args => ssh(`powershell -NoProfile -ExecutionPolicy Bypass -File ${REMOTE_DIR}\\run.ps1 ${args}`, { quiet: true });
     log('Windows 实机：准备测试环境');
     await run1('-Prep');
-    log(`Windows 实机：${dirs.map(d => path.basename(d)).join('、')} 同时跑`);
-    await Promise.all(dirs.map(async d => {
+    // 逐个仓库顺序在实机上跑：每个仓库里会各自起多个无头浏览器，一起并发会把实机 CPU 打满导致界面渲染超时
+    log(`Windows 实机：依次跑 ${dirs.map(d => path.basename(d)).join('、')}`);
+    for (const d of dirs) {
       const name = path.basename(d), t0 = Date.now();
       const r = await run1(`"${name.replace(/"/g, '\\"')}"`);
       log(`── Windows 实机：${name}（${Math.round((Date.now() - t0) / 1000)} 秒）\n${r.text.trim()}`);
       results.push({ name, ...windowsTestResult(r) });
-    }));
+    }
+    if (runE2e) {
+      log('Windows 实机：跑真实剪辑端到端');
+      const t0 = Date.now();
+      const r = await run1('-E2eEdit');
+      log(`── Windows 实机：真实剪辑端到端（${Math.round((Date.now() - t0) / 1000)} 秒）\n${r.text.trim()}`);
+      results.push({ name: '真实剪辑端到端', ...windowsTestResult(r) });
+    }
+    await remote(config).ps(`Remove-Item -Force (Join-Path $HOME '${REMOTE_DIR}\\*.bundle') -ErrorAction SilentlyContinue`, { quiet: true });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   return { ok: results.every(r => r.ok), results };
 }

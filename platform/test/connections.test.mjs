@@ -319,3 +319,33 @@ test('安全：/api/connections/token 拒绝直接下发 gmail 令牌，且拦�
     await assert.rejects(c.google.access(['unknown']), /不认识或未指定/);
   } finally { await cleanup(); }
 });
+
+test('安全：外网配对设备（remote）调用 Google 登录或移除时直接返回 400 并提示在电脑上完成授权', async () => {
+  const { c, calls, cleanup } = await setup({
+    tokens: [{ refresh_token: 'r1', scope: `${DRIVE} ${PHOTOS}` }],
+  });
+  const post = async (endpoint, data, remote) => {
+    let reply;
+    await c.handle({
+      req: { method: 'POST', headers: { host: 'catbox.ts.net:4502', 'x-catbox': '1' } },
+      url: new URL(`https://catbox.ts.net:4502/api/connections/${endpoint}`),
+      send: (status, payload) => { reply = { status, payload }; },
+      body: async () => data,
+      remote,
+    });
+    return reply;
+  };
+  try {
+    const rLogin = await post('login', { id: 'google:drive' }, true);
+    assert.equal(rLogin.status, 400);
+    assert.equal(rLogin.payload.error, '请在电脑上完成 Google 授权');
+    const rRemove = await post('remove', { id: 'google:drive', force: true }, true);
+    assert.equal(rRemove.status, 400);
+    assert.equal(rRemove.payload.error, '请在电脑上完成 Google 授权');
+    assert.equal(calls.length, 0, '外网拒绝后不得触发远端 revoke');
+    // 本机调用仍正常返回授权 URL
+    const rLocal = await post('login', { id: 'google:drive' }, false);
+    assert.equal(rLocal.status, 200);
+    assert.match(String(rLocal.payload.url || ''), /^https:\/\/accounts\.google\.com\//);
+  } finally { await cleanup(); }
+});

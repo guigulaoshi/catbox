@@ -55,11 +55,14 @@ const localPath = s => s.replace(/^file:\/\//i, '').replace(/^\/([A-Za-z]:[\\/])
 const PATH_PART = String.raw`(?:[^()<>\n]|\((?:[^()<>\n]|\([^()<>\n]*\))*\))`;   // 括号里再套一层也认
 const SPACED_PATH = new RegExp(`(!?\\[[^\\]\\n]*\\]\\()(${ABS_PATH}${PATH_PART}*?\\.[A-Za-z0-9]{1,8})\\)`, 'g');
 const decodePath = s => { try { return decodeURIComponent(s); } catch { return s; } };
+// 同一个地址的图在同一页里浏览器只取一次：同名文件被盖成新的也照样给旧图。所以带上这条消息的时间，后说的消息重新取
+let picAt = 0;
+const picStamp = src => (/^api\/agent\/image\?/.test(src) ? `${src.replace(/&t=\d+/, '')}&t=${Date.now()}` : src);
 const picHtml = (at, alt) => {
   const local = localPath(at);
   // file URL 已经编码过。先还原文件名，再编码成接口的查询参数。
   const file = /^file:\/\//i.test(at) ? decodePath(local) : local;
-  return `<img class="pic" src="api/agent/image${q}&path=${encodeURIComponent(file)}" alt="${esc(alt || '')}" loading="lazy">`;
+  return `<img class="pic" src="api/agent/image${q}&path=${encodeURIComponent(file)}${picAt ? `&t=${picAt}` : ''}" alt="${esc(alt || '')}" loading="lazy">`;
 };
 // 干的活那一行灰字（服务给的「跑命令 …」「看 文件名」）：前面的动作按界面语言换，后面是命令、文件名这些内容，不翻
 const STEP_VERB = { 跑命令: 'Run', 看: 'Read', 读文件: 'Read', 改: 'Edit', 改文件: 'Edit', 写: 'Write', 写文件: 'Write', 找: 'Find', 搜文件: 'Find', 读网页: 'Fetch', 搜: 'Search', 搜内容: 'Search', 上网查: 'Search', 派子任务: 'Subagent', '派子 Agent': 'Subagent', 用技能: 'Skill' };
@@ -406,7 +409,7 @@ function meView(row, it) {
     for (const [, kind, file] of got) {
       const name = shownName(file);
       const t = el('div', kind === '一张图' ? 'thumb' : 'thumb doc'); t.title = name; t.translate = false;
-      if (kind === '一张图') t.append(Object.assign(el('img'), { src: `api/agent/image${q}&path=${encodeURIComponent(file)}`, alt: '', loading: 'lazy' }));
+      if (kind === '一张图') t.append(Object.assign(el('img'), { src: `api/agent/image${q}&path=${encodeURIComponent(file)}${picAt ? `&t=${picAt}` : ''}`, alt: '', loading: 'lazy' }));
       else { t.dataset.file = file; t.style.cursor = 'pointer'; t.append(el('span', 'badge', kind === '一个 PDF' ? 'PDF' : fileBadge(name)), el('span', 'fname', name)); }
       thumbs.append(t);
     }
@@ -425,6 +428,7 @@ function meView(row, it) {
   row.append(box);
 }
 function view(it) {
+  picAt = Math.floor(Number(it.at)) || 0;
   const row = el('div', `row ${it.k}`);
   if (it.k === 'me') { meView(row, it); sawSent(it); }
   else if (it.k === 'ai') {
@@ -1157,7 +1161,7 @@ function dropPending(p) { const i = pends.indexOf(p); if (i >= 0) pends.splice(i
 // 推回来一条「我」：对上的那句收掉
 // 外壳问：现在换成新版对话页会不会打断人（草稿存在设备上，重载不丢字）：在打字、有正在发的、在录音或在传附件时先不换
 // 只在内存里、重载就没了的：没发完的话、正在录或等着转字的音、没传上去的附件
-window.catboxHolding = () => pends.length > 0 || rec?.state === 'recording' || !!micBtn.dataset.wait || !!heldVoice || attached.some(a => !a.file && !(a.bad && !a.src));
+window.catboxHolding = () => pends.length > 0 || rec?.state === 'recording' || !!micBtn.dataset.wait || voiceQ.length > 0 || voiceBad.length > 0 || attached.some(a => !a.file && !(a.bad && !a.src));
 window.catboxCanReload = () => !window.catboxHolding() && !composing && !(document.activeElement === text && document.hasFocus());
 function settlePending(it) { const p = pends.find(x => sameSend(x.text, it?.text)); if (p) dropPending(p); }
 // 重画：同一段（第一条没变）往上翻开过的接着保留，换了一段就回到只画最后一截
@@ -2180,7 +2184,9 @@ async function submit({ allowStop = false } = {}) {
   const sent = lastSent = Date.now();
   keepSaid(lead); ring = null;
   flying.push(...kept);   // 没发成要放回来，预览图先留着
-  text.value = ''; attached = []; drawPics(); skillPick = ''; drawChip(); hideSlash();
+  text.value = ''; voiceSeen = '';
+  if (voiceBad.length || voiceSegs.length) { voiceBad = []; voiceSegs = []; voiceErr = ''; voiceLook(); }
+  attached = []; drawPics(); skillPick = ''; drawChip(); hideSlash();
   saveDraft(said || sentFiles.length ? { text: said, ...(sentFiles.length ? { files: sentFiles } : {}), at: sent, sent } : null);
   pinUntil = Date.now() + 2500;
   const pend = addPending(full, sent);
@@ -2935,17 +2941,17 @@ for (const target of [log, form]) {
   target.addEventListener('drop', e => { e.preventDefault(); target.classList.remove('drop'); void upload([...(e.dataTransfer?.files || [])]); });
 }
 
-// 语音录入：点一下开录，再点一下停下并交给本机 whisper 转成字插进输入框；不支持录音时说明原因
+// 语音录入：点一下开录，边说边交给电脑转成字写进输入框，再点一下停下；不支持录音时说明原因
 const micBtn = $('mic'), recTime = $('rectime');
 let rec = null, recStream = null, recChunks = [], recTimer = 0, recAt = 0, sendAfterRec = false, micStarting = false;
 // 录音时输入框里画实时波形
 const recWave = $('recwave');
-let waveCtx = null, waveRaf = 0;
+let waveCtx = null, waveRaf = 0, waveAn = null;
 function startWave(stream) {
   if (!recWave) return;
   try {
     waveCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const an = waveCtx.createAnalyser(); an.fftSize = 1024;
+    const an = waveAn = waveCtx.createAnalyser(); an.fftSize = 1024;
     waveCtx.createMediaStreamSource(stream).connect(an);
     const buf = new Uint8Array(an.fftSize), g = recWave.getContext('2d'), hist = [];
     recWave.hidden = false;
@@ -2971,6 +2977,7 @@ function startWave(stream) {
 }
 function stopWave() {
   cancelAnimationFrame(waveRaf); waveRaf = 0;
+  waveAn = null;
   if (waveCtx) { void waveCtx.close().catch(() => {}); waveCtx = null; }
   if (recWave) recWave.hidden = true;
 }
@@ -3003,26 +3010,69 @@ function acceptIncomingShare(payload) {
     if (files.length) void upload(files);
   }
 }
-function insertAtCursor(str) {
-  if (!str) return;
-  const s = text.selectionStart ?? text.value.length, e = text.selectionEnd ?? text.value.length;
-  const before = text.value.slice(0, s), after = text.value.slice(e);
-  const sep = before && !/[\s，。！？,.!?]$/.test(before) ? ' ' : '';
-  text.value = before + sep + str + after;
-  const pos = (before + sep + str).length;
-  text.selectionStart = text.selectionEnd = pos;
-  text.dispatchEvent(new Event('input'));
-  // 语音出来的字：手机上不聚焦（一聚焦就弹键盘），电脑上聚焦好接着打字
-  if (!phone) text.focus();
+// 语音出来的字边说边写进框里。每段录音占着框里的一截（at 起、str 这么长），识别出更准的就换掉这一截；
+// 用户同时在打字、改字，位置跟着挪；改到了正在写的那一截，那一截就归用户，只在后面接着补没出来的
+let voiceAt = 0, voiceSeen = '', voiceSegs = [], voiceId = 0, voiceOurs = false;
+const spoken = t => t.replace(/[\s\p{P}]/gu, '');
+function followEdits() {
+  const now = text.value, old = voiceSeen;
+  if (now === old) return;
+  let a = 0, z = 0;
+  while (a < now.length && a < old.length && now[a] === old[a]) a++;
+  while (z < now.length - a && z < old.length - a && now[now.length - 1 - z] === old[old.length - 1 - z]) z++;
+  const b = old.length - z, d = now.length - old.length;
+  for (const m of voiceSegs) {
+    if (m.at == null) continue;
+    const end = m.at + m.str.length;
+    if (b <= m.at) m.at += d;
+    else if (a < end) { m.at = Math.max(b, end) + d; m.str = ''; m.edited = true; }
+  }
+  if (a < voiceAt && b <= voiceAt) voiceAt += d;
+  else if (a <= voiceAt) voiceAt = now.length - z;
+  voiceSeen = now;
 }
+function voiceWrite(seg, said, final = false) {
+  followEdits();
+  if (seg.edited) {
+    if (!final) return;
+    let n = seg.said || 0, k = 0;   // 用户改过的那截不动，从已经写出来的后面接
+    while (k < said.length && n > 0) { if (spoken(said[k])) n--; k++; }
+    said = said.slice(k).replace(/^[\s\p{P}]+/u, '');
+  }
+  if (!said) return;
+  if (seg.at == null) seg.at = voiceAt;
+  const at = seg.at, end = at + seg.str.length, before = voiceSeen.slice(0, at), after = voiceSeen.slice(end);
+  const put = (/[\x21-\x7e]$/.test(before) && /^[\x21-\x7e]/.test(said) ? ' ' : '') + said + (/[A-Za-z0-9]$/.test(said) && /^[A-Za-z0-9]/.test(after) ? ' ' : '');
+  const d = put.length - seg.str.length, move = x => (x >= end ? x + d : Math.min(x, at + put.length));
+  if (put !== seg.str) {
+    const from = move(text.selectionStart), to = move(text.selectionEnd), low = text.scrollHeight - text.scrollTop - text.clientHeight < 40;
+    for (const m of voiceSegs) if (m !== seg && m.at != null && (m.at > end || (m.at === end && m.id > seg.id))) m.at += d;
+    if (voiceAt >= end) voiceAt += d;
+    text.value = voiceSeen = before + put + after;
+    text.setSelectionRange(from, to);
+    voiceOurs = true;
+    try { text.dispatchEvent(new Event('input')); } finally { voiceOurs = false; }   // 跟着存草稿、撑高
+    if (low) text.scrollTop = text.scrollHeight;
+  }
+  seg.str = put; seg.said = spoken(said).length;
+}
+text.addEventListener('input', () => {
+  if (voiceOurs || !voiceSegs.length) return;
+  const live = voiceSegs.at(-1), was = live.edited;
+  followEdits();
+  if (live.edited && !was && !live.blob) cutSeg();   // 改到了正在说的这一截：到这里另起一段，后面说的照常出字
+});
+// 输入法正在拼字时不能动框里的字：等拼完
+const typed = () => new Promise(done => { const see = () => { if (!composing) { clearInterval(t); done(); } }; const t = setInterval(see, 100); see(); });
 function stopRec() {
   clearInterval(recTimer); recTimer = 0;
+  clearInterval(hearTimer); hearTimer = 0;
   stopWave();
   if (recTime) { recTime.hidden = true; recTime.textContent = '0:00'; }
   if (rec && rec.state !== 'inactive') rec.stop();
   for (const t of recStream?.getTracks?.() || []) t.stop();
   recStream = null;
-  delete micBtn.dataset.rec; setPhase(phase);
+  delete micBtn.dataset.rec; setPhase(phase); voiceLook();
 }
 // 录完在转文字：输入框里跳三个点，写着传到哪、识别中，随时能取消；没转成的录音留着，能重试
 const recBusy = $('recbusy'), recSay = $('recsay'), recRetry = $('recretry');
@@ -3047,8 +3097,9 @@ async function openMic() {
     return ask();
   }
 }
-// 录好的交给电脑转成字。连不上电脑（离线、断网）：录音留着，「识别中」一直亮，连上了再转，说的话不丢；想不要了点「取消」
-let heldVoice = null, heldTimer = 0, voiceTries = 0, voiceNow = null;
+// 录音在停顿处切成一段段，录完一段就交给电脑定稿；正在说的那段每隔一会儿先认一遍写出来。
+// 连不上电脑（离线、断网）：没定稿的几段留着排队，连上了接着转，前面出来的字已经在框里、存进草稿；想不要了点「取消」
+let heldVoice = null, heldTimer = 0, voiceTries = 0, voiceNow = null, voiceQ = [], voiceBad = [], voiceErr = '', voicePump = null, voiceShow = '';
 const voiceFlush = () => { if (sendAfterRec) { sendAfterRec = false; void submit(); } };
 // 上传要看得到进度（fetch 看不到）：只要还在往前传就等，30 秒一点没动才算断；传完再等电脑处理（after 毫秒）
 function sendBody(url, blob, { type, headers = {}, signal = null, onUp = () => {}, onSent = () => {}, after = 90000 }) {
@@ -3069,41 +3120,138 @@ function sendBody(url, blob, { type, headers = {}, signal = null, onUp = () => {
   });
 }
 const sendVoice = (blob, signal) => sendBody('api/voice', blob, { type: blob.type || 'audio/webm', signal, onUp: n => voiceSay(`正在传 ${n}%`), onSent: () => voiceSay('识别中') });
-async function transcribe(blob) {
+// 现在该显示什么：录着就只显示录音；录完还有没转的显示「识别中」；都完了有没转成的显示「没转成」
+function voiceLook() {
+  const show = micBtn.dataset.rec ? '' : voiceQ.length ? 'wait' : voiceBad.length ? 'bad' : '';
+  if (show === voiceShow) return;
+  voiceShow = show;
+  if (show === 'wait') micBtn.dataset.wait = '1'; else delete micBtn.dataset.wait;
+  voiceBusy(!!show, show === 'bad');
+}
+function voiceSettle() {
+  voiceLook();
+  if (rec || voiceQ.length) return;
+  voiceSegs = [...voiceBad];
+  if (!voiceBad.length) { voiceFlush(); return; }
+  sendAfterRec = false;
+  const why = voiceErr; voiceErr = '';
+  if (why) alert(why);
+}
+// 一段定稿。回 false：连不上，留着等
+async function finishSeg(seg) {
   const mine = voiceNow = new AbortController();
-  micBtn.dataset.wait = '1'; voiceBusy(true);
-  // 没转成：录音留着等重试，别的先放开，照常能打字、发送
-  const fail = () => { voiceTries = 0; sendAfterRec = false; heldVoice = blob; voiceNow = null; delete micBtn.dataset.wait; voiceBusy(true, true); };
+  const fail = why => { voiceTries = 0; if (why) voiceErr ||= why; if (seg.at == null) { followEdits(); seg.at = voiceAt; } voiceQ.shift(); voiceBad.push(seg); return true; };
   try {
-    const r = await sendVoice(blob, mine.signal);
+    const r = await sendVoice(seg.blob, mine.signal);
     // 对话服务正在重启（502、503、504）：跟断网一样留着，过一会儿再转
     if ([502, 503, 504].includes(r.status)) throw Object.assign(new Error('服务没起来'), { name: 'Later' });
-    if (!r.ok || r.j.error) { fail(); alert(r.j.error || '语音识别失败'); return; }
+    if (!r.ok || r.j.error) return fail(r.j.error || '语音识别失败');
+    if (composing) await typed();
+    if (mine.signal.aborted) return true;
     voiceTries = 0;
-    // 没听出内容（没说话、只有杂音）：当没录过，什么都不显示，不留录音、不给重试
-    if (String(r.j.text || '').trim()) insertAtCursor(r.j.text);
+    // 没听出内容（没说话、只有杂音）：当没录过，什么都不显示；先前已经写出来的字不收回
+    voiceWrite(seg, String(r.j.text || '').trim(), true);
+    voiceQ.shift(); seg.done = true;
+    if (!phone && !rec) text.focus();   // 手机上不聚焦（一聚焦就弹键盘），电脑上聚焦好接着打字
+    return true;
   } catch (e) {
-    if (mine.signal.aborted) return;   // 点了取消：cancelVoice 已经收拾好
+    if (mine.signal.aborted) return true;   // 点了取消：cancelVoice 已经收拾好
     // 断网的一直留着；服务没起来、等太久的再试几回还不行才停下等人点重试
     if (offline || e?.name === 'TypeError' || (['Later', 'TimeoutError'].includes(e?.name) && ++voiceTries <= (e.name === 'Later' ? 12 : 1))) {
-      heldVoice = blob;
+      heldVoice = seg;
       // 外壳没判成离线（一下子断了又好）：隔几秒自己再试
       if (!offline) { clearTimeout(heldTimer); heldTimer = setTimeout(retryVoice, 5000); }
-      return;
+      return false;
     }
-    return fail();
-  }
-  voiceNow = null; delete micBtn.dataset.wait; voiceBusy(false); voiceFlush();
+    return fail('');
+  } finally { if (voiceNow === mine) voiceNow = null; }
 }
-function retryVoice() { clearTimeout(heldTimer); const b = heldVoice; heldVoice = null; if (b) void transcribe(b); }
-// 不要这段录音了：正在传、在识别、等着重试都能取消（请求一断，电脑那边也停）。框里打好的字留着、不自动发
+// 一段段按先后定稿
+function pumpVoice() {
+  voiceLook();
+  if (!voicePump && (heldVoice || !voiceQ.length)) return Promise.resolve();   // 在等连上：排着
+  return voicePump ||= (async () => {
+    try { while (voiceQ.length && !heldVoice && await finishSeg(voiceQ[0])) { /* 下一段 */ } } finally { voicePump = null; }
+    voiceSettle();
+  })();
+}
+function transcribe(blob, seg = { id: ++voiceId, at: null, str: '' }) {
+  if (!voiceSegs.length) { voiceSeen = text.value; voiceAt = text.selectionEnd; }
+  if (!voiceSegs.includes(seg)) voiceSegs.push(seg);
+  seg.blob = blob; voiceQ.push(seg);
+  return pumpVoice();
+}
+function retryVoice() {
+  clearTimeout(heldTimer); heldVoice = null;
+  voiceQ = [...voiceBad, ...voiceQ].sort((a, b) => a.id - b.id); voiceBad = [];
+  if (voiceQ.length) void pumpVoice();
+}
+// 不要还没转的录音了：正在传、在识别、等着重试都能取消（请求一断，电脑那边也停）。框里已经有的字留着、不自动发
 function cancelVoice() {
+  voiceQ = []; voiceBad = []; voiceErr = '';
   voiceNow?.abort(); voiceNow = null;
   clearTimeout(heldTimer); heldVoice = null; voiceTries = 0; sendAfterRec = false;
-  delete micBtn.dataset.wait; voiceBusy(false);
+  if (!rec) voiceSegs = [];
+  voiceLook();
+}
+// 正在说的那段先认一遍：同一时间只发一次，前面有没定稿的、断网时不发；出错不提示，等定稿那次
+let liveSeg = null, liveBusy = false, liveAt = 0, liveOn = true;
+async function peekVoice(seg) {
+  liveBusy = true; seg.sent = seg.chunks.length;
+  try {
+    const r = await sendBody('api/voice', new Blob(seg.chunks, { type: seg.type }), { type: seg.type, headers: { 'X-Voice-Partial': '1' }, after: 30000 });
+    if (r.j.skip === 'none') liveOn = false;   // 电脑上只有慢的那种识别：不边说边认，一段说完再出
+    const said = r.ok ? String(r.j.text || '').trim().replace(/[。.]$/, '') : '';   // 话没说完，末尾的句号是猜的
+    if (said && !seg.done && !composing && voiceSegs.includes(seg)) voiceWrite(seg, said);
+  } catch { /* 没连上：等定稿 */ } finally { liveBusy = false; liveAt = Date.now(); }
+}
+// 听音量找停顿：说了一阵、停下来就切；一直不停的到时间硬切
+let hearTimer = 0, hearFloor = 0, hearLoud = 0, quietAt = 0;
+const hearBuf = new Float32Array(1024);
+function hear() {
+  const seg = liveSeg, now = Date.now();
+  if (!seg || rec?.state !== 'recording') return;
+  const age = now - seg.t0;
+  if (waveAn && waveCtx?.state === 'running') {
+    waveAn.getFloatTimeDomainData(hearBuf);
+    let peak = 0; for (const v of hearBuf) peak = Math.max(peak, Math.abs(v));
+    hearFloor = hearFloor ? Math.min(peak || hearFloor, hearFloor * 1.004) : peak;
+    hearLoud = Math.max(peak, hearLoud * 0.9995);
+    if (peak > Math.min(hearLoud * 0.25, Math.max(hearLoud * 0.06, hearFloor * 2.5))) { quietAt = 0; seg.heard = true; } else quietAt ||= now;
+  } else { quietAt = 0; seg.heard = true; }
+  const quiet = quietAt ? now - quietAt : 0;
+  if (age >= 28000 || (seg.heard && ((age >= 4000 && quiet >= 600) || (age >= 18000 && quiet >= 250)))) { cutSeg(); return; }
+  if (liveOn && !liveBusy && !offline && !voiceQ.length && seg.heard && seg.chunks.length > (seg.sent || 0) && age >= 800 && now - liveAt >= 700) void peekVoice(seg);
+}
+function startSeg() {
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
+  const seg = { id: ++voiceId, at: null, str: '', chunks: [], t0: Date.now() };
+  // 说话用不着高音质：压小了在外面网慢时也传得快
+  const me = new MediaRecorder(recStream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 16000 });
+  seg.type = me.mimeType || mime || 'audio/webm';
+  me.ondataavailable = e => { if (e.data?.size) seg.chunks.push(e.data); };
+  me.onstop = () => {
+    const last = rec === me;
+    // 不是我们停的（麦克风被别的程序占了、设备拔了）：把录音的样子收掉，不然按钮一直红着
+    if (last && micBtn.dataset.rec) stopRec();
+    if (last) { rec = null; recChunks = []; liveSeg = null; }
+    const blob = new Blob(seg.chunks, { type: seg.type });
+    if (blob.size < 200) { seg.done = true; if (last) { if (!voicePump) voiceSettle(); else voiceLook(); } return; }
+    void transcribe(blob, seg);
+  };
+  me.start(500);   // 每半秒交出一截，正在说的这段随时能先认
+  rec = me; recChunks = seg.chunks; liveSeg = seg; quietAt = 0;
+  voiceSegs = [...voiceSegs.filter(m => !m.done), seg];
+}
+// 切段：新的先录上，旧的再停，中间不漏字
+function cutSeg() {
+  const old = rec;
+  if (old?.state !== 'recording') return;
+  try { startSeg(); } catch { return; }
+  old.stop();
 }
 $('recstop').onclick = cancelVoice;
-recRetry.onclick = retryVoice;
+recRetry.onclick = () => retryVoice();
 micBtn.onclick = async () => {
   if (micBtn.dataset.wait || micStarting) return;
   // 录着（或被系统暂停了）：这一下是停
@@ -3116,24 +3264,17 @@ micBtn.onclick = async () => {
     micStarting = true;
     // 关闭回声消除：单向录音转文字不需要 AEC，否则 Android WebView 会切进 MODE_IN_COMMUNICATION（通话模式），导致压低媒体音量且按音量键变成调通话音量
     try { recStream = await openMic(); } finally { micStarting = false; }
-    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
-    recChunks = [];
-    // 说话用不着高音质：压小了在外面网慢时也传得快
-    rec = new MediaRecorder(recStream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 16000 });
-    rec.ondataavailable = e => { if (e.data?.size) recChunks.push(e.data); };
-    rec.onstop = async () => {
-      // 不是我们停的（麦克风被别的程序占了、设备拔了）：把录音的样子收掉，不然按钮一直红着
-      if (micBtn.dataset.rec) stopRec();
-      const blob = new Blob(recChunks, { type: rec?.mimeType || mime || 'audio/webm' });
-      rec = null; recChunks = [];
-      if (blob.size < 200) { voiceFlush(); return; }
-      await transcribe(blob);
-    };
-    rec.start();
-    if (heldVoice) cancelVoice();   // 重新录了：上一段没转成的不要了
+    // 字接在光标处；上一次没转成的留在它原来的位置，这次一起再转
+    followEdits();
+    for (const m of voiceSegs) m.at ??= voiceAt;
+    voiceSeen = text.value; voiceAt = text.selectionEnd;
+    liveOn = true; liveAt = 0; hearFloor = hearLoud = 0;
+    startSeg();
     sendAfterRec = false;
     startWave(recStream);
     micBtn.dataset.rec = '1'; setPhase(phase);
+    hearTimer = setInterval(hear, 60);
+    if (voiceBad.length) retryVoice(); else voiceLook();
     recAt = Date.now();
     if (recTime) {
       recTime.textContent = '0:00';
@@ -3152,7 +3293,16 @@ micBtn.onclick = async () => {
 
 // 点开对话或附件里的图片：全屏黑底大图预览
 const viewer = $('viewer'), viewerImg = $('viewer-img');
-function openViewer(src) { if (!viewer || !viewerImg || !src) return; viewerImg.src = src; viewer.hidden = false; }
+// 点开时文件可能已经被盖成新的：先放手上这张，同时重新取，取到就换上（对话里那张小的也一起换）；取不到（离线）留着手上这张
+function openViewer(src, from = null) {
+  if (!viewer || !viewerImg || !src) return;
+  viewerImg.src = src; viewer.hidden = false;
+  const now = picStamp(from?.getAttribute('src') || src);
+  if (now === (from?.getAttribute('src') || src)) return;
+  const next = new Image();
+  next.onload = () => { if (from) from.src = now; if (!viewer.hidden && viewerImg.src === src) viewerImg.src = now; };
+  next.src = now;
+}
 function closeViewer() { if (!viewer || viewer.hidden) return false; viewer.hidden = true; if (viewerImg) viewerImg.src = ''; return true; }
 if (viewer) {
   viewer.onclick = e => { if (e.target === viewer) closeViewer(); };
@@ -3161,7 +3311,7 @@ if (viewer) {
 for (const area of [log, pics]) {
   area?.addEventListener('click', e => {
     const img = e.target.closest?.('img.pic, .thumb img, .pic img');
-    if (img?.src) { e.preventDefault(); openViewer(img.src); return; }
+    if (img?.src) { e.preventDefault(); openViewer(img.src, img); return; }
     // 指着这台电脑上网页文件的网址（/raw/…）：交给外壳在系统浏览器里打开，手机 App 里直接点会把整个外壳换走
     const raw = e.target.closest?.('a[href*="/raw/"]');
     if (raw && window.parent && window.parent !== window && (raw.origin === location.origin || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(raw.origin)) && /^\/raw\/[^/]+\/.+\.html?$/i.test(raw.pathname)) {

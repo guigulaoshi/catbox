@@ -60,6 +60,8 @@ test('网络路径在碰文件系统之前就拦下：看文件、对话图片�
     }
     assert.equal(await quick('编码过的双斜杠', () => imageIn('/%2F192.0.2.20/s/x.png', [nest])), '');
     await quick('新建对话的目录', async () => assert.equal((await fetch(`${base}/api/tree/add`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ name: '远', dir: '//192.0.2.30/s/d' }) })).status, 400));
+    await quick('临时进程工作目录', async () => assert.equal((await fetch(`${base}/api/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ command: 'echo 1', cwd: '//192.0.2.31/s/d' }) })).status, 400));
+    await quick('备份目标文件夹', async () => assert.equal((await fetch(`${base}/api/dev/backup-target`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ kind: 'folder', folder: '//192.0.2.32/s/d' }) })).status, 400));
     await quick('待办配图', () => assert.rejects(dev.mutateTodo({ id: 'catbox', action: 'add', text: '看图', images: ['//192.0.2.21/s/x.png'] }), /不能当配图/));
   } finally {
     box.server.closeAllConnections(); box.server.close();

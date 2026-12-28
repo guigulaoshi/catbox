@@ -169,14 +169,26 @@ async function forgetGone(cache, treeKey, res) {
   }
   swept = true;
 }
-// 几段对话汇总在一起的接口（全部待办、定时）：里面属于无痕对话的几条剔掉再存，别的照存
+// 几段对话汇总在一起的接口（全部待办、定时、同步、后台进程、用量）：里面属于无痕对话的几条剔掉再存，别的照存
 async function withoutIncognito(u, res) {
   if (!incognito.ids.size || !/^\/(term\/)?api\//.test(u.pathname) || !/json/.test(res.headers.get('Content-Type') || '')) return res;
   const text = await res.clone().text();
   if (![...incognito.ids].some(id => text.includes(JSON.stringify(id)))) return res;
-  const theirs = x => !!x && typeof x === 'object' && (incognito.ids.has(x.owner) || incognito.ids.has(x.id));
+  const theirs = x => !!x && typeof x === 'object' && (incognito.ids.has(x.owner) || incognito.ids.has(x.id) || incognito.ids.has(x.chat) || incognito.ids.has(x.from));
+  const clean = v => {
+    if (Array.isArray(v)) return v.filter(x => !theirs(x)).map(clean);
+    if (v && typeof v === 'object') {
+      const out = {};
+      for (const [k, val] of Object.entries(v)) {
+        if (incognito.ids.has(k)) continue;
+        out[k] = clean(val);
+      }
+      return out;
+    }
+    return v;
+  };
   let body;
-  try { body = JSON.stringify(JSON.parse(text, (k, v) => (Array.isArray(v) ? v.filter(x => !theirs(x)) : v))); } catch { return res; }
+  try { body = JSON.stringify(clean(JSON.parse(text))); } catch { return res; }
   const headers = new Headers(res.headers);
   headers.delete('Content-Length'); headers.delete('Content-Encoding');
   return new Response(body, { status: res.status, statusText: res.statusText, headers });
@@ -201,7 +213,7 @@ async function save(key, res, from) {
   if (u.pathname !== '/api/tree' && await isIncognito(u)) return;
   const now = Date.now();
   // 左栏清单一有变就存（新建的对话马上断网也在里面），别的接口太频繁的隔一阵存一次
-  if (/\/api\//.test(u.pathname) && u.pathname !== '/api/tree' && now - (lastPut.get(key) || 0) < NOISY_MS) return;
+  if (/\/api\//.test(u.pathname) && u.pathname !== '/api/tree' && u.pathname !== '/term/api/agent/image' && u.pathname !== '/api/file/read' && now - (lastPut.get(key) || 0) < NOISY_MS) return;
   lastPut.set(key, now);
   const cache = await caches.open(CACHE);
   if (!await put(cache, key, res, from)) lastPut.delete(key);   // 没存进去的不算存过，下一份照样存

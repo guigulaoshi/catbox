@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const file = path.join(import.meta.dirname, '../../templates/vibecut/engine/tools/preview-bench/args.cjs');
 
-test('preview-bench：相对路径启动不覆盖输入视频', { skip: !existsSync(file) }, () => {
+test('preview-bench：相对路径启动不覆盖输入视频', { skip: !existsSync(file) && '独立导出的 platform 仓库不含外部模板' }, () => {
   const args = createRequire(import.meta.url)(file);
   const cwd = path.resolve('bench'), script = path.join(cwd, 'main.cjs'), v = path.join(cwd, 'a.mp4');
   for (const main of ['main.cjs', script, '.']) assert.deepEqual(args(['electron', main, 'a.mp4'], script, cwd), { video: v, out: undefined });

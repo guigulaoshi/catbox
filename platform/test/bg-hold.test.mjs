@@ -213,3 +213,25 @@ test('问后台的空档里状态变了：又干上活的不收、等这一轮�
     assert.equal(s2.snapshot().switching, null, '取消了就不再冒出来');
   } finally { host.closeAll(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); }
 });
+
+test('热重载遇上已在等后台的 held：保留 label、wasBgBusy、noted 与唤醒观察期', async t => {
+  const { s, boots, state, pass, held, done } = await setup(t);
+  try {
+    state.waiting = true;
+    assert.equal(s.retune({ model: 'opus', effort: 'high', label: 'Claude Opus' }), true);
+    await held(HOLD + 10);
+    assert.equal(boots[0].closed, false);
+    assert.equal(s.snapshot().items.filter(x => x.k === 'note' && /后台还有任务在跑/.test(x.text)).length, 1);
+    // 等后台期间触发热重载：不能冲掉已有 wasBgBusy / label / noted，后台刚结束仍须走观察期
+    const res = s.reload('配置更新');
+    assert.deepEqual(res, { ok: true, deferred: true });
+    state.waiting = false;
+    await pass(HOLD + 10);
+    assert.equal(boots[0].closed, false, '保留 wasBgBusy，后台刚结束仍留观察期不抢先重起');
+    await pass(HOLD * 2);
+    assert.equal(boots[0].closed, true, '观察期满后正常重起');
+    assert.equal(boots.length, 2);
+    assert.equal(boots[1].opts.model, 'opus');
+    assert.equal(s.snapshot().items.filter(x => x.k === 'note' && /后台还有任务在跑/.test(x.text)).length, 1, 'noted 保留，不重复提示');
+  } finally { await done(); }
+});

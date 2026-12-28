@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { renameRetry as rename } from '../lib/agent/jsonfile.mjs';
+import { renameRetry } from '../lib/agent/jsonfile.mjs';
 import { withFileLock } from '../lib/portable.mjs';
 
 export const ARCHIVED = 'archived', HISTORY = 'history';
@@ -53,7 +53,7 @@ export async function movePersonal(home, data, log = line => console.error(line)
     const names = await marked();
     if (names.includes(name)) return;
     const half = `${markFile}.${process.pid}.${randomBytes(4).toString('hex')}`;
-    try { await writeFile(half, JSON.stringify({ names: [...names, name] })); await rename(half, markFile); } catch (e) { await rm(half, { force: true }).catch(() => {}); throw e; }
+    try { await writeFile(half, JSON.stringify({ names: [...names, name] })); await renameRetry(half, markFile); } catch (e) { await rm(half, { force: true }).catch(() => {}); throw e; }
   }, { waitMs: 15000 });
   for (const name of home && path.resolve(home) !== path.resolve(data) ? SETTINGS : []) {
     const from = path.join(home, name), to = path.join(data, name), tmp = `${to}.${process.pid}.${randomBytes(4).toString('hex')}.moving`;
@@ -63,7 +63,7 @@ export async function movePersonal(home, data, log = line => console.error(line)
         const next = mergeSetting(name, JSON.parse(await readFile(to, 'utf8')), JSON.parse(await readFile(from, 'utf8')));
         if (!next) throw new SyntaxError('invalid shape');
         await writeFile(tmp, JSON.stringify(next), { mode: 0o600 });
-        await rename(tmp, to);
+        await renameRetry(tmp, to);
         await rm(from, { force: true });
         moved.push(name);
       } catch (e) { await rm(tmp, { force: true }).catch(() => {}); if (existsSync(from)) log(`${name} 旧版改过的没并进来，旧份还在 ${from}：${e.message}`); }
@@ -75,7 +75,7 @@ export async function movePersonal(home, data, log = line => console.error(line)
       if (!(await readFile(tmp)).equals(await readFile(from))) throw new Error('拷出来的和原来的不一样');
       // 先记下再换上：两份一起起来时，后到的看见新份就一定看得见记号，照「并进来」走，不把旧份留下
       await mark(name);
-      await rename(tmp, to);
+      await renameRetry(tmp, to);
       await rm(from, { force: true });
       moved.push(name);
     } catch (e) { await rm(tmp, { force: true }).catch(() => {}); if (existsSync(from)) log(`${name} 没搬成，旧份还在 ${from}：${e.message}`); }
@@ -86,7 +86,7 @@ export async function movePersonal(home, data, log = line => console.error(line)
     for (const from of sources) {
       if (!existsSync(from)) continue;
       const label = path.basename(from);
-      if (!existsSync(to)) { await rename(from, to); moved.push(label); continue; }
+      if (!existsSync(to)) { await renameRetry(from, to); moved.push(label); continue; }
       if (name.endsWith('.json')) { log(`${name} 两边都有，留着旧份没动：${from}`); continue; }
       for (const child of await readdir(from).catch(() => [])) {
         const a = path.join(from, child), b = path.join(to, child);
@@ -94,14 +94,18 @@ export async function movePersonal(home, data, log = line => console.error(line)
           const mine = await readList(b), theirs = await readList(a);
           if (mine && theirs) {
             const have = new Set(mine.map(x => x?.tid));
-            await writeFile(b, `${JSON.stringify([...mine, ...theirs.filter(x => !have.has(x?.tid))], null, 2)}\n`);
+            const tmp = `${b}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+            try {
+              await writeFile(tmp, `${JSON.stringify([...mine, ...theirs.filter(x => !have.has(x?.tid))], null, 2)}\n`);
+              await renameRetry(tmp, b);
+            } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e; }
             await rm(a, { force: true });
             moved.push(`${label}/index.json`);
           } else log(`${label}/index.json 读不了，留着没动：${a}`);
           continue;
         }
         if (existsSync(b)) { log(`${label}/${child} 两边都有，留着旧份没动：${a}`); continue; }
-        await rename(a, b);
+        await renameRetry(a, b);
         moved.push(`${label}/${child}`);
       }
       await rmdir(from).catch(() => {});

@@ -298,3 +298,49 @@ test('同 Agent 延后重开失败恢复旧模型，过时的失败不会影响�
     assert.deepEqual(notes, replace ? [] : [{ clear: true }]);
   }
 });
+
+test('跨 Agent 切换（handed = true）进行中调用 forget 后不再执行 doneHandoff 与 sayAfterLimit', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sw-forget-'));
+  const ensureGate = Promise.withResolvers(), ensureStarted = Promise.withResolvers();
+  let curAgent = 'claude', doneHandoffCalled = 0, sent = 0, usageChanged = 0;
+  const chat = {
+    term: async (what) => {
+      if (what === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'v', kind: 'chat', agent: curAgent, phase: 'done' }] }) };
+      if (what === 'close') return { ok: true, json: async () => ({ held: false }) };
+      if (what === 'agent/snapshot') return { ok: true, json: async () => ({ agent: curAgent, native: 'n1', items: [{ k: 'me', text: 'hi' }] }) };
+      if (what === 'agent/send') { sent++; return { ok: true, json: async () => ({ ok: true }) }; }
+      if (what === 'agent/switching') return { ok: true, json: async () => ({ ok: true }) };
+      return { ok: false, json: async () => ({}) };
+    },
+    ensure: async () => { ensureStarted.resolve(); return ensureGate.promise; },
+  };
+  const agents = {
+    names: async () => [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }],
+    choices: async () => ({ models: [], efforts: [] }),
+    shell: async a => ({ id: a || curAgent, tune: { model: '', effort: '' } }),
+    save: async () => {},
+  };
+  const store = {
+    find: async () => ({ id: 'v', title: '测试' }),
+    resolve: async () => ({ cwd: top }),
+    ownAgent: async () => curAgent,
+    ownTunes: async () => ({}),
+    setAgent: async (_id, a) => { curAgent = a; },
+    setTune: async () => {},
+    setHandoff: async () => {},
+    doneHandoff: async () => { doneHandoffCalled++; },
+  };
+  try {
+    const sw = createSwitch({ agents, chat, store, dir: top, wait: 0, holdMs: 20, onUsageChange: () => { usageChanged++; } });
+    const moving = sw.move('v', 'codex', { say: '继续' });
+    await ensureStarted.promise;
+    sw.forget(['v']);
+    ensureGate.resolve({ ok: true });
+    await moving;
+    assert.equal(doneHandoffCalled, 0, 'forget 后不再清理交接稿');
+    assert.equal(sent, 0, 'forget 后不再继续发续跑消息');
+    assert.equal(usageChanged, 0, 'forget 后不再触发用量刷新');
+  } finally {
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
+  }
+});

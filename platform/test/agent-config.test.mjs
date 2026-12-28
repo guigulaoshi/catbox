@@ -189,4 +189,63 @@ test('分成好几行的私钥整块抹掉：说明、文本、yaml、.env、脚
   assert.deepEqual(leaked(cutOff), []); assert.match(cutOff, /后面是正文/);
   const doc = `私钥文件的第一行是：\n${PEM('BEGIN', '')}\nExample\n这一段要留着\n也留着\n`;
   assert.match(cleanConfig(doc, '/x/a.md').text, /Example\n这一段要留着\n也留着\n$/);
+  // 无空格 // 注释里的多行私钥整块抹掉
+  const noSpaceComment = `开头\n${block('//', '')}\n结尾\n`;
+  assert.deepEqual(leaked(cleanConfig(noSpaceComment, '/x/a.txt').text), []);
+});
+
+test('.jsonc 走 JSON 清理、无法安全解析的 .json5 抛错不备；带空格引号密钥整段抹掉；YAML 块标量整块抹掉', () => {
+  const jsonc = `{\n  // 注释\n  "env": { "MY_SECRET": "${K(1)}" },\n  "projects": { "/x/秘密": { "a": 1 }, "/x/公开": { "b": 2 } },\n}\n`;
+  const jc = cleanConfig(jsonc, '/x/settings.jsonc', ['/x/秘密']);
+  assert.deepEqual(leaks(jc.text), []);
+  assert.deepEqual(JSON.parse(jc.text), { env: { MY_SECRET: GONE }, projects: { '/x/公开': { b: 2 } } });
+  assert.throws(() => cleanConfig("{ unquoted: 'val' }", '/x/bad.json5'), SyntaxError);
+  const top = mkdtempSync(path.join(tmpdir(), 'agent-config-j5-'));
+  try {
+    const j5 = path.join(top, 'cfg.json5'), warns = [];
+    writeFileSync(j5, "{ unquoted: 'secret' }");
+    const got = cleanCopies({ files: [j5], dir: path.join(top, 'data'), onWarn: w => warns.push(w) });
+    assert.deepEqual(got.exclude, [j5]);
+    assert.equal(warns.length, 1);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+
+  // 成对引号包裹且含空格的密钥值整段抹掉，不在第一个空格截断
+  for (const s of [
+    `tool --password "my secret pass ${K(1)}" --ok 1`,
+    `tool --api-key='part one ${K(2)}'`,
+    `API_KEY="space inside ${K(3)}"`,
+    `curl -u "alice:pass with space ${K(4)}" https://example.com`,
+  ]) {
+    const out = cleanText(s);
+    assert.deepEqual(leaks(out), [], s);
+    assert.ok(!/secret|part|space|with/.test(out), `${s} -> ${out}`);
+  }
+  const loose = cleanConfig(`password: "my secret pass ${K(5)}"\npassphrase = 'alpha beta ${K(6)}'\nname: keep me\n`, '/x/a.ini').text;
+  assert.deepEqual(leaks(loose), []);
+  assert.ok(!/my secret|alpha beta/.test(loose), loose);
+  assert.match(loose, /name: keep me/);
+
+  // YAML 块标量（| / > / |- / >+ 等）整块替换为 GONE，行数不变
+  const yaml = [
+    'api_key: |-',
+    `  first_${K(7)}`,
+    '  second_part',
+    '',
+    'auth:',
+    '  private_key: >+',
+    `    nested_${K(8)}`,
+    '    line_two',
+    '  user: alice',
+    'note: |',
+    '  普通说明不动',
+    '',
+  ].join('\n');
+  const y = cleanConfig(yaml, '/x/cfg.yaml');
+  assert.deepEqual(leaks(y.text), []);
+  assert.ok(!/second_part|line_two/.test(y.text), y.text);
+  assert.equal(y.text.split('\n').length, yaml.split('\n').length, '行数不变');
+  assert.match(y.text, /^api_key: REMOVED-FROM-BACKUP\n/);
+  assert.match(y.text, /  private_key: REMOVED-FROM-BACKUP\n/);
+  assert.match(y.text, /  user: alice\n/);
+  assert.match(y.text, /普通说明不动/);
 });

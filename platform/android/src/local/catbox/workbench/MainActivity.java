@@ -41,6 +41,7 @@ import android.provider.OpenableColumns;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -65,6 +66,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -86,6 +88,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -118,7 +121,12 @@ public class MainActivity extends Activity {
   private final ExecutorService pool = Executors.newCachedThreadPool();
   private final Handler main = new Handler(Looper.getMainLooper());
   private SharedPreferences prefs;
+  private FrameLayout shell;
   private FrameLayout root;
+  private LinearLayout saveBar;
+  private TextView saveLabel;
+  private ProgressBar saveProgress;
+  private int saveInsetTop;
   private WebView web;
   private String pin = "";
   private String activeUrl = "";
@@ -150,9 +158,11 @@ public class MainActivity extends Activity {
     migrate();
     setRequestedOrientation(defaultOrientation());
     dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    shell = new FrameLayout(this);
     root = new FrameLayout(this);
+    shell.addView(root, new FrameLayout.LayoutParams(-1, -1));
     applySystemBars(dark);
-    setContentView(root);
+    setContentView(shell);
     WebView.setWebContentsDebuggingEnabled(webDebugOn());
     // 被系统收掉后从最近任务回来，系统会把当初那个 intent 原样再给一遍：不再照它配对、跳对话
     boolean again = saved != null || (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
@@ -387,6 +397,7 @@ public class MainActivity extends Activity {
     w.setNavigationBarColor(bg);
     w.getDecorView().setSystemUiVisibility(full ? FULL_FLAGS : isDark ? 0 : (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
     if (root != null) root.setBackgroundColor(full ? Color.BLACK : bg);
+    styleSaveBar();
   }
 
   // 手机平时锁定竖屏，平板（smallestScreenWidthDp >= 600）不锁方向；全屏时按重力自由转向
@@ -996,8 +1007,116 @@ public class MainActivity extends Activity {
     + "if(i===0&&t!=='HTML'&&t!=='BODY'){var m=/url\\([\"']?([^\"')]+)/.exec(doc.defaultView.getComputedStyle(e).backgroundImage||'');if(m)try{return new URL(m[1],doc.baseURI).href;}catch(_){}}}return '';}"
     + "try{return f(document,x,y);}catch(_){return '';}})";
 
-  // 同一个地址正在存时忽略连点，免得并发存出两份
+  // 同一个地址正在存时忽略连点，免得并发存出两份；多任务并发时用任务 ID 维护顶部进度浮层显隐
   private final java.util.Set<String> savingUrls = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+  private final AtomicInteger saveSeq = new AtomicInteger(0);
+  private final java.util.LinkedHashMap<Integer, long[]> activeSaves = new java.util.LinkedHashMap<>();
+
+  private void ensureSaveBar() {
+    if (saveBar != null || shell == null) return;
+    LinearLayout bar = new LinearLayout(this);
+    bar.setOrientation(LinearLayout.VERTICAL);
+    bar.setPadding(dp(14), dp(10), dp(14), dp(10));
+    bar.setElevation(dp(4));
+    bar.setClickable(false);
+    bar.setFocusable(false);
+    bar.setVisibility(View.GONE);
+
+    TextView label = new TextView(this);
+    label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+    label.setSingleLine(true);
+    label.setEllipsize(TextUtils.TruncateAt.END);
+    bar.addView(label, new LinearLayout.LayoutParams(-1, -2));
+
+    ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+    pb.setMax(100);
+    pb.setIndeterminate(true);
+    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, dp(5));
+    plp.topMargin = dp(6);
+    bar.addView(pb, plp);
+
+    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+    lp.leftMargin = dp(12);
+    lp.rightMargin = dp(12);
+    lp.topMargin = dp(8) + saveInsetTop;
+    bar.setOnApplyWindowInsetsListener((v, insets) -> {
+      int top = insets.getSystemWindowInsetTop();
+      if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+        top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
+      }
+      if (top != saveInsetTop) {
+        saveInsetTop = top;
+        FrameLayout.LayoutParams curLp = (FrameLayout.LayoutParams) v.getLayoutParams();
+        if (curLp != null) {
+          curLp.topMargin = dp(8) + saveInsetTop;
+          v.setLayoutParams(curLp);
+        }
+      }
+      return insets;
+    });
+    saveBar = bar;
+    saveLabel = label;
+    saveProgress = pb;
+    styleSaveBar();
+    shell.addView(bar, lp);
+    bar.requestApplyInsets();
+  }
+
+  private void styleSaveBar() {
+    if (saveBar == null) return;
+    int fill = dark ? Color.parseColor("#F222242C") : Color.parseColor("#F8FFFFFF");
+    int line = dark ? Color.parseColor("#2A2C35") : Color.parseColor("#E7E8EC");
+    int ink = dark ? Color.parseColor("#ECEEF3") : Color.parseColor("#14151A");
+    int track = dark ? Color.parseColor("#2E313D") : Color.parseColor("#E7E8EC");
+    int honey = Color.parseColor("#F5B92E");
+    saveBar.setBackground(roundBg(fill, 12, line));
+    saveLabel.setTextColor(ink);
+    saveProgress.setProgressTintList(ColorStateList.valueOf(honey));
+    saveProgress.setIndeterminateTintList(ColorStateList.valueOf(honey));
+    saveProgress.setProgressBackgroundTintList(ColorStateList.valueOf(track));
+  }
+
+  private void renderSaveBar(long done, long total, boolean started) {
+    ensureSaveBar();
+    if (saveBar == null) return;
+    if (!started) {
+      saveLabel.setText(Saver.t("正在存到手机…", "Saving to phone…"));
+      saveProgress.setIndeterminate(true);
+    } else if (total > 0) {
+      long d = Math.max(0L, done);
+      int pct = d >= total ? 100 : (int) Math.min(99L, Math.round((d * 100.0) / total));
+      saveLabel.setText(Saver.formatProgress(done, total));
+      saveProgress.setIndeterminate(false);
+      saveProgress.setProgress(pct);
+    } else {
+      saveLabel.setText(Saver.formatProgress(done, total));
+      saveProgress.setIndeterminate(true);
+    }
+    saveBar.setVisibility(View.VISIBLE);
+    saveBar.bringToFront();
+  }
+
+  private void saveProgressStart(int taskId) {
+    activeSaves.put(taskId, new long[] { -1L, -1L });
+    renderSaveBar(0L, -1L, false);
+  }
+
+  private void saveProgressUpdate(int taskId, long done, long total) {
+    if (!activeSaves.containsKey(taskId)) return;
+    activeSaves.put(taskId, new long[] { done, total });
+    renderSaveBar(done, total, true);
+  }
+
+  private void saveProgressFinish(int taskId) {
+    activeSaves.remove(taskId);
+    if (activeSaves.isEmpty()) {
+      if (saveBar != null) saveBar.setVisibility(View.GONE);
+      return;
+    }
+    long[] latest = null;
+    for (long[] st : activeSaves.values()) latest = st;
+    if (latest != null) renderSaveBar(latest[0], latest[1], latest[0] >= 0L);
+  }
 
   private void saveToPhone(String url, String mime, String disposition) {
     if (url == null || url.isEmpty()) return;
@@ -1007,12 +1126,14 @@ public class MainActivity extends Activity {
     }
     final boolean ours = url.startsWith("data:") || sameSite(Uri.parse(url), activeUrl == null || activeUrl.isEmpty() ? null : Uri.parse(activeUrl));
     final String p = pin;
-    // 大视频要下一会儿：先说一声在存
-    if (!url.startsWith("data:")) Toast.makeText(this, Saver.t("正在存到手机…", "Saving to phone…"), Toast.LENGTH_SHORT).show();
+    final int taskId = saveSeq.incrementAndGet();
+    final boolean showBar = !url.startsWith("data:");
+    if (showBar) main.post(() -> saveProgressStart(taskId));
     pool.execute(() -> {
       String msg;
       try {
-        Saver.Saved got = Saver.save(this, url, mime, disposition, ours, p);
+        Saver.Progress cb = showBar ? (done, total) -> main.post(() -> saveProgressUpdate(taskId, done, total)) : null;
+        Saver.Saved got = Saver.save(this, url, mime, disposition, ours, p, cb);
         if (got.existed) {
           msg = got.image ? Saver.t("相册里已有这张图", "Already in Photos") : got.video ? Saver.t("相册里已有这份视频：", "Video already in Photos: ") + got.name : Saver.t("「下载」里已有这份文件：", "Already in Downloads: ") + got.name;
         } else {
@@ -1024,6 +1145,7 @@ public class MainActivity extends Activity {
         msg = Saver.t("没存上", "Couldn't save");
       } finally {
         savingUrls.remove(url);
+        if (showBar) main.post(() -> saveProgressFinish(taskId));
       }
       final String m = msg;
       main.post(() -> Toast.makeText(MainActivity.this, m, Toast.LENGTH_SHORT).show());

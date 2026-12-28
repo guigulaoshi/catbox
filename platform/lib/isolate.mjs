@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { catboxRoot } from './home.mjs';
+import { normPathCase } from './os.mjs';
 
 // 还没建的目录：按已有的那一段解软链
 export function real(p) {
@@ -13,7 +14,7 @@ export function real(p) {
     rest = path.join(path.basename(at), rest); at = up;
   }
 }
-const norm = p => (process.platform === 'linux' ? p : p.toLowerCase());   // Mac、Windows 的盘不分大小写
+const norm = p => normPathCase(p);   // Mac、Windows 的盘不分大小写
 // insideReal：两个都已经是真实路径，不再解软链
 export const insideReal = (p, dir) => { const rel = path.relative(norm(dir), norm(p)); return !rel || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
 export const inside = (p, dir) => insideReal(real(p), real(dir));

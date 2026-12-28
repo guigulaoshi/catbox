@@ -10,7 +10,7 @@
 - **热插拔**（`core/hotplug.mjs`）：三家 MCP 配置与技能目录变了，空闲对话静默重载续接原会话，忙碌的等本轮结束后重载。
 - **开着的对话跟着设置走**：起 Agent 时带进去的东西（回复语言、每步先问、上下文窗口）改了，走 `hotplug.trigger` 让开着的对话重起底下的 Agent（`session.mjs` 重起前经 `refresh` 重问该带什么），正在回的那一轮不打断；要下一句就生效的另带 `tell`。新增「开会话时定死」的设置照此接上。Codex 接回会话时不认新的 `developerInstructions`，由驱动经 `thread/inject_items` 补一条。
 - **进程**：
-  - 经 `lib/agent/proc.mjs` 起的自成一组，起它的进程退出时一起收；主服务和对话服务各记一本账（`run/agent-pids-main.json`、`run/agent-pids.json`），被强杀后下次启动照账本清。
+  - 经 `lib/agent/proc.mjs` 起的自成一组，起它的进程退出时一起收；主服务和对话服务各记一本账（`runtime/run/agent-pids-main.json`、`runtime/run/agent-pids.json`），被强杀后下次启动照账本清。
   - 没人看着、闲着的对话进程最多留 3 个热着（`lib/agent/host.mjs` 的 `MAX_IDLE`），闲满 10 分钟收掉（`lib/term/service.mjs` 的 `IDLE_MS`）。
 - **后台在等的不打断**：收掉对话底下的 Agent，它在后台起的命令、Monitor 会一起没。「先问再收」（见 AGENTS.md「平台规矩」）管到热重载、闲置回收、换模型和强度、额度用完自动换、`start.sh all`；接口是会话的 `bgBusy`、宿主的 `stillWaiting`、`/api/close` 带 `whenFree`、`bin/start.mjs` 的 `busySessions`，还在等就隔 30 秒再看。只等别的对话回话的不算后台忙。用户明确要结束的（归档、`/clear`、「重开」、`--force`）照做。
 - **换模型与换 Agent** 始终带 `whenIdle`，不终止正在干的活；跨 Agent 等本轮结束后读完整记录写交接稿并切过去，等待和切换期间输入框上方显示 `#switching`。上一次是因额度或流量用完停下的，手动换完立刻取消恢复定时器并自动继续。

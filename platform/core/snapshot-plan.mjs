@@ -7,7 +7,7 @@
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { IS_WIN } from '../lib/os.mjs';
+import { IS_WIN, linkDirSync } from '../lib/os.mjs';
 import { expandHome } from './backup-target.mjs';
 import { localConfigs } from './agent-config.mjs';
 import { AGENTS, BACKED_UP } from './personal.mjs';
@@ -297,7 +297,8 @@ function copyKeep(DatabaseSync, src, dest, bad, top, renamed) {
       if (!inside(top, to)) { bad(src, new Error('是指到对话目录外面的链接，没备份')); return; }
       mkdirSync(path.dirname(dest), { recursive: true });
       if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(dest, { force: true });
-      symlinkSync(readlinkSync(src), dest, existsSync(to) && lstatSync(to).isDirectory() ? 'dir' : 'file');
+      if (existsSync(to) && lstatSync(to).isDirectory()) linkDirSync(IS_WIN ? to : readlinkSync(src), dest);
+      else symlinkSync(readlinkSync(src), dest, 'file');
       return;
     }
     if (st.isDirectory()) {

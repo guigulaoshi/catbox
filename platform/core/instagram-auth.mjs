@@ -72,7 +72,7 @@ export function createInstagramAuth({ dir, fetch: get = fetch, now = Date.now, r
       if (dead(t)) next = { error: dead(t) };   // 到期了：记下来，提醒一次
       else if (!due(t)) return;
       else if (unified(t)) {
-        const me = await whose(UNIFIED, t.access_token).catch(() => undefined);   // undefined：没问到，不算失效
+        const me = await whose(UNIFIED, t.access_token).catch(e => (e?.message === NO_NET ? undefined : null));   // 断网/限流不算失效，解绑/撤权按失效处理
         next = me ? { renewed_at: now(), tried_at: 0 } : { tried_at: now(), ...(me === null ? gone : {}) };
       } else {
         const got = await call(`${CLASSIC}/refresh_access_token`, { grant_type: 'ig_refresh_token', access_token: t.access_token }).catch(() => null);

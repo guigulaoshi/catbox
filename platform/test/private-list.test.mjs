@@ -154,10 +154,17 @@ test('下级里的无痕对话：上级的清单和排序不露；老数据自�
   // 新建：分了组的、自己指定目录的
   const g = await tree.add({ parent: 'up', name: '秘密分组', group: '草稿', hidden: true }); clean(); assert.equal((await tree.find(g)).group, '草稿');
   assert.ok(!existsSync(path.join(chats, 'up', 'catbox.json')), '只有无痕的不建空清单');
-  // 上级改名、挪走：下面的还在
+  // 上级改名、挪走：下面的还在，且 hidden-children.json 中的 rec.dir 同步更新为新路径
+  const nested = await tree.add({ parent: 'up', name: '子容器' });
+  await tree.add({ parent: nested, name: '嵌套秘密', group: '内', hidden: true });
   await tree.move({ id: 'up', parent: 'big' });
   assert.ok((await kids('big.up')).includes('秘密一') && (await tree.find(`big.${g}`)).group === '草稿');
+  const movedUp = await tree.find('big.up'), movedNested = await tree.find(`big.${nested}`);
+  assert.equal(path.resolve(json(book)[movedUp.uid].dir), path.resolve(movedUp.dir), '搬家后上级的 rec.dir 同步更新');
+  assert.equal(path.resolve(json(book)[movedNested.uid].dir), path.resolve(movedNested.dir), '搬家后嵌套子节点的 rec.dir 同步更新');
   await tree.move({ id: 'big.up', parent: '' }); clean();
+  assert.equal(path.resolve(json(book)[(await tree.find('up')).uid].dir), path.resolve((await tree.find('up')).dir), '搬回后 rec.dir 同步更新');
+  await tree.remove(nested, { purge: true });
   // 移到别的上级、移回来
   await tree.move({ id: 'up.秘密一', parent: '' }); assert.doesNotMatch(readFileSync(rootsFile, 'utf8'), /秘密/); assert.ok(json(book)[(await tree.find('up')).uid].order.every(x => x.id !== '秘密一'));
   await tree.move({ id: '秘密一', parent: 'up', beforeId: 'up.a' }); clean(); assert.ok((await kids('up')).indexOf('秘密一') < (await kids('up')).indexOf('a'));

@@ -72,7 +72,25 @@ export function createBgResume({ file, gen, waitingAll, send, pendingWakes = nul
     await save({ gen: g, at: now(), chats, ...(Object.keys(left).length ? { owed: left, owedAt } : {}), ...(Object.keys(wakes).length ? { wakes } : {}) });
     return sent;
   }
-  return { tick };
+  async function forget(ids) {
+    const drop = new Set(ids || []);
+    if (!drop.size) return;
+    if (busyTick) await busyTick.catch(() => {});
+    const saved = await read();
+    if (!saved || typeof saved !== 'object') return;
+    let hit = false;
+    for (const key of ['chats', 'owed', 'wakes']) {
+      const map = saved[key];
+      if (!map || typeof map !== 'object') continue;
+      for (const id of drop) if (Object.prototype.hasOwnProperty.call(map, id)) { delete map[id]; hit = true; }
+    }
+    if (!hit) return;
+    const next = { gen: saved.gen || '', at: saved.at || now(), chats: saved.chats || {} };
+    if (saved.owed && Object.keys(saved.owed).length) { next.owed = saved.owed; if (saved.owedAt) next.owedAt = saved.owedAt; }
+    if (saved.wakes && Object.keys(saved.wakes).length) next.wakes = saved.wakes;
+    await save(next);
+  }
+  return { tick, forget };
 }
 
 // 审核、模拟（用户叫起、一直做到做完或喊停）停住了推一句的话；tier 是 core/dev.mjs TEST_TIERS 里那一类

@@ -132,3 +132,38 @@ const t = setInterval(() => {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('只读 GET /api/schedules 读取（含顺手收已结束任务）不触发 onChange 事件', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sched-ro-'));
+  const home = path.join(top, 'home'), dirA = path.join(top, 'a');
+  await mkdir(path.join(dirA, '.catbox'), { recursive: true });
+  await mkdir(home, { recursive: true });
+  const doneDir = path.join(home, 'schedules', 'a_t1');
+  await mkdir(doneDir, { recursive: true });
+  await writeFile(path.join(doneDir, 'r1.log'), 'ok\n');
+  await writeFile(path.join(doneDir, 'r1.code'), '0');
+  await writeFile(path.join(home, 'schedules.json'), JSON.stringify({
+    'a/t1': { run: { at: Date.now() - 1000, pid: 999999, log: 'r1' } },
+  }));
+  await writeFile(path.join(dirA, '.catbox', 'schedules.json'), JSON.stringify([
+    { id: 't1', name: '任务', when: '0 9 * * *', command: 'echo ok' },
+  ]));
+  const nodes = [{ id: 'a', name: '甲', dir: dirA }];
+  let changes = 0;
+  const sched = createSchedules({
+    home,
+    tree: { nodes: async () => nodes, find: async id => nodes.find(x => x.id === id) || null },
+    chat: null,
+    notify: () => {},
+    alerts: { report: async () => {} },
+    onChange: () => { changes++; },
+  });
+  try {
+    const items = await sched.list('catbox');
+    assert.equal(items.length, 1);
+    assert.equal(items[0].running, false, '顺手收进了已结束任务的记录');
+    assert.equal(changes, 0, '只读 list() 不得触发 onChange 事件');
+  } finally {
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

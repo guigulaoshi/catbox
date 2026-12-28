@@ -10,7 +10,7 @@ import path from 'node:path';
 const script = path.join(import.meta.dirname, '../../templates/trip-planner/compat/open-ui.mjs');
 const freePort = () => new Promise(r => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
-test('trip-planner --serve 旅行目录：不把整个目录发出来', { skip: !existsSync(script) }, async () => {
+test('trip-planner --serve 旅行目录：不把整个目录发出来', { skip: !existsSync(script) && '独立导出的 platform 仓库不含外部模板' }, async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'trip-serve-'));
   let child;
   try {

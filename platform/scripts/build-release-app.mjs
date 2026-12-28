@@ -5,7 +5,7 @@
 //   - darwin：CatBox-macOS-arm64.dmg（内含 CatBox.app 与 Applications 软链，临时签名）
 //   - win32 ：CatBox-Windows-x64.zip（解压即用的便携版 CatBox/CatBox.exe，免管理员权限）
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -63,10 +63,14 @@ try {
       for (let at = f; at !== '.'; at = path.posix.dirname(at)) listed.add(at);
     }
   }
-  // 公开仓库自己带着占位的 chats/.gitkeep；自测在里面建的对话已被忽略、不会带上。除此之外还有会带进包里的就是个人那套
-  for (const d of ['chats', 'signing']) {
-    const has = listed ? [...listed].filter(f => f.startsWith(`${d}/`)) : existsSync(path.join(source, d)) ? readdirSync(path.join(source, d)).map(f => `${d}/${f}`) : [];
-    if (has.some(f => f !== `${d}/.gitkeep`)) throw new Error(`${source} 里有 ${d}/ 的内容：这不是导出的公开目录`);
+  // 公开仓库自己带着占位的空文件 chats/.gitkeep；自测在里面建的对话已被忽略、不会带上。signing/ 不许有任何条目，chats/ 除普通空文件 .gitkeep 外不许有其它内容
+  const entries = d => (listed ? [...listed].filter(f => f.startsWith(`${d}/`)) : existsSync(path.join(source, d)) ? readdirSync(path.join(source, d)).map(f => `${d}/${f}`) : []);
+  if (entries('signing').length) throw new Error(`${source} 里有 signing/ 的内容：这不是导出的公开目录`);
+  const chatsEntries = entries('chats');
+  if (chatsEntries.some(f => f !== 'chats/.gitkeep')) throw new Error(`${source} 里有 chats/ 的内容：这不是导出的公开目录`);
+  if (chatsEntries.length) {
+    const st = lstatSync(path.join(source, 'chats', '.gitkeep'));
+    if (st.isSymbolicLink() || !st.isFile() || st.size !== 0) throw new Error(`${source} 里有 chats/ 的内容：这不是导出的公开目录`);
   }
   cpSync(source, embedded, {
     recursive: true,

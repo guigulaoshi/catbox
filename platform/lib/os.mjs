@@ -2,7 +2,7 @@
 // 只收各系统真不一样的几件事：跑一行 shell 命令用谁、找命令、补 PATH、收一整棵进程、谁在听某个端口、看某个进程的命令行、系统通知、软链目录、不让电脑睡、数目录多大。
 // Windows 上跑 shell 命令用 Git 带的 bash（装 Claude Code / Codex 本来就要 Git），这样 catbox.json、定时任务里写的命令两边一样。
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { lstat, readdir, stat, statfs, symlink as fsSymlink } from 'node:fs/promises';
 import { homedir, hostname, tmpdir, release, type as osType, version as osVersion } from 'node:os';
 import path from 'node:path';
@@ -369,6 +369,9 @@ export function junctionTarget(at, target, real = realpathSync) {
   return path.resolve(base, target);
 }
 export function linkDir(target, at) { return IS_WIN ? fsSymlink(junctionTarget(at, target), at, 'junction') : fsSymlink(target, at); }
+export function linkDirSync(target, at) { return IS_WIN ? symlinkSync(junctionTarget(at, target), at, 'junction') : symlinkSync(target, at); }
+// 路径大小写归一化：Mac、Windows 的盘不分大小写，Linux 区分
+export const normPathCase = (p, platform = process.platform) => (platform === 'linux' ? String(p) : String(p).toLowerCase());
 
 
 // 主服务在跑时不让电脑睡（插着电时）：睡着了手机从外面（Tailscale、局域网）连不进来，定时任务也不跑。屏幕照常关。

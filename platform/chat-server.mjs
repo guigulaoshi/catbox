@@ -26,7 +26,7 @@ export function createChat({ mainPort = Number(process.env.CATBOX_PORT || 4500),
   // 一段对话因为额度用完停下：马上告诉主服务（core/limits.mjs），不用等它下一回来看
   const onLimit = (id, limit) => fetch(`${main}/api/limits/hit`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id, ...limit }), signal: AbortSignal.timeout(10000) }).catch(() => {});
   const stillWaiting = waitingProbe(main);
-  return createService({ idOk, resolve, onNative, onLimit, uploadDir, stillWaiting, archiveDir: path.join(personalDir(), HISTORY), ...opts });
+  return createService({ idOk, resolve, onNative, onLimit, uploadDir, uploadsDir: path.join(homeDir(), 'uploads'), stillWaiting, archiveDir: path.join(personalDir(), HISTORY), ...opts });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

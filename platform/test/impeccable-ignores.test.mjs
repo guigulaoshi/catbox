@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const file = path.join(import.meta.dirname, '../../skills/impeccable/scripts/live-browser-ignores.js');
 
-test('**/index.html 不匹配 myindex.html', { skip: !existsSync(file) }, () => {
+test('**/index.html 不匹配 myindex.html', { skip: !existsSync(file) && '独立导出的 platform 仓库不含该技能' }, () => {
   const window = {};
   vm.runInNewContext(readFileSync(file, 'utf8'), { window });
   const skipped = pathname => window.__IMPECCABLE_LIVE_IGNORES__.resolveDetectIgnores({ ignores: { ignoreFiles: ['**/index.html'] }, pathname }).skipScan;

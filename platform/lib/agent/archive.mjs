@@ -6,13 +6,15 @@
 // 随对话目录进每小时快照（Drive 上留着），只追加、不改旧行。
 import { renameRetry } from './jsonfile.mjs';
 import { createHash } from 'node:crypto';
-import { appendFile, copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const monthOf = at => { const d = new Date(Number(at) || Date.now()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 export const safeId = id => String(id || 'misc').replace(/[\\/]+/g, '__').replace(/[\x00-\x1f]/g, '').replace(/^\.+/, '_') || 'misc';
 const PASTED = /（贴了(?:一张图|一个 PDF|一个文件)：([^）\n]+)）/g;
 const FILE_MAX = 50 * 1048576;
+// 与 core/files.mjs 的 SECRET / KEY_FILE 保持一致：归档对话内文件时排除 .local/ 及常见密钥、凭证、数据库文件
+const SECRET_FILE = /(^|\/)(\.local|\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|pass|(sqlite3?|db)(-wal|-shm|-journal)?)$|(^|\/)(?:.*(?:secret|credential|oauth).*|(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|bili-live-open|youtube-client|client_secret[^/]*)\.json|(?:tablet|phone)-key)$/i;
 const hashOf = o => createHash('sha1').update(JSON.stringify(o)).digest('base64url').slice(0, 16);
 // 一条里只留看得懂的：工具步骤最多 30 行、每行 300 字；去掉只在页面上用的字段
 function slim(item) {
@@ -26,8 +28,10 @@ function slim(item) {
 
 export const historyOf = chatDir => path.join(chatDir, '.catbox', 'history');
 // append、recent 带 home 告诉这段对话的目录在哪
-export function createArchive({ dir }) {
+export function createArchive({ dir, uploadsDir = '' }) {
   const seen = new Map(), chains = new Map(), placed = new Map(), chatDirs = new Map();
+  const uploadsRoot = uploadsDir ? path.resolve(uploadsDir) : '';
+  const inside = (root, target) => !!root && (target === root || target.startsWith(root + path.sep));
   const place = (id, chatDir) => {
     const to = historyOf(chatDir), k = safeId(id);
     chatDirs.set(k, path.resolve(chatDir));
@@ -53,22 +57,28 @@ export function createArchive({ dir }) {
     seen.set(key, map);
     return map;
   }
-  // 贴的文件拷进那个月的 files/，回在档案里的相对路径；只拷上传目录或本对话目录内的文件，防任意路径外泄
+  // 贴的文件拷进那个月的 files/，回在档案里的相对路径；只拷平台上传目录或本对话目录内的普通文件（拒绝符号链接与密钥文件），防任意路径外泄
   async function keepFiles(id, m, text) {
     const out = [];
     const own = chatDirs.get(safeId(id)) || '';
-    const allowed = f => {
-      const abs = path.resolve(f);
-      if (own && (abs === own || abs.startsWith(own + path.sep))) return true;
-      return /(?:^|[\\/])uploads[\\/]/.test(abs);
-    };
+    const ownReal = own ? await realpath(own).catch(() => '') : '';
+    const upReal = uploadsRoot ? await realpath(uploadsRoot).catch(() => '') : '';
+    if (!ownReal && !upReal) return out;
     for (const [, file] of String(text || '').matchAll(PASTED)) {
-      if (!allowed(file)) continue;
-      const st = await stat(file).catch(() => null);
-      if (!st?.isFile() || st.size > FILE_MAX) continue;
-      const to = path.join(monthDir(id, m), 'files', path.basename(file));
-      if (!(await exists(to))) { await mkdir(path.dirname(to), { recursive: true }); await copyFile(file, to).catch(() => {}); }
-      out.push(`files/${path.basename(file)}`);
+      const abs = path.resolve(file);
+      const lst = await lstat(abs).catch(() => null);
+      if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > FILE_MAX) continue;
+      const real = await realpath(abs).catch(() => '');
+      if (!real) continue;
+      const inOwn = inside(ownReal, real), inUp = inside(upReal, real);
+      if (!inOwn && !inUp) continue;
+      if (inOwn && !inUp) {
+        const rel = path.relative(ownReal, real).split(path.sep).join('/');
+        if (SECRET_FILE.test(rel)) continue;
+      }
+      const to = path.join(monthDir(id, m), 'files', path.basename(real));
+      if (!(await exists(to))) { await mkdir(path.dirname(to), { recursive: true }); await copyFile(real, to).catch(() => {}); }
+      out.push(`files/${path.basename(real)}`);
     }
     return out;
   }

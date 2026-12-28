@@ -48,7 +48,7 @@ export function findQwen3Asr(dirs = toolDirs('qwen3-asr')) {
 export function createQwen3AsrWorker({ python, model, script = WORKER, idleMs = VOICE_IDLE_MS, startTimeoutMs = 45e3, reqTimeoutMs = 60e3, env = process.env }) {
   let child = null, readyPromise = null, buf = '', idleTimer = null;
   let waiting = null;
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), pending = 0;
 
   const clearIdle = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } };
   const armIdle = () => {
@@ -151,11 +151,13 @@ export function createQwen3AsrWorker({ python, model, script = WORKER, idleMs = 
         return String(res.text || '').replace(/\s+/g, ' ').trim();
       } finally { if (child) armIdle(); }
     });
-    queue = task.catch(() => {});
+    pending++;
+    const over = () => { pending--; };
+    queue = task.then(over, over);
     return orAbort(task, signal);
   }
 
-  return { transcribe, close, pid: () => child?.pid || 0 };
+  return { transcribe, close, pid: () => child?.pid || 0, busy: () => pending > 0 };
 }
 
 export function createVoiceTranscriber({ env = () => process.env, findQwen3 = findQwen3Asr, findWhisper = findWhisperModel, runFile, idleMs = VOICE_IDLE_MS, totalMs = VOICE_TOTAL_MS, qwenMs = VOICE_QWEN_MS, workerFactory = createQwen3AsrWorker } = {}) {
@@ -165,16 +167,26 @@ export function createVoiceTranscriber({ env = () => process.env, findQwen3 = fi
     ));
   }));
 
-  let worker = null, workerKey = '';
+  let worker = null, workerKey = '', peeking = false;
   const close = () => { if (worker) { worker.close(); worker = null; workerKey = ''; } };
 
+  // 边说边认（正在说的那段先认一遍）：只用常驻的 Qwen，它在忙就跳过、不排队，出错不回退；whisper 每次都要重新载入，不拿来边说边认。
+  // 回 { text } 或 { skip: 'none' | 'busy' | 'failed' }。对方断开也让它做完：中途收掉进程，下一次又要重新载入
+  async function partial(bytes, mime = '') {
+    if (!findQwen3()) return { skip: 'none' };
+    if (peeking || worker?.busy?.()) return { skip: 'busy' };
+    peeking = true;
+    try { return { text: await transcribe(bytes, mime, { qwenOnly: true, limitMs: Math.min(25e3, totalMs) }) }; } catch (e) { return { skip: e?.code === 'busy' || e?.message === 'busy' ? 'busy' : 'failed' }; } finally { peeking = false; }
+  }
+
   // gone：对方断开了，没做完的都停下；since：请求什么时候来的
-  async function transcribe(bytes, mime = '', { signal: gone = null, since = Date.now() } = {}) {
+  async function transcribe(bytes, mime = '', { signal: gone = null, since = Date.now(), qwenOnly = false, limitMs = totalMs } = {}) {
+    const cap = Math.min(totalMs, limitMs);
     const left = ms => AbortSignal.timeout(Math.max(0, Math.round(since + ms - Date.now())));
     const either = s => (gone ? AbortSignal.any([gone, s]) : s);
-    const signal = either(left(totalMs));
+    const signal = either(left(cap));
     const qwen = findQwen3();
-    const whisper = findWhisper();
+    const whisper = qwenOnly ? '' : findWhisper();
     if (!qwen && !whisper) throw Object.assign(new Error('没找到本机语音模型（whisper-ggml）'), { userMessage: true });
 
     const tag = randomBytes(6).toString('hex');
@@ -196,9 +208,11 @@ export function createVoiceTranscriber({ env = () => process.env, findQwen3 = fi
             worker = workerFactory({ python: qwen.python, model: qwen.model, idleMs, env: env() });
             workerKey = key;
           }
-          return await worker.transcribe(wav, { signal: whisper ? either(left(Math.min(qwenMs, totalMs))) : signal });
+          if (qwenOnly && worker?.busy?.()) throw Object.assign(new Error('busy'), { code: 'busy' });
+          return await worker.transcribe(wav, { signal: whisper ? either(left(Math.min(qwenMs, cap))) : signal });
         } catch (e) {
           gone?.throwIfAborted();
+          if (qwenOnly && e?.code === 'busy') throw e;
           // 坏掉的进程 worker 自己会收、下次重起；一条音频不行不动大家共用的进程
           console.error(`Qwen3-ASR 识别失败${whisper ? '，回退 whisper-cli' : ''}：${e?.message || e}`);
           if (!whisper) throw Object.assign(new Error('语音识别失败，请重试'), { userMessage: true });
@@ -217,5 +231,5 @@ export function createVoiceTranscriber({ env = () => process.env, findQwen3 = fi
     }
   }
 
-  return { transcribe, close };
+  return { transcribe, partial, close };
 }

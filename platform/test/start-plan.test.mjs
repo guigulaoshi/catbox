@@ -45,13 +45,12 @@ test('stale：代码比在跑的服务新才要重启对话服务；测试、外
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 
-test('Windows 上在对话里重启、停对话服务：起停脚本先挪出对话服务的进程树（不然 taskkill /T 连它一起收，两个服务停了没人再起）', async () => {
+test('在对话里重启、停对话服务：起停脚本先挪出对话服务的进程树（不然连它一起收，两个服务停了没人再起）', async () => {
   const inChat = { CATBOX_EDIT_ID: 'catbox' };
-  for (const cmd of ['all', 'restart', 'boot', 'fresh', 'stop', 'down']) assert.equal(mustLeaveTree({ isWin: true, env: inChat, cmd }), true, cmd);
-  for (const cmd of ['', 'main']) assert.equal(mustLeaveTree({ isWin: true, env: inChat, cmd }), false, `${cmd || '起没在跑的'}不碰对话服务，不用挪`);
-  assert.equal(mustLeaveTree({ isWin: false, env: inChat, cmd: 'all' }), false, 'mac / Linux 的 Agent 各自一个进程组，不用挪');
-  assert.equal(mustLeaveTree({ isWin: true, env: {}, cmd: 'all' }), false, '桌面外壳、命令行直接调的不在树里');
-  assert.equal(mustLeaveTree({ isWin: true, env: { ...inChat, CATBOX_START_OUT: '1' }, cmd: 'all' }), false, '挪出来的那一份不再挪');
+  for (const cmd of ['all', 'restart', 'boot', 'fresh', 'stop', 'down']) assert.equal(mustLeaveTree({ env: inChat, cmd }), true, cmd);
+  for (const cmd of ['', 'main']) assert.equal(mustLeaveTree({ env: inChat, cmd }), false, `${cmd || '起没在跑的'}不碰对话服务，不用挪`);
+  assert.equal(mustLeaveTree({ env: {}, cmd: 'all' }), false, '桌面外壳、命令行直接调的不在树里');
+  assert.equal(mustLeaveTree({ env: { ...inChat, CATBOX_START_OUT: '1' }, cmd: 'all' }), false, '挪出来的那一份不再挪');
   // 每处收对话服务、或在树里干等这一轮之前都先挪
   const src = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'start.mjs'), 'utf8');
   const body = src.slice(src.indexOf('let cmd = process.argv[2]'));
@@ -65,12 +64,16 @@ test('Windows 上在对话里重启、停对话服务：起停脚本先挪出对
 
 test('在对话里停别的一套（试用版、测试起的）不挪到后台：只有要停的对话服务是自己的上级才挪', () => {
   const inChat = { CATBOX_EDIT_ID: 'x' };
-  assert.equal(mustLeaveTree({ isWin: true, env: inChat, cmd: 'stop', hosts: false }), false, '停的不是自己这套，就地做完');
-  assert.equal(mustLeaveTree({ isWin: true, env: inChat, cmd: 'stop', hosts: true }), true);
+  assert.equal(mustLeaveTree({ env: inChat, cmd: 'stop', hosts: false }), false, '停的不是自己这套，就地做完');
+  assert.equal(mustLeaveTree({ env: inChat, cmd: 'stop', hosts: true }), true);
   const rows = [{ pid: 1, ppid: 0 }, { pid: 100, ppid: 1 }, { pid: 200, ppid: 100 }, { pid: 300, ppid: 200 }, { pid: 900, ppid: 1 }];
   assert.equal(underAny(rows, 300, [100]), true, '对话服务 → Agent → 本进程');
   assert.equal(underAny(rows, 300, [900]), false, '别的一套的对话服务不在上级链里');
   assert.equal(underAny(rows, 300, []), false);
+  // 中间那层 shell 先退了：上级变成 1，进程组还是 Agent 那一组，照样会被一起收
+  const cut = [{ pid: 100, ppid: 1, pgid: 100 }, { pid: 200, ppid: 100, pgid: 200 }, { pid: 300, ppid: 1, pgid: 200 }, { pid: 400, ppid: 1, pgid: 400 }];
+  assert.equal(underAny(cut, 300, [100]), true, '同一进程组的组长在对话服务底下');
+  assert.equal(underAny(cut, 400, [100]), false, '自成一组、上级也断了：收不到它');
 });
 
 test('CLI：start/setup/chat-migrate/tools 的 --help 返回 0，非法子命令或空 --lang= 返回 2 且不启动服务', async () => {

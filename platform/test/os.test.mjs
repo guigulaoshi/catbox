@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, walkSize, pathKey, processRows, processTable, shellArgv, withNode, withPath, fillCommand } from '../lib/os.mjs';
+import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, linkDirSync, normPathCase, walkSize, pathKey, processRows, processTable, shellArgv, withNode, withPath, fillCommand } from '../lib/os.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Mac 外壳（app/）、安卓、构建脚本本来就只在那个系统上跑
@@ -281,6 +281,42 @@ test('挪旧日志：还被刚退的进程占着就等一下再挪；没有、�
     assert.equal(keepLast(log, { rename: (a, b) => { if (busy-- > 0) throw Object.assign(new Error('占着'), { code: 'EBUSY' }); renameSync(a, b); } }), true);
     assert.equal(readFileSync(path.join(dir, 'main.1.log'), 'utf8'), '旧的');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('目录软链在 Windows 上走 junction（无管理员权限也能建），平台和模板源码不裸写 dir 软链', () => {
+  const root = path.join(plat, '..'), bad = [];
+  const checkFile = (abs, rel) => {
+    readFileSync(abs, 'utf8').split('\n').forEach((line, i) => {
+      if (/^\s*(\/\/|\*)/.test(line)) return;
+      if (/\bsymlink(?:Sync)?\s*\(/.test(line) && /['"]dir['"]/.test(line) && !/['"]junction['"]/.test(line)) {
+        bad.push(`${rel}:${i + 1} 目录软链在 Windows 上要用 junction（平台用 linkDir/linkDirSync）`);
+      }
+    });
+  };
+  for (const f of files(plat)) if (f !== path.join(plat, 'lib', 'portable.mjs')) checkFile(f, path.relative(root, f).replace(/\\/g, '/'));
+  const skip = new Set(['node_modules', 'test', 'tests', 'vendor', 'dist']);
+  const walk = dir => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name.startsWith('.') || skip.has(e.name)) continue;
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (/\.(mjs|js)$/.test(e.name) && e.name !== 'portable.mjs') checkFile(f, path.relative(root, f).replace(/\\/g, '/'));
+    }
+  };
+  if (statSync(path.join(root, 'templates'), { throwIfNoEntry: false })) walk(path.join(root, 'templates'));
+  assert.deepEqual(bad, []);
+
+  // linkDirSync 与 normPathCase 行为验收
+  const top = mkdtempSync(path.join(tmpdir(), 'catbox-linkdir-'));
+  try {
+    const src = path.join(top, 'src'), dst = path.join(top, 'dst');
+    mkdirSync(src); writeFileSync(path.join(src, 'ok.txt'), 'hi');
+    linkDirSync(src, dst);
+    assert.equal(readFileSync(path.join(dst, 'ok.txt'), 'utf8'), 'hi');
+  } finally { rmSync(top, { recursive: true, force: true }); }
+  assert.equal(normPathCase('/Users/AbC', 'darwin'), '/users/abc');
+  assert.equal(normPathCase('C:\\Users\\AbC', 'win32'), 'c:\\users\\abc');
+  assert.equal(normPathCase('/home/AbC', 'linux'), '/home/AbC');
 });
 
 test('命令里的 {template}：Windows 的反斜杠换成 /，目录带空格就套引号，经系统的 shell 真能跑起来', () => {
