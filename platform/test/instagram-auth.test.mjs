@@ -36,7 +36,7 @@ test('粘贴钥匙：问得出账号才存，两种回话样子都认，不像�
 });
 
 test('粘贴钥匙没成：不存，说人话，不带接口原文和钥匙', async () => {
-  for (const [reply, want] of [[expired, /用不了/], [() => { throw new TypeError(`fetch failed ${KEY}`); }, /没连上 Instagram/], [() => new Response('oops', { status: 502 }), /没连上 Instagram/], [() => Response.json({}), /用不了/]]) {
+  for (const [reply, want] of [[expired, /用不了/], [() => { throw new TypeError(`fetch failed ${KEY}`); }, /没连上 Instagram/], [() => new Response('oops', { status: 502 }), /没连上 Instagram/], [() => Response.json({}), /看不到 Instagram 账号/], [() => Response.json({ error: { code: 4, message: 'limit' } }, { status: 403 }), /稍后再试/]]) {
     const s = await setup(reply);
     try {
       await assert.rejects(s.ig.save(KEY), e => want.test(e.message) && !e.message.includes(KEY));
@@ -80,6 +80,7 @@ test('续不上：断网照用旧的、一小时内不再试；接口说钥匙�
     assert.equal((await s.ig.status()).connected, true, '重新粘贴就好了');
     s.clock.t += 61 * DAY;
     await assert.rejects(s.ig.access(), /到期了/); assert.equal(s.refreshes().length, 2);
+    await assert.rejects(s.ig.access(), /到期了/); assert.equal(s.deaths.length, 2, '到期也提醒，只一次');
   } finally { await s.cleanup(); }
 });
 
@@ -95,6 +96,35 @@ test('续的工夫用户换了钥匙或删掉了：不盖掉、不写回来；�
   } finally { await s.cleanup(); }
   const t = await setup(() => me(), { renew: false });
   try { await t.ig.save(KEY); t.clock.t += 30 * DAY; assert.equal((await t.ig.access()).access_token, KEY); assert.equal(t.refreshes().length, 0); } finally { await t.cleanup(); }
+});
+
+test('Unified Login 的钥匙：问 graph.facebook.com 认账号，钥匙不进网址；不续期，每天问一次，限流断网不算失效，明说不行才记失效', async () => {
+  const KEY3 = `EAA${'c'.repeat(60)}`; let mode = 'ok';
+  const s = await setup((u, n) => {
+    assert.ok(!u.href.includes(KEY3), '钥匙不进网址');
+    assert.equal(u.origin + u.pathname, 'https://graph.facebook.com/v27.0/me/assigned_instagram_accounts');
+    if (mode === 'net') throw new TypeError('fetch failed');
+    return mode === 'busy' ? Response.json({ error: { code: 4 } }, { status: 403 }) : mode === 'dead' ? expired() : Response.json({ data: [{ id: '1784', username: 'demo_user' }] });
+  });
+  try {
+    assert.deepEqual(await s.ig.save(KEY3), { account: 'demo_user' });
+    const got = await s.ig.access();
+    assert.deepEqual([got.api, got.user_id, got.expires_at], ['https://graph.facebook.com', '1784', 0]);
+    assert.equal(s.calls.length, 1);
+    s.clock.t += 90 * DAY; await s.ig.access(); await s.ig.access(); assert.equal(s.calls.length, 2, '不按 60 天算到期，一天只问一次');
+    for (const m of ['busy', 'net']) { mode = m; s.clock.t += 1.1 * DAY; assert.equal((await s.ig.access()).access_token, KEY3, m); }
+    mode = 'dead'; s.clock.t += 1.1 * DAY;
+    await assert.rejects(s.ig.access(), /失效了/);
+    assert.equal(s.deaths.length, 1);
+  } finally { await s.cleanup(); }
+});
+
+test('用哪个接口是问出来的，不按钥匙开头猜；两边都不认才说用不了', async () => {
+  const odd = `EAA${'d'.repeat(60)}`;
+  const s = await setup(u => (u.hostname === 'graph.facebook.com' ? expired() : me()));
+  try { await s.ig.save(odd); assert.equal((await s.ig.access()).api, 'https://graph.instagram.com'); assert.deepEqual(s.calls.map(u => u.hostname), ['graph.facebook.com', 'graph.instagram.com']); } finally { await s.cleanup(); }
+  const t = await setup(u => (u.hostname === 'graph.instagram.com' ? expired() : Response.json({ data: [{ id: '9', username: 'x' }] })));
+  try { await t.ig.save(KEY); assert.equal((await t.ig.access()).api, 'https://graph.facebook.com'); } finally { await t.cleanup(); }
 });
 
 test('平台接口：列表有 Instagram 一行、算谁在用；粘贴和取钥匙都要本机标记；列表不露钥匙；删除清掉本机那份', async () => {

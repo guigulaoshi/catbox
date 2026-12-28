@@ -560,7 +560,7 @@ function keyBox(c) {
   const box = el('div', 'int-pick'), line = el('div', 'int-folder');
   const tip = el('p', 'set-note'), link = el('a', '', '打开 Meta 开发者后台');
   link.href = 'https://developers.facebook.com/apps/'; link.target = '_blank'; link.rel = 'noopener';
-  tip.append(el('span', '', '在自己的 Meta 应用里加上 Instagram 专业号，生成钥匙后整段粘贴。到期前会自动续。'), ' ', link);
+  tip.append(el('span', '', '在自己的 Meta 应用里加上 Instagram 专业号，权限勾上 instagram_manage_insights，生成钥匙后整段粘贴。能续的自动续，失效了会提醒你换。'), ' ', link);
   const input = el('input'); input.type = 'password'; input.autocomplete = 'off'; input.spellcheck = false; input.value = keyDraft; input.disabled = keyBusy;
   input.setAttribute('aria-label', '钥匙');
   const save = el('button', 'int-btn main', keyBusy ? '正在连接…' : '保存'); save.type = 'button'; save.disabled = keyBusy || !keyDraft.trim();

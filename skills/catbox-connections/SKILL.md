@@ -40,19 +40,21 @@ curl -s -H 'X-Catbox: 1' "${CATBOX_API:-http://127.0.0.1:4500}/api/connections/t
 
 ## Instagram：配钥匙与取用
 
-走官方的 Instagram API with Instagram Login，只读自己的号。账号要是公开的专业号（创作者或商家），不用绑 Facebook 主页，自己用不用送审。登录、建应用、生成和粘贴钥匙都由用户做，Agent 只说下一步点哪里，不经手钥匙：
+走官方 Instagram 接口，只读自己的号。Meta 推荐新应用用 Unified Login，老的 Instagram Login 也收。账号要是公开的专业号（创作者或商家），不用绑 Facebook 主页，自己用不用送审。登录、建应用、生成和粘贴钥匙都由用户做，Agent 只说下一步点哪里，不经手钥匙：
 
-1. 打开 `https://developers.facebook.com/apps/`，新建一个「商务」类型的应用，加上 Instagram 产品。
-2. 左侧「Instagram › API setup with Instagram login」里加上自己的账号，权限要 `instagram_business_basic` 和 `instagram_business_manage_insights`，点「Generate token」，整段复制。
-3. 到「设置 › 连接」，在 Instagram 那一行点「粘贴钥匙」。平台会问出是哪个账号再存。
+1. 打开 `https://developers.facebook.com/apps/`，新建一个应用（归在自己的 business portfolio 下），用途选「Manage messaging & content on Instagram」，进「Customize › API setup with Unified login」。
+2. 第 1 步「Create new configuration」，在预览里点「Edit permissions」勾上 `instagram_manage_insights`（默认没勾，不勾读不到播放和触达；`instagram_basic` 默认就有），再点「Use this configuration」。预览里会写钥匙多久到期。
+3. 第 2 步「Generate access tokens」点「Add account」加上自己的账号，到 Instagram 网页版「设置 › 网站权限 › 应用和网站 › 测试者邀请」里接受，回来点「Generate token」，整段复制（只显示一次）。
+   已有的老应用只有「API setup with Instagram login」的，在那里加账号、点「Generate token」，权限是 `instagram_business_basic` 和 `instagram_business_manage_insights`。
+4. 到「设置 › 连接」，在 Instagram 那一行点「粘贴钥匙」。平台会问出是哪个账号再存。
 
 ```bash
 curl -s -H 'X-Catbox: 1' "${CATBOX_API:-http://127.0.0.1:4500}/api/connections/token?id=instagram"
-# → { "access_token": "...", "expires_at": 1797..., "user_id": "...", "username": "..." }
+# → { "access_token": "...", "api": "https://graph.facebook.com", "expires_at": 0, "user_id": "...", "username": "..." }
 ```
 
-- 拿它调 `https://graph.instagram.com` 的官方接口；钥匙不写进文件、日志或回复里，报错里带网址的先去掉 `access_token` 参数。
-- 钥匙管 60 天，平台自动续，每次用都重新取、不自己存一份。接口报没连接、到期或失效时，请用户重新粘贴。
+- 拿它调 `api` 给的那个官方接口，路径里写 `user_id`（`graph.facebook.com` 上 `me` 不是 Instagram 账号）；`expires_at` 是 0 表示不知道或不会到期。钥匙放请求头 `Authorization: Bearer`，不写进文件、日志或回复里，报错里带网址的先去掉 `access_token` 参数。
+- 能续的平台自动续，每次用都重新取、不自己存一份。接口报没连接、到期或失效时，请用户重新粘贴。
 - 在「设置 › 连接」删除只删本机这份；要彻底撤掉授权，请用户到 Instagram 的「网站权限 › 应用和网站」里移除那个应用。
 
 ## Gmail：查信与标已读

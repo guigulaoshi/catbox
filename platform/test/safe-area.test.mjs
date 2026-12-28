@@ -34,6 +34,7 @@ const EXEMPT = {
   'templates/media/media/web/files.html': '「文件」只在电脑剪辑页（/edit）的右栏里',
   'templates/media/media/web/panel.html': '平板当副屏的页，在平板自己的浏览器里打开',
   'templates/media/media/server.mjs': '告诉主播平板打开哪个地址的说明页，在电脑上看',
+  'templates/media/media/common/instagram-api.mjs': '哈基杯独立运行时在浏览器里开的贴钥匙页，在猫窝里转去「设置 › 连接」、也不让嵌',
   'templates/media/media/platform/agent/chat.html': '嵌在剪辑页中间那一栏里，顶上是剪辑页自己的条',
   'templates/media/media/platform/term/term.html': '嵌在剪辑页中间那一栏里，顶上是剪辑页自己的条',
   'templates/media/skills/code-publish/': '发到游戏平台上的页面和片段',
