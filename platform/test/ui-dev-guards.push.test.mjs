@@ -40,8 +40,8 @@ test('猫窝直属子对话定时按子对话名分组 + 后台页并发重画�
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
   try {
-    // 1. 猫窝待办页：直属子对话按「定时子对话」分组，不归到「猫窝」
-    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
+    // 1. 猫窝「任务」页：直属子对话按「定时子对话」分组，不归到「猫窝」
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=en`);
     await page.waitForSelector('.sgroup summary b');
     const groups = await page.$$eval('.sgroup summary b', els => els.map(e => e.textContent.trim()));
     assert.ok(groups.includes('定时子对话'), `直属子对话应按子对话名分组，实际：${groups.join(', ')}`);
@@ -50,6 +50,7 @@ test('猫窝直属子对话定时按子对话名分组 + 后台页并发重画�
 
     // 2. 待办删除按钮慢网防重入：连点 3 次只发 1 次 POST
     // 三下点在同一拍里，要是没防住，三个 POST 都在第一个回来之前发出；删完会再取一遍待办（GET），等到那次 GET 时该发的 POST 都已经数到了
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
     let todoPosts = 0;
     await page.route('**/api/dev/todos', async route => {
       if (route.request().method() === 'POST') todoPosts++;

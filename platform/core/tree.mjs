@@ -145,7 +145,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     // 坏了的不拿新内容整个盖掉（模板、图标这些就丢了）：先修好
     if (cur?.broken) throw new Error('这段对话的 .catbox/chat.json 坏了，先修好再改');
     const next = { ...(cur || {}), ...patch };
-    for (const [k, v] of Object.entries(next)) if (v === undefined || v === false || v === '') delete next[k];
+    for (const [k, v] of Object.entries(next)) if (v === undefined || (v === false && k !== 'location') || v === '') delete next[k];
     await mkdir(path.join(dir, '.catbox'), { recursive: true });
     await save(chatFile(dir), next);
     return next;
@@ -307,7 +307,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     return { templateId, tplBase, templateDir, skillFiles };
   }
 
-  async function expand(out, { id, dir, base, parent, depth, src, sameDir, listedChildren = src ? [] : base.children, parentHidden = false, fallbackName = '' }) {
+  async function expand(out, { id, dir, base, parent, depth, src, sameDir, listedChildren = src ? [] : base.children, parentHidden = false, parentLocation = false, fallbackName = '' }) {
     if (depth > 8 || out.some(n => n.id === id)) return;
     // 猫窝的清单（catbox.json）跟着平台代码走，个人数据目录在 chats/ 下：self.manifest 指着它；用户在猫窝下面建的下级记在个人目录那份里
     const selfManifest = id === self.id && self.manifest;
@@ -387,10 +387,14 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     const suggests = normList(m.suggests);
     if (!missing) void skills?.syncChatSkills?.(dir, templateId);
     const isHidden = !!(chatMeta?.hidden || parentHidden);
+    const isLocation = typeof chatMeta?.location === 'boolean'
+      ? chatMeta.location
+      : (typeof tplBase?.location === 'boolean' ? tplBase.location : !!parentLocation);
     const tplRequires = requiresOf(tplBase);
     const tplLimit = Number(tplBase.limit) > 0 ? Number(tplBase.limit) : 0;
     out.push({
       id, name, dir, parent, depth, group: String(base.group || ''),
+      location: isLocation,
       ...(isHidden ? { hidden: true } : {}),
       ...(tplRequires.length ? { tplRequires } : {}),
       ...(tplLimit ? { tplLimit } : {}),
@@ -474,7 +478,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     if (order.length) { const rank = k => { const i = order.indexOf(String(k.c.group || '')); return i < 0 ? order.length : i; }; kids.sort((a, b) => rank(a) - rank(b)); }
     const customOrder = orderOf(chatMeta, secretRec);
     if (customOrder.length) { const rank = k => { const i = customOrder.indexOf(k.c.id); return i < 0 ? customOrder.length : i; }; kids.sort((a, b) => rank(a) - rank(b)); }
-    for (const { c, src: s, dir: cdir, listedChildren } of kids) await expand(out, { id: `${id}.${c.id}`, dir: cdir, base: c, parent: id, depth: depth + 1, src: s, sameDir: false, listedChildren, parentHidden: isHidden });
+    for (const { c, src: s, dir: cdir, listedChildren } of kids) await expand(out, { id: `${id}.${c.id}`, dir: cdir, base: c, parent: id, depth: depth + 1, src: s, sameDir: false, listedChildren, parentHidden: isHidden, parentLocation: isLocation });
   }
 
   let claimed = new Set();
@@ -970,6 +974,16 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     }
   }
 
+  async function setLocation(id, on) {
+    const all = await nodes(), n = all.find(x => x.id === id);
+    if (!n) throw new Error('没有这段对话');
+    if (n.missing) throw new Error('找不到这段对话的文件夹');
+    await writeChat(n.dir, { location: !!on });
+    const parentNode = n.parent ? all.find(x => x.id === n.parent) : null;
+    if (parentNode) dropList(parentNode.dir);
+    return { id, location: !!on };
+  }
+
   // 对话不变的编号（chat.json 的 uid）：移动、改名、同名重建都认得出是不是同一段。没有的现补一个
   async function uidFor(id) {
     const n = await find(id);
@@ -984,7 +998,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
   let line = Promise.resolve();
   const inLine = fn => (...a) => { const run = line.catch(() => {}).then(() => fn(...a)); line = run; return run; };
   return {
-    nodes, find, trail, add: inLine(add), remove: inLine(remove), restore: inLine(restore), rename: inLine(renameNode), move: inLine(moveNode), uidFor: inLine(uidFor),
+    nodes, find, trail, add: inLine(add), remove: inLine(remove), restore: inLine(restore), rename: inLine(renameNode), setLocation: inLine(setLocation), move: inLine(moveNode), uidFor: inLine(uidFor),
     writeChat, chatOf, dirFate,
     roots, rootsFile, settleRoots: inLine(async () => { await settleRoots(); await settleKids(); }),
   };

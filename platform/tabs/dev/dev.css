@@ -101,8 +101,6 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .todo-row.doing { border-left: 3px solid var(--honey); padding-left: 11px; background: color-mix(in oklab, var(--honey) 12%, var(--paper)); }
 .doing-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; color: var(--honey); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .doing-badge .pulse-dot { width: 6px; height: 6px; }
-.todo-subhead { display: flex; align-items: center; gap: 6px; padding: 5px 14px; border-top: 1px solid var(--line); background: color-mix(in oklab, var(--wash) 55%, transparent); color: var(--mute); font-size: 11.5px; font-weight: 600; }
-.todo-subhead.doing { color: var(--honey); background: color-mix(in oklab, var(--honey) 8%, var(--paper)); }
 .todo-check { width: 17px; height: 17px; accent-color: var(--honey); cursor: pointer; margin: 2px 0 0; }
 .todo-mark { width: 17px; height: 17px; margin-top: 2px; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--ok); }
 .todo-mark.doing { color: var(--honey); }
@@ -191,8 +189,8 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .xchecks { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 9px 14px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .xchk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .xchk i { width: 7px; height: 7px; border-radius: 50%; background: #3fae5a; }
-.xchk.bad i { background: #d0553f; }
-.xchk.bad { color: #d0553f; }
+.xchk.bad i { background: var(--bad); }
+.xchk.bad { color: var(--bad); }
 .xnote { padding: 0 14px 10px; font-size: 12.5px; color: var(--mute); }
 .group > .svclog { margin: 0 14px 12px; }
 
@@ -202,7 +200,7 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .cluster .crewjobs .job.go:hover { background: var(--wash); }
 .cluster + .group { margin-top: 14px; }
 
-/* 待办下面的定时任务（sched.js）：下拉菜单需要跨出卡片边界，不能被 .group 的 overflow: hidden 裁切 */
+/* 「任务」页的定时（sched.js）：下拉菜单需要跨出卡片边界，不能被 .group 的 overflow: hidden 裁切 */
 .sched-sec { overflow: visible; }
 .sched-sec .gname { justify-content: flex-start; gap: 8px; border-radius: 11px 11px 0 0; }
 .sched { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: start; gap: 8px 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
@@ -230,7 +228,7 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .schedmenu button { height: 30px; padding: 0 10px; border: 0; border-radius: 7px; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
 .schedmenu button:hover { background: var(--wash); }
 .schedmenu button[aria-busy="true"] { background: var(--wash); color: var(--honey); opacity: .85; cursor: progress; }
-.schedmenu button.bad { color: #d9480f; }
+.schedmenu button.bad { color: var(--bad); }
 .schedmenu button.sure { background: color-mix(in oklab, #d9480f 14%, transparent); font-weight: 600; }
 .schedlog { grid-column: 1 / -1; display: grid; gap: 6px; }
 .schedlog select { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; }
@@ -331,8 +329,6 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 #push-more { min-height: 1px; }
 .tag.run { color: var(--honey); }
 @media (max-width: 760px) { .tier { grid-template-columns: 1fr; } }
-.todo-subhead.triage { color: var(--honey); }
-.todo-subhead.waiting { color: var(--mute); }
 .todo-move, .todo-wait { white-space: nowrap; }
 
 /* 待议行内小讨论卡片：顶栏元信息单独一行，正文占满整卡宽度 + 讨论记录 + 可点击选项 + 输入框 */
@@ -387,23 +383,6 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 /* 执行中那行：在哪段对话里做 */
 .todo-row.doing .runby { display: inline-flex; gap: 3px; color: var(--mute); white-space: nowrap; }
 
-/* 执行 + 下拉小三角 */
-.exec-split { display: inline-flex; white-space: nowrap; }
-.exec-split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.exec-split > .exec-more { padding: 0 7px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid color-mix(in oklab, var(--honey-ink) 25%, transparent); }
-.exec-menu { position: fixed; z-index: 50; min-width: 120px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); box-shadow: 0 6px 20px rgb(0 0 0 / .16); }
-.exec-item { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
-.exec-item:hover { background: color-mix(in oklab, var(--honey) 18%, transparent); }
-/* swarm it! 弹窗页（swarm.html） */
-.swarm-hint { margin: 0 0 14px; color: var(--mute); font-size: 12.5px; line-height: 1.5; }
-.swarm-row { display: flex; align-items: center; gap: 12px; }
-.swarm-row input[type=range] { flex: 1; accent-color: var(--honey); }
-.swarm-n { min-width: 48px; text-align: right; white-space: nowrap; }
-.swarm-per { margin: 6px 0 0; color: var(--mute); font-size: 12px; }
-.swarm-err:empty { display: none; }
-.swarm-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-.swarm-acts .btn { white-space: nowrap; }
-
 /* 进行中：按对话一张卡——哪段对话、哪家 Agent、跑了多久；在做哪件事；第几步在干什么；后台的测试和命令 */
 .live-runs:empty { display: none; }
 /* 框里一行一段对话，不在圆角框里再套圆角卡：行间细线，左边一道竖线标在跑（停了的灰） */
@@ -440,3 +419,19 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .resline .btn.link { height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; }
 .resline .btn.link:disabled { text-decoration: none; cursor: default; }
 .reshead { margin: 18px 2px 8px; font-size: 13px; font-weight: 600; color: var(--mute); white-space: nowrap; }
+
+:root[data-view] .top { display: none; }   /* 数据变了自己更新，外壳右上角也有刷新 */
+.pick-all { display: inline-flex; align-items: center; gap: 10px; color: var(--mute); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.pick-all .todo-check { margin: 0; }
+.todo-link { color: inherit; text-decoration: underline; text-decoration-color: var(--honey); text-underline-offset: 2px; overflow-wrap: anywhere; }
+.todo-row.fyi { grid-template-columns: minmax(0, 1fr) auto; }
+@media (max-width: 560px) { .todo-row.fyi:not(.triage-card):not(.gone) { grid-template-columns: minmax(0, 1fr); } }
+/* 待议：有事时标题亮蜂蜜色 */
+.need-sec.some { border-color: color-mix(in oklab, var(--honey) 60%, var(--line)); }
+.need-sec.some > .gname { background: color-mix(in oklab, var(--honey) 16%, var(--paper)); }
+.need-n { min-width: 18px; padding: 0 6px; box-sizing: border-box; border-radius: 99px; background: var(--honey); color: #14151a; font-size: 12px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.run-answer { margin-left: auto; white-space: nowrap; }
+.sgroup > summary .gact { margin-left: auto; }
+.todo-doing { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 14px; border: 0; border-top: 1px solid var(--line); background: color-mix(in oklab, var(--honey) 6%, var(--paper)); color: var(--ink); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
+.todo-doing::after { content: ''; width: 5px; height: 5px; margin-left: auto; border-right: 1.5px solid var(--mute); border-bottom: 1.5px solid var(--mute); transform: rotate(-45deg); }
+.todo-doing:active { opacity: .7; }

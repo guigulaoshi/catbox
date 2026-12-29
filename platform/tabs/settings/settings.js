@@ -4,7 +4,7 @@ import { drawDevices } from './devices.js';
 import { drawWebAccess } from './web-access.js';
 import { drawHosts } from './hosts.js';
 import { drawData } from './data.js';
-import { androidBridge, nativeHas, nativeSync } from '/android-bridge.js';
+import { androidBridge, nativeCall, nativeHas, nativeSync } from '/android-bridge.js';
 const MODES = [
   { key: '', name: '跟随系统', color: 'linear-gradient(135deg, #16171c 50%, #ffffff 50%)' },
   { key: 'dark', name: '黑夜', color: '#16171c' },
@@ -802,6 +802,36 @@ async function loadAppUpdate() {
 }
 try { window.top.addEventListener('catbox-update', drawAppUpdate); window.addEventListener('pagehide', () => window.top.removeEventListener('catbox-update', drawAppUpdate)); } catch { /* 跨域框里没有安卓桥 */ }
 
+// 安卓 App 专用：同步位置与时区给电脑作为 Agent 上下文（默认关）
+function drawLocationSync() {
+  const sec = $('sec-locsync'), cb = $('locsync');
+  if (!sec || !cb) return;
+  if (!nativeHas('location.get')) { sec.hidden = true; return; }
+  sec.hidden = false;
+  cb.checked = nativeSync('kv.get', { key: 'location.sync' }) === '1';
+  cb.onchange = async () => {
+    cb.disabled = true;
+    try {
+      await waiting(cb, async () => {
+        if (cb.checked) {
+          const perm = nativeHas('permission.check') ? nativeSync('permission.check', { name: 'location' }) : null;
+          if (!perm?.granted) {
+            const req = await nativeCall('permission.request', { name: 'location' }, 60000).catch(() => null);
+            if (!req?.granted) { cb.checked = false; return; }
+          }
+          nativeSync('kv.set', { key: 'location.sync', value: '1' });
+          try { void window.top?.catboxSyncLocation?.(true); } catch { /* 跨域忽略 */ }
+        } else {
+          nativeSync('kv.set', { key: 'location.sync', value: '0' });
+          await fetch('/api/location', { method: 'DELETE', headers: { 'X-Catbox': '1' } }).catch(() => null);
+        }
+      });
+    } finally {
+      cb.disabled = false;
+    }
+  };
+}
+
 // 安卓 App 专用：WebView 调试默认关，验收时在设置里打开
 function drawWebDebug() {
   const sec = $('sec-webdebug'), cb = $('webdebug');
@@ -821,6 +851,7 @@ const waits = ['pane-agent', 'integrations', 'connections'];
 for (const id of waits) $(id).dataset.wait = '1';
 syncTabs();
 drawNotify();
+drawLocationSync();
 drawWebDebug();
 void loadAppUpdate();
 void loadSelf();

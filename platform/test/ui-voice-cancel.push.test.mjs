@@ -156,3 +156,43 @@ test('320px/390px 手机语音转写与失败态：收起左侧模型条与附�
     }
   } finally { srv.close(); }
 });
+
+test('电脑上没装语音识别：录音留着、弹安装页；装好了自己接着转，字进输入框', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  let installed = false, calls = 0;
+  const json = (res, code, b) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') return json(res, 200, { kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); return; }
+    if (p !== '/term/api/voice') return;
+    calls++; req.resume();
+    return installed ? json(res, 200, { text: '刚才说的' }) : json(res, 500, { error: '电脑上还没装语音识别', need: ['whisper-ggml', 'ffmpeg'] });
+  });
+  const ctx = await browser.newContext({ viewport: { width: 320, height: 700 } });
+  await ctx.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => { const a = new AudioContext(), o = a.createOscillator(), d = a.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; };
+    window.opened = []; window.open = u => { opened.push(u); return null; };   // 单独打开时没有外壳，安装页走新窗口
+  });
+  const page = await ctx.newPage(), dialogs = [], asked = [];
+  page.on('dialog', d => { dialogs.push(d.message()); void d.dismiss().catch(() => {}); });
+  await page.route('**/api/tools/missing*', r => { asked.push(new URL(r.request().url()).searchParams.get('tools')); return r.fulfill({ json: { missing: installed ? [] : [{ id: 'whisper-ggml' }] } }); });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&phone=1&lang=en`);
+    await page.waitForFunction(() => document.getElementById('cover').hidden);
+    await page.click('#mic');
+    await page.waitForFunction(() => { if (rec?.state === 'recording') rec.requestData(); return recChunks.reduce((n, b) => n + b.size, 0) >= 200; }, null, { polling: 100 });
+    await page.click('#mic');
+    await page.waitForFunction(() => opened.length === 1);
+    assert.match(await page.evaluate(() => opened[0]), /tabs\/need\/index\.html\?tools=whisper-ggml%2Cffmpeg/);
+    assert.deepEqual(dialogs, [], '不只弹一句报错');
+    assert.equal(await page.textContent('#recretry'), 'Install');
+    assert.equal(await page.textContent('#recsay'), 'Speech not installed');
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll('.say button')].filter(b => b.offsetWidth).every(b => b.getBoundingClientRect().right <= innerWidth)), '窄手机上按钮不出屏');
+    await page.click('#recretry');
+    await page.waitForFunction(() => opened.length === 2);
+    installed = true;
+    await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'tools' }));
+    await page.waitForFunction(() => document.getElementById('text').value.includes('刚才说的'));
+    await page.waitForSelector('#recbusy', { state: 'hidden' });
+    assert.equal(asked.at(-1), 'whisper-ggml,ffmpeg'); assert.equal(calls, 2, '同一段录音接着转，不用再说一遍');
+  } finally { await ctx.close(); srv.close(); }
+});

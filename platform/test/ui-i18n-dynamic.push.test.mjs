@@ -199,7 +199,7 @@ test('英文界面：右栏 Tasks 运行卡片的工具动词前缀译为英文�
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
   try {
-    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=en`);
     await page.waitForSelector('.run-card .run-what', { timeout: 5000 });
     const info = await page.$eval('.run-card .run-now', e => ({
       step: e.querySelector('.run-step')?.textContent.trim() || '',
@@ -256,7 +256,7 @@ test('英文界面：正在回复时换厂商的确认、存储没数成、归�
   } finally { await page.close(); }
 });
 
-test('英文界面：Tasks 页加载模块期间（DOMContentLoaded 之前）刷新按钮首帧即显示 Refresh，不闪中文', { skip }, async () => {
+test('英文界面：开发页加载模块期间（DOMContentLoaded 之前）刷新按钮首帧即显示 Refresh，不闪中文', { skip }, async () => {
   const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
   const held = [];
   const server = http.createServer(async (req, res) => {
@@ -280,7 +280,7 @@ test('英文界面：Tasks 页加载模块期间（DOMContentLoaded 之前）刷
     document.addEventListener('DOMContentLoaded', () => { window.__dcl = true; });
   });
   try {
-    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`, { waitUntil: 'commit' });
+    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&lang=en`, { waitUntil: 'commit' });
     await page.waitForSelector('#refresh', { timeout: 5000 });
     const state = await page.evaluate(() => ({ dcl: window.__dcl, text: document.getElementById('refresh').textContent.trim() }));
     assert.equal(state.dcl, false, 'DOMContentLoaded 尚未触发');

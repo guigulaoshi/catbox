@@ -11,7 +11,7 @@ import { mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
-import { cacheDirs, desktopAppDir, dirSize, diskSpace, findCommand, killTree, shellArgv, spawnCommand } from '../lib/os.mjs';
+import { cacheDirs, desktopAppDir, dirSize, diskSpace, findCommand, inTest, killTree, shellArgv, spawnCommand } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
 import { moveToTrash, trashDir } from '../lib/trash.mjs';
 
@@ -40,6 +40,7 @@ export async function agentVersion(cmd, bin, run) {
   const direct = /\.ps1$/i.test(bin) ? '' : await run(bin, ['--version'], opts);
   return direct || (/\.(cmd|bat)$/i.test(bin) ? '' : await run(`${cmd} --version`, [], { ...opts, shell: true }));
 }
+const realFetch = globalThis.fetch;
 const exists = p => stat(p).then(() => true, () => false);
 const list = p => readdir(p).then(n => n.filter(x => !x.startsWith('.')), () => []);
 async function limited(jobs, n = 4) { const out = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < jobs.length) { const k = i++; out[k] = await jobs[k](); } })); return out; }
@@ -123,9 +124,11 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     let changed = false;
     await limited(ids.map(id => async () => {
       if (!(id in known)) {
-        const r = await fetch(`https://huggingface.co/api/models/${id}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }).catch(() => null);
+        // 自动测试里不真去外网问（没换成假的 fetch 就当问不到）
+        const r = inTest() && globalThis.fetch === realFetch ? null : await fetch(`https://huggingface.co/api/models/${id}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }).catch(() => null);
         if (r?.ok) { known[id] = kindOf(await r.json().catch(() => ({})), id); changed = true; }
         else if (r?.status === 404 || r?.status === 401) { known[id] = kindByName(id); changed = true; }
+        if (r && !r.bodyUsed) void r.body?.cancel().catch(() => {});   // 正文不读的当场关掉，不让连接挂到闲置超时
       }
       out.set(id, known[id] || kindByName(id));
     }));

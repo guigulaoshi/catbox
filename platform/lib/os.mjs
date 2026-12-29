@@ -504,3 +504,87 @@ export const isClaudeTaskOutput = real => {
 
 // 在跑自动测试（npm test，或单独 node --test 一个文件）：不碰本机真实的 Agent 命令行、日志和服务
 export const inTest = () => process.env.CATBOX_TEST === '1' || !!process.env.NODE_TEST_CONTEXT;
+
+// 系统代理：从桌面外壳起的服务不带 shell 里的代理变量，Node fetch 默认也不读系统代理。
+// macOS 读 scutil --proxy，Windows 读注册表 Internet Settings；已有环境变量不覆盖；同时把本机回环写进 NO_PROXY，防内部接口被拐进代理。
+const proxyUrl = (scheme, host, port) => {
+  const h = String(host || '').trim();
+  if (!h) return '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(h)) return h;
+  const p = String(port || '').trim();
+  return `${scheme}://${h}${p && p !== '0' ? `:${p}` : ''}`;
+};
+
+export function parseMacProxy(text = '') {
+  const s = String(text || '');
+  const kv = {};
+  for (const m of s.matchAll(/^\s*([A-Za-z0-9_]+)\s*:\s*([^\r\n{]+)$/gm)) kv[m[1]] = m[2].trim();
+  const exceptions = [];
+  const ex = /ExceptionsList\s*:\s*<array>\s*\{([\s\S]*?)\}/m.exec(s);
+  if (ex) for (const m of ex[1].matchAll(/^\s*\d+\s*:\s*(.+)$/gm)) { const v = m[1].trim(); if (v) exceptions.push(v); }
+  const http = kv.HTTPEnable === '1' ? proxyUrl('http', kv.HTTPProxy, kv.HTTPPort) : '';
+  const https = kv.HTTPSEnable === '1' ? proxyUrl('http', kv.HTTPSProxy, kv.HTTPSPort) : '';
+  const socks = kv.SOCKSEnable === '1' ? proxyUrl('socks5', kv.SOCKSProxy, kv.SOCKSPort) : '';
+  return { http, https, socks, exceptions };
+}
+
+export function parseWinProxy(text = '') {
+  const s = String(text || '');
+  const enable = /^\s*ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/im.exec(s);
+  if (!enable || parseInt(enable[1], 16) !== 1) return { http: '', https: '', socks: '', exceptions: [] };
+  const srv = (/^\s*ProxyServer\s+REG_SZ\s+(.+)$/im.exec(s)?.[1] || '').trim();
+  const over = (/^\s*ProxyOverride\s+REG_SZ\s+(.+)$/im.exec(s)?.[1] || '').trim();
+  let http = '', https = '', socks = '';
+  if (srv.includes('=')) {
+    for (const part of srv.split(';')) {
+      const i = part.indexOf('=');
+      if (i < 0) continue;
+      const k = part.slice(0, i).trim().toLowerCase(), v = part.slice(i + 1).trim();
+      if (!v) continue;
+      if (k === 'http') http = proxyUrl('http', v);
+      else if (k === 'https') https = proxyUrl('http', v);
+      else if (k === 'socks' || k === 'socks5') socks = proxyUrl('socks5', v);
+    }
+  } else if (srv) {
+    http = proxyUrl('http', srv);
+    https = http;
+  }
+  const exceptions = [];
+  for (const raw of over.split(';').map(x => x.trim()).filter(Boolean)) {
+    if (raw.toLowerCase() === '<local>') exceptions.push('localhost', '127.0.0.1', '::1');
+    else exceptions.push(raw);
+  }
+  return { http, https, socks, exceptions };
+}
+
+export function mergeNoProxy(existing = '', extra = []) {
+  const parts = [...String(existing || '').split(','), '127.0.0.1', 'localhost', '::1', ...(Array.isArray(extra) ? extra : [])]
+    .map(x => String(x || '').trim()).filter(Boolean);
+  return [...new Set(parts)].join(',');
+}
+
+export function systemProxy({ platform = process.platform, run } = {}) {
+  const exec = run || ((cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }));
+  try {
+    if (platform === 'darwin') return parseMacProxy(exec('/usr/sbin/scutil', ['--proxy']));
+    if (platform === 'win32') return parseWinProxy(exec('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings']));
+  } catch { /* 查不到就当没开系统代理，不影响启动 */ }
+  return { http: '', https: '', socks: '', exceptions: [] };
+}
+
+export function withSystemProxy(env = process.env, { proxy } = {}) {
+  const out = { ...env };
+  const p = proxy !== undefined ? proxy : systemProxy();
+  const has = k => Boolean(out[k] || out[k.toLowerCase()]);
+  if (!has('HTTP_PROXY') && p?.http) { out.HTTP_PROXY = p.http; out.http_proxy = p.http; }
+  const httpsVal = p?.https || p?.http || '';
+  if (!has('HTTPS_PROXY') && httpsVal) { out.HTTPS_PROXY = httpsVal; out.https_proxy = httpsVal; }
+  if (!has('ALL_PROXY') && p?.socks) { out.ALL_PROXY = p.socks; out.all_proxy = p.socks; }
+  if (has('HTTP_PROXY') || has('HTTPS_PROXY') || has('ALL_PROXY')) {
+    const noProxy = mergeNoProxy(out.NO_PROXY || out.no_proxy || '', p?.exceptions || []);
+    out.NO_PROXY = noProxy;
+    out.no_proxy = noProxy;
+    if (out.NODE_USE_ENV_PROXY === undefined) out.NODE_USE_ENV_PROXY = '1';
+  }
+  return out;
+}

@@ -76,12 +76,12 @@ test('待办「待议」：无讨论按钮，支持选项点击拍板与行内�
     let runBody = null;
     await page.route('**/api/dev/todos/run', async route => { runBody = route.request().postDataJSON(); await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo`);
-    await page.waitForSelector('.todo-subhead.triage');
+    await page.waitForSelector('.need-sec .triage-card');
 
     // 不再有「讨论」按钮；标题叫「待议」不叫「待分拣」
     assert.equal(await page.locator('button[data-act="discuss"]').count(), 0, '已去掉「讨论」按钮');
-    const heads = await page.$$eval('.todo-subhead', hs => hs.map(h => h.textContent));
-    assert.deepEqual(heads, ['待办 (1)', '待议 (2)']);
+    const counts = () => page.evaluate(() => [document.querySelectorAll('.todo-row.selectable').length, document.querySelectorAll('.need-sec .triage-card').length]);
+    assert.deepEqual(await counts(), [1, 2]);
 
     // 选项解析：第一张待议卡片有 3 个可点击选项，B 带「推荐」与理由
     const card1 = page.locator('.triage-card[data-todo-id="t_opts"]');
@@ -137,7 +137,7 @@ test('待办「待议」：无讨论按钮，支持选项点击拍板与行内�
       card1.locator('.triage-opt[data-pick="B"]').click(),
     ]);
     await page.waitForFunction(() => document.querySelectorAll('.triage-card').length === 1);
-    assert.deepEqual(await page.$$eval('.todo-subhead', hs => hs.map(h => h.textContent)), ['待办 (2)', '待议 (1)']);
+    assert.deepEqual(await counts(), [2, 1]);
     const afterPick = JSON.parse(await readFile(path.join(nest, '.catbox', 'todos.json'), 'utf8')).items;
     const picked = afterPick.find(x => x.id === 't_opts');
     assert.equal(picked.kind, undefined);
@@ -210,9 +210,8 @@ test('待办「待议」：无讨论按钮，支持选项点击拍板与行内�
     await page.waitForSelector('.triage-card');
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
     await page.waitForSelector('.triage-card');
-    await page.waitForFunction(() => /To discuss/.test(document.querySelector('.todo-subhead.triage')?.textContent || ''));
     const gheads = await page.locator('.gname-left').allTextContents();
-    assert.ok(gheads.some(t => /To-do \/ To discuss/.test(t)), `任务分组标题应译为 To-do / To discuss，实际：${JSON.stringify(gheads)}`);
+    assert.ok(gheads.some(t => /To discuss/.test(t)), `任务分组标题应译为 To discuss，实际：${JSON.stringify(gheads)}`);
     assert.equal(await page.locator('button[data-act="discuss"]').count(), 0);
     assert.match(await page.locator('.triage-card .todo-move').first().textContent(), /Move to to-do/);
     assert.match(await page.locator('.triage-send').first().textContent(), /Send/);
@@ -261,23 +260,24 @@ test('进行中卡片：刚派发 15 秒内即使 waiting 尚空也显示「准�
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
     });
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo`);
-    await page.waitForSelector('.run-card[data-chat="catbox"]');
-    await page.waitForSelector('.run-card[data-chat="catbox.子对话"]');
     // 等 tickLive 真正拿到两张卡片的空 waiting 详情（known === true && !running）
     await page.waitForFunction(() => document.querySelector('.run-card[data-chat="catbox.子对话"]')?.classList.contains('stale'));
     assert.ok(detailHits >= 2, '已拿到两段对话的空 waiting 详情');
-
-    const freshCard = page.locator('.run-card[data-chat="catbox"]');
-    assert.equal(await freshCard.evaluate(el => el.classList.contains('stale')), false, '刚派发的卡片不标 stale');
-    assert.equal(await freshCard.locator('.pulse-dot').count(), 1);
-    assert.equal(await freshCard.locator('.run-time').textContent(), '准备中');
-    assert.equal(await freshCard.locator('.run-hint').count(), 0, '准备中不显示已停提示');
 
     const staleCard = page.locator('.run-card[data-chat="catbox.子对话"]');
     assert.equal(await staleCard.evaluate(el => el.classList.contains('stale')), true, '超过 15 秒无活动标 stale');
     assert.equal(await staleCard.locator('.stale-dot').count(), 1);
     assert.equal(await staleCard.locator('.run-time').textContent(), '对话已停');
     assert.equal(await staleCard.locator('.run-hint').count(), 1, '超时后正常显示已停提示');
+    // 刚派发的还没起来：在「任务」页写准备中
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=run`);
+    await page.waitForSelector('.run-card[data-chat="catbox"]');
+    const freshCard = page.locator('.run-card[data-chat="catbox"]');
+    assert.equal(await freshCard.evaluate(el => el.classList.contains('stale')), false, '刚派发的卡片不标 stale');
+    assert.equal(await freshCard.locator('.pulse-dot').count(), 1);
+    assert.equal(await freshCard.locator('.run-time').textContent(), '准备中');
+    assert.equal(await freshCard.locator('.run-hint').count(), 0, '准备中不显示已停提示');
+
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();

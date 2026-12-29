@@ -178,13 +178,13 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .bk-where-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .bk-where-main b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .bk-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #3fb26b; }
-.bk-dot.warn { background: #d4493f; }
+.bk-dot.warn { background: var(--bad); }
 .bk-refresh { flex: none; white-space: nowrap; }
 .bk-runs { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .bk-runs > span { display: inline-flex; gap: 6px; white-space: nowrap; }
 .bk-runs small { color: var(--mute); font-size: 12.5px; }
-.bk-runs .bad, .bk-runs small.bad { color: #d4493f; }
-.bk-err { margin: 0; color: #d4493f; font-size: 12.5px; }
+.bk-runs .bad, .bk-runs small.bad { color: var(--bad); }
+.bk-err { margin: 0; color: var(--bad); font-size: 12.5px; }
 .bk-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 @media (max-width: 640px) { .bk-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .bk-stat-note { display: block; margin-top: 2px; color: var(--mute); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -229,7 +229,7 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .bk-stat { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--wash); min-width: 0; }
 .bk-stat small { display: block; color: var(--mute); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bk-stat b { display: block; margin-top: 2px; font-size: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bk-stat b.bad { color: #d4493f; }
+.bk-stat b.bad { color: var(--bad); }
 .bk-groups { display: grid; gap: 18px; }
 .bk-item { border-top: 1px solid var(--line); }
 .bk-item:last-child { border-bottom: 1px solid var(--line); }

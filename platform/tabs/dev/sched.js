@@ -1,4 +1,4 @@
-// 「任务」页下半的定时任务：这段对话和下面各级对话的（猫窝看全部），按下级对话分组可收起；立即运行、暂停 / 恢复、去对话、看记录、删除。数据见 core/schedules.mjs
+// 「系统 › 任务」页的定时任务：这段对话和下面各级对话的（猫窝看全部），按下级对话分组可收起；立即运行、暂停 / 恢复、去对话、看记录、删除。数据见 core/schedules.mjs
 // 删除一点就删，原处留一窄行「已删除 xxx · 撤销」；只记在这一页里，不管它的话下次打开就没了
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const errOf = (r, j, fb = '没成功') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
@@ -7,10 +7,14 @@ const getJson = u => fetch(u).then(r => (r.ok ? r.json() : null)).catch(() => nu
 const T = s => (window.catboxT ? window.catboxT(s) : s);
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const pad2 = n => String(n).padStart(2, '0');
-export function whenText(w) {
+export function whenText(w, now = Date.now()) {
   if (String(w || '').trim().toLowerCase() === 'nightly') return '每天半夜（顺序）';
   let m;
-  if ((m = w.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/))) return `${+m[2]}月${+m[3]}日 ${m[4]}:${m[5]} 一次`;
+  if ((m = w.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/))) {
+    return +m[1] !== new Date(now).getFullYear()
+      ? `${+m[1]}年${+m[2]}月${+m[3]}日 ${m[4]}:${m[5]} 一次`
+      : `${+m[2]}月${+m[3]}日 ${m[4]}:${m[5]} 一次`;
+  }
   if ((m = w.match(/^(\d+) (\d+) \* \* \*$/))) return `每天 ${pad2(m[2])}:${pad2(m[1])}`;
   if ((m = w.match(/^(\d+) (\d+) \* \* ([0-7])$/))) return `每${WEEKDAYS[+m[3] % 7]} ${pad2(m[2])}:${pad2(m[1])}`;
   // 工作日、周末、一周几天、每月几号：用户常定的这几种也写成话，别露 cron
@@ -26,9 +30,35 @@ export function whenText(w) {
   if (/^\d+ \* \* \* \*$/.test(w)) return '每小时';
   return w;
 }
-function atText(t) {
-  const d = new Date(t), day = new Date(d).setHours(0, 0, 0, 0), today = new Date().setHours(0, 0, 0, 0), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  return day === today ? `今天 ${hm}` : day === today + 864e5 ? `明天 ${hm}` : day === today - 864e5 ? `昨天 ${hm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+export function atText(t, now = Date.now()) {
+  const d = new Date(t), ref = new Date(now);
+  const day = new Date(d).setHours(0, 0, 0, 0), today = new Date(ref).setHours(0, 0, 0, 0), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (day === today) return `今天 ${hm}`;
+  if (day === today + 864e5) return `明天 ${hm}`;
+  if (day === today - 864e5) return `昨天 ${hm}`;
+  return d.getFullYear() !== ref.getFullYear()
+    ? `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
+    : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+}
+// 合并有效任务与待撤销行，统一计算顶部总计数与各分组有效计数（均排除 gone 条目）
+export function summarizeSched(rawTasks, goneEntries = [], { id = '', hides = () => false } = {}) {
+  const visible = (Array.isArray(rawTasks) ? rawTasks : []).filter(t => !hides(t.owner));
+  const tasks = visible.slice();
+  const obsoleteGoneKeys = [];
+  for (const [key, g] of goneEntries) {
+    if (hides(g.t.owner)) continue;
+    if (tasks.some(t => !t.gone && `${t.owner}/${t.id}` === key)) { obsoleteGoneKeys.push(key); continue; }
+    let i = 0, k = 0;
+    while (i < tasks.length && (tasks[i].owner !== g.t.owner || k++ < g.at)) i++;
+    if (i === tasks.length) { const last = tasks.map(t => t.owner).lastIndexOf(g.t.owner); i = last < 0 ? tasks.length : last + 1; }
+    tasks.splice(i, 0, { ...g.t, gone: true });
+  }
+  const activeCount = tasks.filter(t => !t.gone).length;
+  const groupOf = owner => (owner === id ? '' : owner.startsWith(`${id}.`) ? `${id}.${owner.slice(id.length + 1).split('.')[0]}` : owner.split('.')[0]);
+  const groups = new Map([['', []]]);
+  for (const t of tasks) { const g = groupOf(t.owner); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
+  const groupCounts = new Map([...groups].map(([g, list]) => [g, list.filter(t => !t.gone).length]));
+  return { visible, tasks, activeCount, groups, groupCounts, obsoleteGoneKeys };
 }
 const foldKey = 'catbox-sched-fold';
 const readFold = () => { try { return JSON.parse(localStorage.getItem(foldKey) || '{}') || {}; } catch { return {}; } };
@@ -75,25 +105,17 @@ export function mountSched(host, id, hides = () => false) {
       for (const k of Object.keys(f)) if (hiddenGroups.has(k)) { delete f[k]; changed = true; }
       if (changed) writeFold(f);
     }
-    if (j?.tasks) j.tasks = j.tasks.filter(t => !hides(t.owner));
+    const summary = j ? summarizeSched(j.tasks, gone, { id, hides }) : null;
+    if (summary) for (const key of summary.obsoleteGoneKeys) gone.delete(key);
     host.textContent = '';
     const head = el('div', 'gname');
     head.append(el('span', '', '定时'));
-    if (j?.tasks?.length) head.append(el('small', '', String(j.tasks.length)));
+    if (summary?.activeCount) head.append(el('small', '', String(summary.activeCount)));
     host.append(head);
     // 没做成的（比如配对的设备不能写命令）在这一节顶上说一句，不弹系统框
     if (oops) host.append(el('div', 'empty schederr', oops));
     if (!j) { host.append(el('div', 'empty', '读不到定时任务')); return; }
-    // 刚删的插回原来的位置（画成可以撤销的一窄行）；已经又有了的（别处加回来了）不再画
-    const tasks = j.tasks.slice();
-    for (const [key, g] of gone) {
-      if (hides(g.t.owner)) continue;
-      if (tasks.some(t => `${t.owner}/${t.id}` === key)) { gone.delete(key); continue; }
-      let i = 0, k = 0;
-      while (i < tasks.length && (tasks[i].owner !== g.t.owner || k++ < g.at)) i++;
-      if (i === tasks.length) { const last = tasks.map(t => t.owner).lastIndexOf(g.t.owner); i = last < 0 ? tasks.length : last + 1; }
-      tasks.splice(i, 0, { ...g.t, gone: true });
-    }
+    const { visible, tasks, groups, groupCounts } = summary;
     const broken = (j.broken || []).filter(x => !hides(x.id));
     for (const { name } of broken) {
       const line = el('div', 'empty schederr');
@@ -102,10 +124,6 @@ export function mountSched(host, id, hides = () => false) {
       host.append(line);
     }
     if (!tasks.length) { if (!broken.length) host.append(el('div', 'empty', '还没有定时任务')); return; }
-    // 本层自己的在最上面，下一级每段对话一组（猫窝直属子对话按各自子对话名分，其它顶层对话按顶层分）
-    const groupOf = owner => (owner === id ? '' : owner.startsWith(`${id}.`) ? `${id}.${owner.slice(id.length + 1).split('.')[0]}` : owner.split('.')[0]);
-    const groups = new Map([['', []]]);
-    for (const t of tasks) { const g = groupOf(t.owner); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
     const folded = readFold();
     for (const [g, list] of groups) {
       let box = host;
@@ -113,14 +131,15 @@ export function mountSched(host, id, hides = () => false) {
         const isHidGroup = hiddenGroups.has(g);
         const d = el('details', 'sgroup'); d.open = !(isHidGroup ? memFold[g] : folded[g]);
         const sum = el('summary'), nm = el('b', '', names.get(g) || list[0]?.ownerName || g); nm.translate = false;
-        sum.append(nm, el('small', '', String(list.filter(t => !t.gone).length)));
+        const cnt = groupCounts.get(g) || 0;
+        sum.append(nm, ...(cnt ? [el('small', '', String(cnt))] : []));
         d.ontoggle = () => {
           if (isHidGroup) { if (d.open) delete memFold[g]; else memFold[g] = 1; return; }
           const f = readFold(); if (d.open) delete f[g]; else f[g] = 1; writeFold(f);
         };
         d.append(sum); host.append(d); box = d;
       }
-      for (const t of list) (t.gone ? tomb : row)(t, box, g, j.tasks);
+      for (const t of list) (t.gone ? tomb : row)(t, box, g, visible);
     }
   }
   // 刚删的：一窄行「已删除 xxx」和「撤销」

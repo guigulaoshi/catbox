@@ -48,7 +48,11 @@ test('本地模型对话：离开页面后台还在等的不收，等完了才�
   const closed = [];
   const mk = () => ({ kind: 'acp', id: () => '', async start() {}, async history() { return []; }, send() {}, answer() { return false; }, interrupt() {}, close() { closed.push(1); } });
   let waiting = true, asked = () => {};
-  const probe = () => new Promise(r => { asked = r; });
+  const probe = () => new Promise((r, rej) => {
+    // scheduleLeaveClose 内部定时器调用了 unref()，高负载时需保活事件循环直到 stillWaiting 被调用
+    const keep = setTimeout(() => rej(new Error('等待 stillWaiting 超时')), 5000);
+    asked = () => { clearTimeout(keep); r(); };
+  });
   const host = createAgentHost({ runtimeDir: top, drivers: { goose: mk }, version: async () => '', ensureLocal: async () => {}, unloadLocal: async () => {}, localLeaveMs: 0, tune: { bgSettleMs: 0 }, stillWaiting: async () => { asked(); return waiting; } });
   // 接上对话页再断开：走「离开几秒就收」那条路
   const leave = async () => {

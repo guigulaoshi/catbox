@@ -29,7 +29,7 @@ const steps = [
   { id: 'i18n', name: checkName('i18n'), async run() {
     const box = await startInstance();
     try {
-      const pages = ['/', ...['settings', 'dev', 'tokens', 'inventory', 'context', 'trash'].map(t => `/raw/catbox/tabs/${t}/index.html?id=catbox`), '/raw/catbox/tabs/dev/index.html?id=catbox&view=procs', '/raw/catbox/tabs/dev/index.html?id=catbox&view=todo', '/raw/catbox/tabs/dev/run.html?tier=commit&at=0', '/raw/catbox/tabs/dev/tier.html?tier=push'];
+      const pages = ['/', ...['settings', 'dev', 'tokens', 'inventory', 'context', 'trash'].map(t => `/raw/catbox/tabs/${t}/index.html?id=catbox`), '/raw/catbox/tabs/dev/index.html?id=catbox&view=procs', '/raw/catbox/tabs/dev/index.html?id=catbox&view=todo', '/raw/catbox/tabs/dev/index.html?id=catbox&view=run', '/raw/catbox/tabs/dev/run.html?tier=commit&at=0', '/raw/catbox/tabs/dev/tier.html?tier=push'];
       const r = await sh(process.execPath, ['bin/audit-i18n.mjs', ...pages.map(p => `${box.base}${p}${p.includes('?') ? '&' : '?'}lang=en`)]);
       return { ok: r.code === 0 };
     } finally { await box.stop(); }

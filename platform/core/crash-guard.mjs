@@ -1,4 +1,4 @@
-// 崩溃自愈与熔断；出了事经 alerts 告诉用户（记进「任务」页，默认不叫 Agent，见 alerts.mjs）。
+// 崩溃自愈与熔断；出了事经 alerts 告诉用户（记进「待办」页，默认不叫 Agent，见 alerts.mjs）。
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 

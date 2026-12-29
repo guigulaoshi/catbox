@@ -822,3 +822,157 @@ test('快捷回复：编号小节下面列的单字母文件名不当选项', ()
   const text = '下面是你选的效果。\n\n1. 文件\n   - a.txt\n   - b.txt\n2. 命令\n   - `seq 1 400`\n3. 显示效果\n   - 表格\n   - 代码块';
   assert.deepEqual(quickRepliesFor(text), []);
 });
+
+test('快捷回复：泛化开放量词与「有没有…或者…」不误拆（FP-1）', () => {
+  assert.deepEqual(quickRepliesFor('你想定哪天或者哪周出发？'), []);
+  assert.deepEqual(quickRepliesFor('要改哪段文字还是哪张配图？'), []);
+  assert.deepEqual(quickRepliesFor('你那边有没有现成模板，或者需要我重新起一版？'), []);
+  assert.deepEqual(quickRepliesFor('这批素材有没有要删掉的或者先全留着？'), []);
+});
+
+test('快捷回复：超长加粗选项里的 HH:MM 冒号不被截断（BUG-1）', () => {
+  const text = [
+    '定时任务排在什么时候？',
+    '1. **每天上午 09:30 自动同步最新清单并顺手清理超过三十天的过期临时归档文件（推荐）**',
+    '2. **每天晚上 21:00 手动触发同步并在完成后发送一份简短的汇总提醒消息**',
+    '你选哪个？',
+  ].join('\n');
+  const got = quickRepliesFor(text);
+  assert.equal(got.length, 1);
+  assert.match(got[0].options[0].send, /09:30/);
+  assert.match(got[0].options[1].send, /21:00/);
+  assert.equal(got[0].options[0].rec, true);
+});
+
+test('快捷回复：编号「还是」列表截断问号后引导语并过滤开放兜底项（BUG-2）', () => {
+  const text = [
+    '接下来你想怎么安排？',
+    '1. 先整理会议纪要（推荐）？我可以马上导出草稿。',
+    '2. 还是先核对下周日程？',
+    '3. 还是别的安排？你直接说就行。',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text)), [
+    ['', ['先整理会议纪要*', '先核对下周日程']],
+  ]);
+});
+
+test('快捷回复：方案列表后末行纯序号回指「你选 1 还是 2？」输出完整标题与推荐标（BUG-3）', () => {
+  const text = [
+    '有两个处理方案：',
+    '1. **保留旧版配置（推荐）**：零迁移成本。',
+    '2. **切换到新版格式**：结构更清晰。',
+    '你选 1 还是 2？',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text)), [
+    ['', ['选 1：保留旧版配置*', '选 2：切换到新版格式']],
+  ]);
+
+  const text2 = [
+    '两种排期：',
+    '- **A（推荐）**：本周五上线。',
+    '- **B**：下周一上线。',
+    '走方案 A 还是方案 B？',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text2)), [
+    ['', ['选 A：本周五上线*', '选 B：下周一上线']],
+  ]);
+});
+
+test('快捷回复：前导「接下来需要我：/ 要不要我：」下多项问号结尾判为确认题（FN-1）', () => {
+  const text = [
+    '接下来需要我：',
+    '1. 把这份清单整理成表格？',
+    '2. 顺手补上缺失的单元测试？',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text)), [
+    ['把这份清单整理成表格', ['可以', '先不要']],
+    ['顺手补上缺失的单元测试', ['可以', '先不要']],
+  ]);
+
+  const text2 = [
+    '**要不要我：**',
+    '1. 先在本地跑一遍校验？',
+    '2. 保持原格式还是改成新模板？',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(text2)), [
+    ['先在本地跑一遍校验', ['可以', '先不要']],
+    ['保持原格式还是改成新模板', ['保持原格式', '改成新模板']],
+  ]);
+});
+
+test('快捷回复：题干与字母选项间夹说明行、拍板题后跟步骤编号列表仍命中（FN-2）', () => {
+  const withNotes = [
+    '请拍板下面两件事：',
+    '1. **缓存策略选哪种？**',
+    '目前两套策略都能兼容历史数据，切换后无需重建索引。',
+    '- A（推荐）：按小时自动清理',
+    '- B：手工触发清理',
+    '2. **日志保留几天？**',
+    '默认占用空间不大。',
+    '后续随时可以在设置里调整。',
+    '- A（推荐）：保留 7 天',
+    '- B：保留 30 天',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(withNotes)), [
+    ['缓存策略选哪种', ['A：按小时自动清理*', 'B：手工触发清理']],
+    ['日志保留几天', ['A：保留 7 天*', 'B：保留 30 天']],
+  ]);
+
+  const followedBySteps = [
+    '需要你拍板：',
+    '1. **接口怎么改？**',
+    '   - A（推荐）：新增 v2 接口',
+    '   - B：直接改 v1 接口',
+    '2. **文档放哪里？**',
+    '   - A（推荐）：放在根目录',
+    '   - B：放在 docs 目录',
+    '',
+    '确认后我会按下面步骤推进：',
+    '1. 开工作树修改代码',
+    '2. 跑通全部自动测试',
+    '3. 合并回主分支',
+  ].join('\n');
+  assert.deepEqual(show(quickRepliesFor(followedBySteps)), [
+    ['接口怎么改', ['A：新增 v2 接口*', 'B：直接改 v1 接口']],
+    ['文档放哪里', ['A：放在根目录*', 'B：放在 docs 目录']],
+  ]);
+});
+
+test('快捷回复：双口令「说一声「收」或「收摊」，我就…」取第一个口令（FN-3）', () => {
+  const sends = t => quickRepliesFor(t).flatMap(g => g.options.map(o => o.send));
+  assert.deepEqual(sends('今天先整理到这里，准备结束时说一声「收」或「收摊」，我就帮你归档。'), ['收', '先等等']);
+  assert.deepEqual(sends('确认无误的话回我一句「发」/「发布」，我就推送出去。'), ['发', '先等等']);
+});
+
+test('快捷回复：提问行/收尾行括号尾注式推荐标记（中英文正反例）', () => {
+  // 中文括号尾注推荐数字选项
+  assert.deepEqual(
+    opts('有三个方案：\n1. 直接出发\n2. 改天再去\n3. 先看天气\n你选哪个？（推荐 1，冬天出门最省事）'),
+    [['选 1：直接出发*', '选 2：改天再去', '选 3：先看天气']],
+  );
+  // 英文括号尾注推荐数字/字母选项
+  assert.deepEqual(
+    opts('Options:\n1. Rewrite all\n2. Patch only\nWhich one? (Recommend 2)'),
+    [['选 1：Rewrite all', '选 2：Patch only*']],
+  );
+  assert.deepEqual(
+    opts('Options:\n- A: Keep default\n- B: Use custom\nWhich one? (Recommended: Option B)'),
+    [['选 A：Keep default', '选 B：Use custom*']],
+  );
+  // 中文推荐字母选项
+  assert.deepEqual(
+    opts('两种做法：\n- A：改配置\n- B：写脚本\n你选哪个？（推荐 A）'),
+    [['选 A：改配置*', '选 B：写脚本']],
+  );
+  // 反例：推荐编号越界或多位数字不误标
+  assert.deepEqual(
+    opts('两种做法：\n1. 方案甲\n2. 方案乙\n你选哪个？（推荐 9）'),
+    [['选 1：方案甲', '选 2：方案乙']],
+  );
+  assert.deepEqual(
+    opts('两种做法：\n1. 方案甲\n2. 方案乙\n你选哪个？（推荐 10）'),
+    [['选 1：方案甲', '选 2：方案乙']],
+  );
+  // 反例：无选项普通文本含推荐编号不误出快捷回复
+  assert.deepEqual(quickRepliesFor('今天整理了资料（推荐 1 条路线）。'), []);
+});

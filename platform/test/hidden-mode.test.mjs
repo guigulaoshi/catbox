@@ -158,7 +158,7 @@ test('无痕模式：设置 › 备份的本地数据统计（backupSizes）完�
   }
 });
 
-test('无痕模式：藏起后任务页（进行中、待办、定时）、后台页和「系统」黄点都不露它；再显示都回来', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+test('无痕模式：藏起后待办页、任务页（进行中、定时）、后台页和「系统」黄点都不露它；再显示都回来', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-hidden-task-'));
   const home = path.join(top, 'home'), chats = path.join(top, 'chats');
   await mkdir(home, { recursive: true });
@@ -186,14 +186,24 @@ test('无痕模式：藏起后任务页（进行中、待办、定时）、后�
     await page.evaluate(() => window.catboxGo('catbox', 'todo'));
     await page.waitForSelector('#views iframe[src*="view=todo"]');
     const f = await (await page.$('#views iframe[src*="view=todo"]')).contentFrame();
-    await f.waitForSelector('.run-card'); await f.waitForSelector('.sched');
+    await f.waitForSelector('.todo-empty');   // 藏着：待议一栏不出现
     const text = await f.innerText('#body');
-    assert.match(text, /普通的话/); assert.match(text, /普通定时/);
+    assert.doesNotMatch(text, /普通的话|普通定时/, '在跑的和定时在「任务」页，不在「待办」');
     assert.doesNotMatch(text, /私密/);
     await page.click('#toggle-hidden');
-    await f.waitForFunction(() => /私密的话/.test(document.body.innerText) && /私密定时/.test(document.body.innerText) && /私密待议/.test(document.body.innerText));
+    await f.waitForFunction(() => /私密待议/.test(document.body.innerText));
     await page.click('#toggle-hidden');
     await f.waitForFunction(() => !/私密/.test(document.body.innerText));
+    assert.deepEqual(await page.$$eval('#views .setnav [data-skey]', bs => bs.filter(b => b.checkVisibility()).map(b => b.textContent.trim())).then(l => l.slice(l.indexOf('待办'), l.indexOf('待办') + 2)), ['待办', '任务']);
+    await page.evaluate(() => window.catboxGo('catbox', 'run'));
+    await page.waitForSelector('#views iframe[src*="view=run"]');
+    const s = await (await page.$('#views iframe[src*="view=run"]')).contentFrame();
+    await s.waitForSelector('.sched'); await s.waitForSelector('.run-card');
+    assert.match(await s.innerText('#body'), /普通的话[^]*普通定时/); assert.doesNotMatch(await s.innerText('#body'), /私密/);
+    await page.click('#toggle-hidden');
+    await s.waitForFunction(() => /私密定时/.test(document.body.innerText) && /私密的话/.test(document.body.innerText));
+    await page.click('#toggle-hidden');
+    await s.waitForFunction(() => !/私密/.test(document.body.innerText));
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?view=procs`);
     await page.waitForFunction(() => /猫窝/.test(document.querySelector('.cluster .crewjobs')?.innerText || ''));
     assert.doesNotMatch(await page.innerText('#body'), /私密/);

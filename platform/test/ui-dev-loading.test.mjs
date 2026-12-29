@@ -116,7 +116,7 @@ test('开发页：等接口时放转圈，切子页不留着上一页，读失�
 
     // 「系统 › 待办」：定时一节先放转圈
     mode['/api/schedules'] = 'hold';
-    await page.goto(`${base}/index.html?id=demo&view=todo`);
+    await page.goto(`${base}/index.html?id=demo&view=run`);
     await page.waitForSelector('.sched-sec > .cb-loading', { timeout: 3000 });
     release('/api/schedules');
     await page.waitForFunction(() => !document.querySelector('.sched-sec .cb-loading'), null, { timeout: 2000 });

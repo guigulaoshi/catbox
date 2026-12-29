@@ -36,7 +36,7 @@ test('定时任务：删除一点就删，留一窄行能撤销，重开页面�
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'x', dir }]));
   const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=x&view=todo`;
+  const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=x&view=run`;
   const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
   const ids = async () => JSON.parse(await readFile(file, 'utf8')).map(t => t.id);
   // 界面先变、文件后写：机器忙时等它写好再比（最多 5 秒）
@@ -124,7 +124,7 @@ test('定时任务：对话型立即运行不展开日志框，命令行型立�
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'x', dir }]));
   const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=x&view=todo`;
+  const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=x&view=run`;
   const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
   try {
     await page.goto(url);

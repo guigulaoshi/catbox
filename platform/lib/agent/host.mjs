@@ -70,7 +70,7 @@ export async function imageIn(want, roots) {
 }
 // 没人看着、闲着的对话最多留这么多个热着（一个 Agent 进程两三百兆）：一口气点开二十段，超出的先收最早闲下来的，再点开从对话记录接上
 export const MAX_IDLE = 3;
-export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, refresh = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
+export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, locationFor = null, refresh = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
   const versions = new Map();
   const file = path.join(runtimeDir, 'agent-modes.json');
   const cacheDir = path.join(runtimeDir, 'chat-cache');
@@ -219,7 +219,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
         id, agent: spec.agent, drivers, cachedItems, secret: !!where.secret,
         limit: readLimits()[id] || null,
         onLimit: v => { saveLimit(id, v); if (v) Promise.resolve(onLimit(id, v)).catch(() => {}); },
-        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', noteBook, handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
+        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', locationFingerprint: spec.locationFingerprint || '', noteBook, handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
         onFarewell: text => farewells.set(id, text),
         // 平台要重起底下的 Agent 前先问：这段在后台还等着的不重起（收了 Agent 进程，后台的活跟着就断了）
         bgBusy: () => stillWaiting(id),
@@ -341,7 +341,11 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     let j;
     try { j = raw ? JSON.parse(raw) : {}; } catch { send(400, { error: '请求格式不正确' }); return true; }
     if (!j || typeof j !== 'object' || Array.isArray(j)) j = {};
-    if (p === '/api/agent/send') { send(s.send(j.text, { by: j.by === 'platform' ? 'platform' : '', mid: String(j.mid || '').slice(0, 80) }) ? 200 : 409, {}); return true; }
+    if (p === '/api/agent/send') {
+      const loc = locationFor ? await locationFor(id).catch(() => null) : null;
+      send(s.send(j.text, { by: j.by === 'platform' ? 'platform' : '', mid: String(j.mid || '').slice(0, 80), location: loc }) ? 200 : 409, {});
+      return true;
+    }
     // 同一个 Agent 里换模型强度：这一段接着，不关
     if (p === '/api/agent/retune') { send(s.retune({ model: String(j.model || ''), effort: String(j.effort || ''), label: String(j.label || '') }) ? 200 : 409, {}); return true; }
     // 跨 Agent 切换状态（等待本轮/后台结束、正在切换、或取消）

@@ -43,7 +43,7 @@ function literals(src) {
   return out;
 }
 const HAN = /[\u3400-\u9fff]/;
-const OWN_WORDS = /^(web\/(pair\.(js|html)|sw\.js|i18n\.js)|web\/vendor\/)/;
+const OWN_WORDS = /^(web\/(pair\.(js|html)|sw\.js|cards\.js|i18n\.js)|web\/vendor\/)/;
 const INLINE = /catboxLang|\bisEn\b|\ben \?|lang === .en|reportUiError/;   // 同一行自己分了中英文，或只进日志
 // 确认过不缺英文的：语言名、日志和内部用的字、拼进别的句子整句翻的片段
 const FINE = new Set([
@@ -86,6 +86,7 @@ const FINE = new Set([
   'tabs/dev/sched.js 明天 {}',
   'tabs/dev/sched.js 昨天 {}',
   'tabs/dev/sched.js {}月{}日 {}',
+  'tabs/dev/sched.js {}年{}月{}日 {}',
   'tabs/dev/sched.js 正在对话里做',
   'tabs/dev/sched.js {}（{} 开始）',
   'tabs/feedback/issue-url.js …（太长，已截断）',

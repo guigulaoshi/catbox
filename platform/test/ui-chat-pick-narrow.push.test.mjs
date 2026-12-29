@@ -38,7 +38,7 @@ test('中栏很窄：模型按钮缩在自己那块里，模型名省略，不�
   } finally { await page.close(); srv.close(); }
 });
 
-test('327px 宽桌面对话页：+ 附件钮与模型按钮在同一水平行不孤立折行且不压住话筒', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+test('327px 宽桌面对话页：切到精简模型胶囊显示短模型名，与 + 同行不折行、不压住话筒且可正常打开选择器', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const srv = await chatPageServer(async (req, res, p) => {
     const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
     if (p === '/host-narrow') {
@@ -58,32 +58,48 @@ test('327px 宽桌面对话页：+ 附件钮与模型按钮在同一水平行不
       const w = document.getElementById('f').contentWindow;
       const d = {
         catbox: 'tune', agent: 'claude', model: 'opus', effort: 'medium', tunes: {},
-        models: [{ agent: 'claude', model: 'opus', name: 'Claude Opus 4.7 Extended', group: 'Claude', efforts: ['medium', 'high'] }],
+        models: [{ agent: 'claude', model: 'opus', name: 'Opus', group: 'Claude', efforts: ['medium', 'high'] }],
         image: { agent: 'codex', name: 'Codex', options: [{ agent: 'codex', name: 'Codex' }] },
       };
       w.postMessage(d, '*');
       w.postMessage({ catbox: 'usage', agent: 'claude', model: 'opus', windows: [{ key: 'five', label: '5 小时', left: 60, resetAt: Date.now() + 3600e3 }] }, '*');
     });
-    await frame.locator('#model-btn .plabel').waitFor();
+    await frame.locator('#mmodel .mlabel').waitFor();
     const got = await page.evaluate(() => {
       const doc = document.getElementById('f').contentDocument;
       const r = s => doc.querySelector(s).getBoundingClientRect();
-      const add = r('#addfile'), btn = r('#model-btn'), mic = r('#mic'), under = r('.under');
-      const parts = [...doc.querySelectorAll('#model-btn > *')].filter(e => e.getClientRects().length).map(e => Math.round(e.getBoundingClientRect().right));
+      const add = r('#addfile'), pick = doc.querySelector('#model-btn'), mbtn = r('#mmodel'), mic = r('#mic'), under = r('.under');
+      const label = doc.querySelector('#mmodel .mlabel');
       return {
         isPhone: doc.documentElement.hasAttribute('data-phone'),
+        pickDisplay: getComputedStyle(pick).display,
+        mbtnDisplay: getComputedStyle(doc.querySelector('#mmodel')).display,
+        labelText: label.textContent,
+        labelClipped: label.scrollWidth > label.clientWidth + 1,
         addMidY: Math.round(add.top + add.height / 2),
-        btnMidY: Math.round(btn.top + btn.height / 2),
-        btnRight: Math.round(btn.right),
+        btnMidY: Math.round(mbtn.top + mbtn.height / 2),
+        btnRight: Math.round(mbtn.right),
         underRight: Math.round(under.right),
         micLeft: Math.round(mic.left),
-        partsRight: Math.max(...parts),
       };
     });
     assert.equal(got.isPhone, false, '桌面宽外壳下 327px 中栏应保持桌面模式');
-    assert.ok(Math.abs(got.addMidY - got.btnMidY) <= 4, `+ 附件钮与模型按钮应在同一水平行：${JSON.stringify(got)}`);
-    assert.ok(got.btnRight <= got.underRight + 1, `模型按钮不超出 .under：${JSON.stringify(got)}`);
-    assert.ok(got.partsRight <= got.micLeft, `模型按钮内容不压住话筒：${JSON.stringify(got)}`);
+    assert.equal(got.pickDisplay, 'none', '窄宽桌面中栏应隐藏长版 #model-btn');
+    assert.equal(got.mbtnDisplay, 'flex', '窄宽桌面中栏应显示精简胶囊 #mmodel');
+    assert.ok(got.labelText.includes('Opus'), `精简胶囊应直接显示短模型名：${JSON.stringify(got)}`);
+    assert.equal(got.labelClipped, false, `短模型名不应被截断：${JSON.stringify(got)}`);
+    assert.ok(Math.abs(got.addMidY - got.btnMidY) <= 4, `+ 附件钮与模型胶囊应在同一水平行：${JSON.stringify(got)}`);
+    assert.ok(got.btnRight <= got.underRight + 1, `模型胶囊不超出 .under：${JSON.stringify(got)}`);
+    assert.ok(got.btnRight <= got.micLeft, `模型胶囊不压住话筒：${JSON.stringify(got)}`);
+
+    await frame.locator('#mmodel').click();
+    await frame.locator('.menu.mpicker:not([hidden]) .mp-foot .mp-btn').first().waitFor();
+    const popBox = await page.evaluate(() => {
+      const doc = document.getElementById('f').contentDocument;
+      const pr = doc.querySelector('.menu.mpicker').getBoundingClientRect();
+      return { left: Math.round(pr.left), right: Math.round(pr.right), w: doc.documentElement.clientWidth };
+    });
+    assert.ok(popBox.left >= 0 && popBox.right <= popBox.w + 1, `模型选择弹窗应在窄栏可视区内：${JSON.stringify(popBox)}`);
   } finally { await page.close(); srv.close(); }
 });
 

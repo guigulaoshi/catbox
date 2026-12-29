@@ -10,5 +10,33 @@
     "templates/trip-planner/scripts/portable.mjs",
     "templates/vibecut/engine/tools/portable.mjs",
     "templates/wechat/portable.mjs"
+  ],
+  "pages": [
+    {
+      "source": "platform/web/swipe.js",
+      "copies": [
+        "templates/kidstudy/web/swipe.js",
+        "templates/media/media/cut/swipe.js",
+        "templates/vibecut/web/recorder/swipe.js"
+      ]
+    },
+    {
+      "source": "platform/web/cards.js",
+      "copies": [
+        "templates/media/media/web/cards.js"
+      ]
+    },
+    {
+      "source": "platform/lib/cards.mjs",
+      "copies": [
+        "templates/media/media/lib/cards.mjs"
+      ]
+    },
+    {
+      "source": "platform/lib/pack-run.mjs",
+      "copies": [
+        "templates/media/media/lib/pack-run.mjs"
+      ]
+    }
   ]
 }

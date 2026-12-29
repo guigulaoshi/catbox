@@ -35,7 +35,7 @@ test('待办：先去取的慢结果后到，不盖掉新的', ui, async () => {
     await say(page, { topic: 'todos', data: {} });
     await until('第一次在路上', () => asked === 1);
     await say(page, { topic: 'todos', data: {} });
-    await f.waitForSelector('.todo-row.done');
+    await f.waitForSelector('.todo-row.done', { state: 'attached' });   // 已完成平时收着
     go(); await came(f, '/api/dev/todos', 2);
     assert.ok(await f.$('.todo-row.done'), '旧的没盖回来');
   } finally { go(); await close(); }

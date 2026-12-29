@@ -81,7 +81,7 @@ test('待办与定时页：500 原始错误不外露、英文无中文，慢写�
       await new Promise(r => { releaseSched = r; });
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify(RAW_500) });
     });
-    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=en`);
     const sched = page.locator('.sched', { hasText: 'Nightly job' });
     await sched.waitFor({ state: 'visible' });
     await sched.locator('.btn.more').click();

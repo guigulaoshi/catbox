@@ -116,3 +116,36 @@ test('到期待议：转回待办、改正文、讨论后拍板，都不留平�
     it = await get('c'); assert.equal(it.kind, undefined); assert.match(it.text, /^原话c\n已定：/);
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
+
+test('待议选项带 done 的（不处理这类）：点了直接算已完成；别的选项照常变成待办，都不叫 Agent', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-triage-done-')), file = path.join(top, '.catbox', 'todos.json');
+  const dev = createDev({ home: top, selfDir: plat, catboxDir: top, tree: { nodes: async () => [], find: async () => null }, triageDecide: async () => assert.fail('点选项不该问 Agent') });
+  const options = [{ key: 'A', label: '交给 Agent', rec: true }, { key: 'B', label: '不处理', done: true }];
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    for (const text of ['甲', '乙']) await dev.mutateTodo({ id: 'catbox', action: 'add', kind: 'triage', text, options });
+    const read = async () => JSON.parse(await readFile(file, 'utf8')).items;
+    for (const it of await read()) await dev.replyTriage({ id: 'catbox', itemId: it.id, pick: it.text === '甲' ? 'A' : 'B' });
+    const by = Object.fromEntries((await read()).map(x => [x.text.split('\n')[0], x]));
+    assert.deepEqual([by['甲'].status, by['甲'].kind, by['乙'].status, by['乙'].kind], ['todo', undefined, 'done', undefined]);
+    assert.match(by['乙'].text, /已定：B 不处理/);
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test('知会（fyi）：不能执行，点「知道了」算完；要办的转成待办才能执行', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-fyi-')), file = path.join(top, '.catbox', 'todos.json');
+  const dev = createDev({ home: top, selfDir: plat, catboxDir: top, tree: { nodes: async () => [], find: async () => null } });
+  const read = async () => JSON.parse(await readFile(file, 'utf8')).items[0];
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await dev.mutateTodo({ id: 'catbox', action: 'add', kind: 'fyi', text: '来了封信' });
+    const { id, kind } = await read(); assert.equal(kind, 'fyi');
+    assert.ok((await dev.runTodos({ id: 'catbox', itemIds: [id] })).error, '派不出去');
+    await assert.rejects(dev.mutateTodo({ id: 'catbox', action: 'status', itemId: id, status: 'doing' }), /不用执行/);
+    await dev.mutateTodo({ id: 'catbox', action: 'kind', itemId: id, kind: 'do' });
+    assert.equal((await read()).kind, undefined);
+    await dev.mutateTodo({ id: 'catbox', action: 'kind', itemId: id, kind: 'fyi' });
+    await dev.mutateTodo({ id: 'catbox', action: 'status', itemId: id, status: 'done' });
+    assert.equal((await read()).status, 'done');
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});

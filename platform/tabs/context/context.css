@@ -1,6 +1,6 @@
 /* 「系统 › 简介」：模板介绍、各页、下级模板、相关技能、本级文档（猫窝可删共享技能） */
-:root { --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --code: #f1f2f5; color-scheme: light dark; }
-@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; --code: #22242c; } }
+:root { --paper: #fff; --ink: #14151a; --mute: #7b7f8c; --line: #e7e8ec; --wash: #f1f2f5; --honey: #f5b92e; --code: #f1f2f5; --bad: #c62828; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; --code: #22242c; --bad: #f87171; } }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
@@ -79,7 +79,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .cb::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .9; }
 .cb.ok { color: #2f9e5b; background: color-mix(in oklab, #3bb26b 14%, transparent); }
 .cb.warn { color: #b7860b; background: color-mix(in oklab, var(--honey) 18%, transparent); }
-.cb.no { color: #d9534f; background: color-mix(in oklab, #d9534f 14%, transparent); }
+.cb.no { color: var(--bad); background: color-mix(in oklab, var(--bad) 14%, transparent); }
 .cb.untested { color: var(--mute); }
 .level > summary { flex-wrap: wrap; }
 .cbmore { margin-top: 8px; }
@@ -110,7 +110,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .row .ic { align-self: center; }
 .row-name { flex: none; min-width: 4em; white-space: nowrap; font-weight: 600; }
 .row-desc { color: var(--mute); font-size: 13px; line-height: 1.55; min-width: 0; }
-.tag.bad { color: #d9534f; background: color-mix(in oklab, #d9534f 12%, transparent); }
+.tag.bad { color: var(--bad); background: color-mix(in oklab, var(--bad) 12%, transparent); }
 .level > summary { align-items: center; }
 .level > summary .lv-path { flex: 1 1 120px; }
 .ic { width: 18px; height: 18px; flex: none; border-radius: 4px; }
@@ -153,7 +153,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .gh-ta { width: 100%; min-height: 420px; resize: vertical; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); font: 13px/1.65 Menlo, ui-monospace, monospace; outline: none; box-sizing: border-box; }
 .gh-ta:focus { border-color: var(--honey); }
 .gh-edit-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.gh-err { margin-right: auto; font-size: 12.5px; color: #d94c4c; }
+.gh-err { margin-right: auto; font-size: 12.5px; color: var(--bad); }
 .md .gh-title { display: flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; margin: 0 0 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .md .gh-logo { width: 42px; height: 42px; flex: none; border-radius: 9px; object-fit: contain; }
 .gh-readme h1:not(.gh-title) { font-size: 22px; font-weight: 700; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }

@@ -24,8 +24,11 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.location.Address;
+import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationManager;
+import android.location.LocationRequest;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
@@ -33,6 +36,7 @@ import android.net.http.SslError;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.ext.SdkExtensions;
 import android.os.VibrationEffect;
@@ -85,9 +89,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1320,24 +1328,145 @@ public class MainActivity extends Activity {
     return o;
   }
 
-  private JSONObject buildLocation() {
+  private Location requestCurrentLocation(LocationManager lm, String provider, boolean highAccuracy, long timeoutMs) {
+    if (lm == null || provider == null || Build.VERSION.SDK_INT < 30 || timeoutMs <= 0) return null;
+    final CancellationSignal cs = new CancellationSignal();
+    final CountDownLatch latch = new CountDownLatch(1);
+    final AtomicReference<Location> got = new AtomicReference<>();
+    try {
+      if (Build.VERSION.SDK_INT >= 31 && highAccuracy) {
+        LocationRequest req = new LocationRequest.Builder(0)
+            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+            .setDurationMillis(timeoutMs)
+            .setMaxUpdates(1)
+            .build();
+        lm.getCurrentLocation(provider, req, cs, pool, loc -> {
+          got.set(loc);
+          latch.countDown();
+        });
+      } else {
+        lm.getCurrentLocation(provider, cs, pool, loc -> {
+          got.set(loc);
+          latch.countDown();
+        });
+      }
+      if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) cs.cancel();
+      return got.get();
+    } catch (InterruptedException | RuntimeException ignored) {
+      cs.cancel();
+      return null;
+    }
+  }
+
+  private JSONObject buildLocation(boolean allowCurrent, boolean fresh, boolean tzOnly, boolean highAccuracy) {
     if (!hasPerm("location")) return null;
     try {
       LocationManager lm = getSystemService(LocationManager.class);
-      if (lm == null) return null;
       Location best = null;
-      for (String p : lm.getProviders(true)) {
-        try {
-          Location l = lm.getLastKnownLocation(p);
-          if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
-        } catch (SecurityException ignored) { }
+      if (lm != null) {
+        for (String p : lm.getProviders(true)) {
+          try {
+            Location l = lm.getLastKnownLocation(p);
+            if (l == null) continue;
+            if (best == null) {
+              best = l;
+            } else if (highAccuracy && Math.abs(l.getTime() - best.getTime()) <= 2L * 60L * 1000L) {
+              boolean betterAcc = l.hasAccuracy() && (!best.hasAccuracy() || l.getAccuracy() < best.getAccuracy());
+              boolean sameAcc = l.hasAccuracy() == best.hasAccuracy() && (!l.hasAccuracy() || l.getAccuracy() == best.getAccuracy());
+              if (betterAcc || (sameAcc && l.getTime() > best.getTime())) best = l;
+            } else if (l.getTime() > best.getTime()) {
+              best = l;
+            }
+          } catch (SecurityException ignored) { }
+        }
+        long now = System.currentTimeMillis();
+        if (allowCurrent && Build.VERSION.SDK_INT >= 30 && (fresh || highAccuracy || best == null || now - best.getTime() > 5L * 60L * 1000L)) {
+          if (highAccuracy) {
+            List<String> order = new ArrayList<>();
+            if (Build.VERSION.SDK_INT >= 31 && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+              order.add(LocationManager.FUSED_PROVIDER);
+            }
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+              order.add(LocationManager.GPS_PROVIDER);
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+              order.add(LocationManager.NETWORK_PROVIDER);
+            }
+            if (order.isEmpty()) {
+              List<String> enabled = lm.getProviders(true);
+              if (enabled != null && !enabled.isEmpty()) order.add(enabled.get(0));
+            }
+            long deadline = System.currentTimeMillis() + 10000L;
+            for (int i = 0; i < order.size(); i++) {
+              long left = deadline - System.currentTimeMillis();
+              if (left <= 500L) break;
+              long budget = i == 0 ? Math.min(6000L, left) : Math.min(4000L, left);
+              Location cur = requestCurrentLocation(lm, order.get(i), true, budget);
+              if (cur != null) { best = cur; break; }
+            }
+          } else {
+            String provider = null;
+            if (Build.VERSION.SDK_INT >= 31 && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+              provider = LocationManager.FUSED_PROVIDER;
+            } else if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+              provider = LocationManager.GPS_PROVIDER;
+            } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+              provider = LocationManager.NETWORK_PROVIDER;
+            } else {
+              List<String> enabled = lm.getProviders(true);
+              if (enabled != null && !enabled.isEmpty()) provider = enabled.get(0);
+            }
+            Location cur = requestCurrentLocation(lm, provider, false, 8000L);
+            if (cur != null) best = cur;
+          }
+        }
       }
-      if (best == null) return null;
+      long now = System.currentTimeMillis();
+      TimeZone tz = TimeZone.getDefault();
+      String tzId = tz != null ? tz.getID() : "";
+      int offsetMin = tz != null ? tz.getOffset(now) / 60000 : 0;
+      if (best == null) {
+        if (!tzOnly) return null;
+        JSONObject o = new JSONObject();
+        o.put("tz", tzId);
+        o.put("offsetMin", offsetMin);
+        o.put("time", now);
+        return o;
+      }
+      String address = "", city = "", region = "", country = "";
+      if (allowCurrent) {
+        try {
+          if (Geocoder.isPresent()) {
+            Geocoder gc = new Geocoder(MainActivity.this, Locale.getDefault());
+            List<Address> list = gc.getFromLocation(best.getLatitude(), best.getLongitude(), 1);
+            if (list != null && !list.isEmpty()) {
+              Address a = list.get(0);
+              if (a != null) {
+                String line = a.getAddressLine(0);
+                if (line != null) address = line;
+                String c = a.getLocality();
+                if (c == null || c.isEmpty()) c = a.getSubAdminArea();
+                if (c != null) city = c;
+                String r = a.getAdminArea();
+                if (r != null) region = r;
+                String co = a.getCountryName();
+                if (co != null) country = co;
+              }
+            }
+          }
+        } catch (Throwable ignored) { }
+      }
       JSONObject o = new JSONObject();
       o.put("lat", best.getLatitude());
       o.put("lng", best.getLongitude());
       o.put("accuracy", best.getAccuracy());
       o.put("time", best.getTime());
+      o.put("tz", tzId);
+      o.put("offsetMin", offsetMin);
+      o.put("address", address);
+      o.put("city", city);
+      o.put("region", region);
+      o.put("country", country);
       return o;
     } catch (Exception e) { return null; }
   }
@@ -1665,7 +1794,17 @@ public class MainActivity extends Activity {
       }
       case "location.get": {
         if (!hasPerm("location")) return errRes("permission_denied");
-        JSONObject loc = buildLocation();
+        final boolean fresh = p.optBoolean("fresh", false);
+        final boolean tzOnly = p.optBoolean("tzOnly", false);
+        final boolean highAccuracy = p.optBoolean("highAccuracy", false);
+        if (asyncReqId != null && !asyncReqId.isEmpty()) {
+          pool.execute(() -> {
+            JSONObject loc = buildLocation(true, fresh, tzOnly, highAccuracy);
+            replyBridge(asyncReqId, loc != null ? okRes(loc) : errRes("unavailable"));
+          });
+          return null;
+        }
+        JSONObject loc = buildLocation(false, fresh, tzOnly, highAccuracy);
         return loc != null ? okRes(loc) : errRes("unavailable");
       }
       case "kv.get": {
@@ -1985,7 +2124,7 @@ public class MainActivity extends Activity {
     web.loadUrl(url);
   }
 
-  // 网页 <input type=file>：只要图片、视频的弹系统照片选择器，别的走文件管理器并按 accept 筛；允许图片时能直接拍一张
+  // 网页 <input type=file>：只要图片、视频的弹系统照片选择器（一次能选多个的直接打开，不先问），别的走文件管理器并按 accept 筛；只选一张图时能直接拍
   private boolean chooseFiles(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
     if (fileCb != null) fileCb.onReceiveValue(null);
     fileCb = cb;
@@ -1997,7 +2136,7 @@ public class MainActivity extends Activity {
     try {
       if (cam != null && params != null && params.isCaptureEnabled()) { startActivityForResult(cam, REQ_FILE); return true; }
       if (!accept.media || accept.any || !hasPhotoPicker()) { openDocuments(accept, many, cam); return true; }
-      if (cam == null && !accept.other) { openPhotos(accept, many); return true; }
+      if (!accept.other && (cam == null || many)) { openPhotos(accept, many); return true; }
       // 照片选择器里塞不进别的入口：先问一下从哪来
       final List<String> labels = new ArrayList<>();
       final List<Runnable> picks = new ArrayList<>();

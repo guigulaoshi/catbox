@@ -153,7 +153,7 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
     // 配图是标题出来后才下的：等它们下完再看，下不来（坏图）就超时
     const catboxImgsOk = await page.waitForFunction(() => { const imgs = [...document.querySelectorAll('#readme img')]; return imgs.length >= 2 && imgs.every(i => i.complete && i.naturalWidth > 0); }, null, { timeout: 5000 }).then(() => true, () => false);
     assert.equal(catboxImgsOk, true, '猫窝 README 配图全部加载成功');
-    assert.match(await page.textContent('#tabs'), /设置、任务、Token、开发、文档/, '猫窝简介的页面卡片列出「设置」');
+    assert.match(await page.textContent('#tabs'), /设置、待办、任务、Token、开发、文档/, '猫窝简介的页面卡片列出「设置」');
 
     // 自媒体（oss/root/README.zh.md）：深色皮肤切换配图、点 English 切英文、点相对链接弹文件预览
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -198,7 +198,7 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
     assert.equal(await page.isVisible('#readme'), false);
     assert.equal(await page.isVisible('#head'), true);
     const plainTabsText = await page.textContent('#tabs');
-    assert.match(plainTabsText, /任务、Token、开发、文档/, '普通对话简介的页面卡片列出实际拥有的系统子页');
+    assert.match(plainTabsText, /待办、任务、Token、开发、文档/, '普通对话简介的页面卡片列出实际拥有的系统子页');
     assert.doesNotMatch(plainTabsText, /设置/, '普通对话简介的页面卡片不列只有猫窝才有的「设置」');
   } finally {
     await page.close();

@@ -21,6 +21,8 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
   await writeFile(file, JSON.stringify({ items: [
     { id: 't_old', text: '核对上回的修复', status: 'doing', runBy: 'catbox.helper', startedAt: Date.now() - 4 * 3600e3, at: Date.now() - 5 * 3600e3 },
     { id: 't_new', text: '还没开始的事', status: 'todo', at: Date.now() },
+    { id: 't_ask', text: '选哪种颜色', status: 'todo', kind: 'triage', at: Date.now() },
+    { id: 't_wait', text: '等回信', status: 'waiting', waitUntil: Date.now() + 3 * 86400e3, at: Date.now() },
   ] }));
   const box = createCatbox({ home, selfDir: plat, catboxDir: nest, agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
@@ -32,17 +34,19 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
       { id: 'catbox.pub', kind: 'talk', name: '发布助手', busy: 'run', phase: 'run' },
       { id: 'catbox.bgonly', kind: 'talk', name: '只剩后台', phase: 'anchor' },
       { id: 'catbox', kind: 'talk', name: '猫窝', busy: 'run', phase: 'run' },
+      { id: 'catbox.q', kind: 'talk', name: '停下来问的', busy: 'ask', phase: 'wait' },
     ] })));
     await page.route('**/api/chat/waiting/detail?*', route => {
       const id = new URL(route.request().url()).searchParams.get('id');
       if (id === 'catbox.bgonly') return route.fulfill(json({ items: [{ id: 'j2', kind: 'job', name: '后台命令', task: '等打包跑完', elapsedMs: 90000 }] }));
+      if (id === 'catbox.q') return route.fulfill(json({ items: [{ kind: 'fg', name: 'Claude', task: '等你回答', elapsedMs: 5000 }] }));
       route.fulfill(json({ items: id === 'catbox.pub' ? [
         { id: 'fg', kind: 'fg', name: 'Claude', task: '跑命令 打包安装包', elapsedMs: 754000, totalSteps: 42, ask: '把新版打包发出去', steps: [] },
         { id: 'test:push', kind: 'test', name: '推送档', task: '推送档自动测试', tier: 'push', elapsedMs: 60000, expectMs: 240000 },
         { id: 'j1', kind: 'job', name: '后台命令', task: '等测试跑完', elapsedMs: 61000 },
       ] : [] }));
     });
-    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo`);
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=run`);
     const pub = page.locator('.run-card[data-chat="catbox.pub"]');
     await pub.waitFor({ timeout: 5000 });
     assert.equal(await pub.locator('.run-chat').textContent(), '发布助手', '哪段对话');
@@ -55,29 +59,46 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
     assert.equal(await t.locator('.run-eta').textContent(), '还要约 3 分钟', '测试还要多久');
     assert.equal(await t.locator('.run-bar > i').evaluate(i => i.style.width), '25%', '测试进度条');
     assert.equal(await pub.locator('.run-bg.kind-job .run-bgtask').textContent(), '等测试跑完', '名字跟类别一样不再写一遍');
+    // 前台停了、后台还有命令在跑的对话也有一张卡，不算停
+    const bgOnly = page.locator('.run-card[data-chat="catbox.bgonly"]');
+    assert.ok(!(await bgOnly.evaluate(c => c.classList.contains('stale'))), '后台在跑不算停');
+    assert.equal(await bgOnly.locator('.run-time').textContent(), '后台在跑');
+    assert.equal(await bgOnly.locator('.run-bgtask').textContent(), '等打包跑完');
+    // 「任务」页：进行中、定时；停下来问的、停了还挂着待办的不在这里
+    await page.waitForSelector('.sched-sec .gname');   // 定时那一栏取回自己的数据才画标题
+    const heads = () => page.$$eval('#body > .group > .gname', gs => gs.map(g => (g.querySelector('.gname-left > span') || g.querySelector(':scope > span'))?.textContent));
+    assert.deepEqual(await heads(), ['进行中', '定时']);
+    assert.equal(await page.locator('.live-sec .doing-badge').textContent(), '4');
+    assert.deepEqual(await page.$$eval('.run-card', cs => cs.map(c => c.dataset.chat)), ['catbox', 'catbox.pub', 'catbox.bgonly', 'catbox.pub.deep'], '自己在最上面，下级按层级往下');
+    // 「待办」页：只放要用户处理的
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo`);
     // 对话已经停了、待办还挂着
     const old = page.locator('.run-card[data-chat="catbox.helper"]');
     await old.waitFor();
     assert.ok(await old.evaluate(c => c.classList.contains('stale')));
     assert.equal(await old.locator('.run-time').textContent(), '对话已停');
     assert.match(await old.locator('.todo-row.doing').textContent(), /核对上回的修复/);
-    // 前台停了、后台还有命令在跑的对话也有一张卡，不算停
-    const bgOnly = page.locator('.run-card[data-chat="catbox.bgonly"]');
-    assert.ok(!(await bgOnly.evaluate(c => c.classList.contains('stale'))), '后台在跑不算停');
-    assert.equal(await bgOnly.locator('.run-time').textContent(), '后台在跑');
-    assert.equal(await bgOnly.locator('.run-bgtask').textContent(), '等打包跑完');
-    // 三栏：进行中、待办 / 待议、定时；进行中是单独一栏，不在待办里面
-    await page.waitForSelector('.sched-sec .gname');   // 定时那一栏取回自己的数据才画标题
-    assert.deepEqual(await page.$$eval('#body > .group > .gname', gs => gs.map(g => (g.querySelector('.gname-left > span') || g.querySelector(':scope > span'))?.textContent)), ['进行中', '待办 / 待议', '定时']);
-    assert.equal(await page.locator('.live-sec .doing-badge').textContent(), '5');
-    assert.deepEqual(await page.$$eval('.todo-subhead', hs => hs.map(h => h.textContent)), [], '待办一栏只有待办，不再分小标题');
-    assert.deepEqual(await page.$$eval('.run-card', cs => cs.map(c => c.dataset.chat)), ['catbox', 'catbox.pub', 'catbox.bgonly', 'catbox.helper', 'catbox.pub.deep'], '自己在最上面，下级按层级往下');
+    assert.equal((await heads())[0], '待议');
+    assert.equal(await page.locator('.need-n').textContent(), '2', '停下来问的、要拍板的各一件');
+    assert.deepEqual(await page.$$eval('.need-sec .run-card', cs => cs.map(c => c.dataset.chat)), ['catbox.q'], '停了还挂着待办的排在「待办」里');
+    assert.deepEqual(await page.$$eval('.run-card', cs => cs.map(c => c.dataset.chat)), ['catbox.q', 'catbox.helper']);
+    assert.equal(await page.locator('.need-sec .triage-card').count(), 1);
+    assert.equal(await page.locator('.run-card.asking .run-answer').textContent(), '去回答');
+    assert.equal(await page.locator('.todo-doing').textContent(), '进行中 1');
+    // 等别人处理平时收着；展开过的重开还开着
+    assert.equal(await page.locator('.todo-row.waiting').isVisible(), false);
+    await page.click('[data-fold="waiting"] summary');
+    await page.waitForFunction(() => /waiting/.test(localStorage.getItem('catbox-todo-open') || ''));
     await old.locator('.todo-row.doing button', { hasText: '完成' }).click();
     for (let i = 0; i < 40; i++) { if (JSON.parse(await readFile(file, 'utf8')).items.find(x => x.id === 't_old')?.status === 'done') break; await page.waitForTimeout(50); }
     assert.equal(JSON.parse(await readFile(file, 'utf8')).items.find(x => x.id === 't_old').status, 'done', '停了的能直接勾完成');
     await page.locator('.run-card[data-chat="catbox.helper"]').waitFor({ state: 'detached', timeout: 5000 });
     // 英文
     await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
+    await page.waitForSelector('.run-card.asking');
+    assert.equal(await page.locator('.need-sec .gname-left > span').first().textContent(), 'To discuss');
+    assert.equal(await page.locator('.todo-row.waiting').isVisible(), true, '展开过的记住');
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=en`);
     await pub.waitFor({ timeout: 5000 });
     await page.waitForFunction(() => document.querySelector('.run-card[data-chat="catbox.pub"] .run-time')?.textContent === 'Running 12:34');
     assert.equal(await pub.locator('.run-eta').textContent(), 'About 3 min left');
@@ -107,7 +128,7 @@ test('任务 › 进行中：某段的后台详情没读到，写「准备中」
   await page.route('**/api/chat/waiting/detail?*', r => { asked++; return detail ? r.fulfill({ json: { items: detail } }) : r.fulfill({ status: 503, json: {} }); });
   const askedMore = async n => { const at = asked; for (let i = 0; i < 200 && asked < at + n; i++) await page.waitForTimeout(50); };
   try {
-    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=zh`);
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=zh`);
     await page.waitForSelector('.run-card[data-chat="catbox"]');
     cluster = true;
     await askedMore(2);

@@ -151,7 +151,7 @@ test('平台不替用户叫 Agent：发话给对话、直接问 Agent 的调用�
     'platform/core/alerts.mjs': 1,        // 开了出错自动排查才发
     'platform/core/chats.mjs': 1,         // 写给 Agent 的跨对话用法说明
     'platform/core/connections.mjs': 1,   // 用户点「更改」代码仓库
-    'platform/core/dev.mjs': 5,           // 用户点执行待办、追问待议、swarm 等
+    'platform/core/dev.mjs': 5,           // 用户点执行待办、追问待议等
     'platform/core/limits.mjs': 1,        // 额度恢复后接着做
     'platform/core/relay.mjs': 3,         // 跨对话协作的派发与回传
     'platform/core/schedules.mjs': 1,     // 用户定的定时任务

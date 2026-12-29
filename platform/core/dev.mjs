@@ -48,8 +48,8 @@ const normalizeTodo = it => {
     ...(it?.problem?.title && it?.kind === 'triage' ? { problem: { title: String(it.problem.title), times: Number(it.problem.times) || 1, ...(it.problem.ask ? { ask: String(it.problem.ask) } : {}) } } : {}),
     // 点「让 Agent 排查」后留给派发用的内部提示词：只发给 Agent，不写进展示用的 text
     ...(status !== 'done' && it?.problemAsk ? { problemAsk: String(it.problemAsk) } : {}),
-    // 待办分两个列表：待办（默认）和待议（要用户拍板，支持选项点击和行内追问）
-    ...(it?.kind === 'triage' ? { kind: 'triage' } : {}),
+    // 三种：待办（默认，能执行）、待议 triage（要用户拍板，支持选项点击和行内追问）、知会 fyi（只要用户知道一下，不能执行）
+    ...(['triage', 'fyi'].includes(it?.kind) ? { kind: it.kind } : {}),
     ...(it?.target ? { target: String(it.target).trim() } : {}),
     // 正在哪段对话里做（只有执行中的留着）
     ...(status === 'doing' && it?.runBy ? { runBy: String(it.runBy) } : {}),
@@ -330,9 +330,6 @@ export async function backupSizes(data, nodes) {
 
 // 开发页拿到的历次测试只要画柱子和一行小结用的几项：每次运行连各测试用例的明细一起给有好几 MB，手机走远程时取一次要很久
 const slimRuns = runs => (Array.isArray(runs) ? runs : []).map(r => ({ at: r.at, ok: r.ok, pass: r.pass, fail: r.fail, durationMs: r.durationMs, ...(r.coverage ? { coverage: { line: r.coverage.line } } : {}) }));
-// swarm it!：开几段子对话分着做待办。这台机器能同时扛几段：核数和内存（每段约 2 GB）取小，至少 1
-export const swarmMax = ({ cpus = os.availableParallelism(), mem = os.totalmem() } = {}) => Math.max(1, Math.min(cpus, Math.floor(mem / 2 ** 31)));
-
 // 推送没成时给人看的原因：去掉 git 自己收尾的几行（failed to push、To <地址>、hint），留最后几行真原因（钩子里哪条测试没过）
 export function pushError(text) {
   const lines = String(text || '').split('\n').map(l => l.trimEnd()).filter(l => l.trim() && !/^(error: failed to push|To |hint:|husky|remote:\s*$)/.test(l.trim()));
@@ -344,7 +341,7 @@ export function pushError(text) {
 // 「推送远端」怎么看进度、怎么说错（点按钮时和主服务重启后接回来时共用）
 export const pushSpec = { summarize: pushStage, explain: pushError };
 
-export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, chat, buttonJobs, agents = null, talks = null, swarmCap = swarmMax, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
+export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, chat, buttonJobs, agents = null, talks = null, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
   const pushJob = () => buttonJobs?.state('push') || EMPTY_JOB;
   // 若按钮推送失败之后已经通过命令行等途径成功推上远端（或本地已无未推送提交），不再继续展示过期的失败红条
   const freshPushJob = (job, { unpushedCount = null, pushes = null } = {}) => {
@@ -420,25 +417,27 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     return todoList(todoItemsOf(book));
   }
 
+  // 这一层看得到的待办：记在本级和各下级的，加上记在别处、但选了交给这里（target）的
   async function readScopeTodos(scopeId = 'catbox') {
     const out = [];
     const seenFiles = new Set();
     const broken = [];
-    const pushTarget = async (id, name, file) => {
+    const isRoot = !scopeId || scopeId === 'catbox';
+    const inScope = id => id === scopeId || String(id || '').startsWith(`${scopeId}.`);
+    const pushTarget = async (id, name, file, only = () => true) => {
       const key = path.resolve(file);
       if (seenFiles.has(key)) return;
       seenFiles.add(key);
       // 读不懂的（手改坏了）报出名字，页面上说一声，不当成没有待办
-      if (await todosBroken(file)) broken.push({ id, name });
+      if ((isRoot || inScope(id)) && await todosBroken(file)) broken.push({ id, name });
       const book = await readJson(file, { items: [] });
-      for (const it of todoList(todoItemsOf(book) || [])) {
+      for (const it of todoList(todoItemsOf(book) || []).filter(only)) {
         const tkey = `${id}:${it.id}`;
         const thinking = triageThinking.get(tkey);
         const thinkError = triageErrors.get(tkey);
         out.push({ ...it, owner: id, ownerName: name, ownerPath: pathOf(id), ...(thinking ? { thinking } : {}), ...(thinkError ? { thinkError } : {}) });
       }
     };
-    const isRoot = !scopeId || scopeId === 'catbox';
     const nodes = (await tree?.nodes?.().catch(() => [])) || [];
     // 待办所在项目在这一层下面的层级名（「生活 › 里斯本之旅」）：本层自己的为空
     const names = new Map(nodes.filter(n => n?.id).map(n => [n.id, n.name || n.id]));
@@ -447,16 +446,16 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const out = [];
       for (let i = id.indexOf('.'); ; i = id.indexOf('.', i + 1)) {
         const pre = i < 0 ? id : id.slice(0, i);
-        if (isRoot || pre.length > scopeId.length) if (names.has(pre)) out.push(names.get(pre));
+        if (isRoot || !inScope(id) || pre.length > scopeId.length) if (names.has(pre)) out.push(names.get(pre));
         if (i < 0) break;
       }
       return out;
     };
-    if (isRoot) await pushTarget('catbox', '猫窝', todoFile);
+    const sent = it => inScope(it.target);
+    await pushTarget('catbox', '猫窝', todoFile, isRoot ? undefined : sent);
     for (const n of nodes) {
       if (!n?.id || n.id === 'catbox' || n.missing || !n.dir) continue;
-      if (!isRoot && n.id !== scopeId && !n.id.startsWith(`${scopeId}.`)) continue;
-      await pushTarget(n.id, n.name || n.id, path.join(n.dir, '.catbox', 'todos.json'));
+      await pushTarget(n.id, n.name || n.id, path.join(n.dir, '.catbox', 'todos.json'), isRoot || inScope(n.id) ? undefined : sent);
     }
     out.sort((a, b) => (b.at || 0) - (a.at || 0));
     out.broken = broken;
@@ -580,6 +579,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           next = typeof payload?.done === 'boolean' ? (payload.done ? 'done' : 'todo') : (it.status === 'done' ? 'todo' : 'done');
         }
         if (next === 'doing') {
+          if (it.kind === 'fyi') throw Object.assign(new Error('这条只是让用户知道一下，不用执行'), { status: 400 });
           if (it.kind === 'triage') throw Object.assign(new Error('这条待议需要先拍板，才能开始执行'), { status: 400 });
           // Agent 自己开工时标的：带 from 就记下是哪段对话在做，没带的照选定的执行对话算
           const by = from && await resolveTodoTarget(from) ? from : it.target && await resolveTodoTarget(it.target) ? it.target : id;
@@ -604,7 +604,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     } else if (act === 'kind') {
       // 在「待办 / 待议」之间挪
       const it = items.find(x => x.id === payload?.itemId);
-      if (it) { if (payload?.kind === 'triage') it.kind = 'triage'; else { clearOverdue(it); clearProblem(it); delete it.waitTimes; delete it.kind; } }
+      if (it) { if (['triage', 'fyi'].includes(payload?.kind)) it.kind = payload.kind; else { clearOverdue(it); clearProblem(it); delete it.waitTimes; delete it.kind; } }
     } else if (act === 'target') {
       // 选定这条待办在哪个对话里执行 / 思考
       const it = items.find(x => x.id === payload?.itemId);
@@ -924,6 +924,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           delete it.overdue; delete it.waitTimes;
           delete it.kind;
           delete it.options;
+          if (direct.done) Object.assign(it, { status: 'done', done: true, doneAt: now() });   // 选了就算了结的（不处理这类）
           const removed = await readRemoved(t);
           await writeJson(t.file, removed.length ? { items, removed } : { items });
           return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
@@ -1006,103 +1007,6 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     }
   }
 
-  // swarm it!：在这些待办关联的对话下面新开 n 段子对话（用那段对话的模型），把待办平均分给它们，照常执行。
-  // 关联的对话：选的待办都指向同一段（target，没选就是它所在的对话）用它，不然用待办页所在的那段
-  const swarming = new Set();
-  async function swarmTodos(payload = {}) {
-    const scope = String(payload?.id || 'catbox');
-    const picks = (Array.isArray(payload?.items) ? payload.items : []).map(x => ({ owner: String(x?.owner || ''), id: String(x?.id || '') })).filter(x => x.owner && x.id);
-    if (!tree?.add) return { status: 500, error: '建不了子对话' };
-    // 创建子对话前先原子校验并占位，防止并发重复开空子对话
-    const claimed = [];
-    const { found, taken } = await inLine(async () => {
-      const found = [], seen = new Set();
-      let taken = false;
-      for (const p of picks) {
-        const key = `${p.owner}:${p.id}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        if (swarming.has(key)) { taken = true; continue; }
-        const t = await resolveTodoTarget(p.owner);
-        const list = t ? await readTodosToWrite(t) : [];
-        const it = list.find(x => x.id === p.id && x.status === 'todo' && x.kind !== 'triage');
-        taken ||= list.some(x => x.id === p.id && x.status === 'doing');
-        if (it) {
-          swarming.add(key);
-          claimed.push(key);
-          found.push({ ...p, key, prevTarget: it.target || '', target: it.target && await resolveTodoTarget(it.target) ? it.target : p.owner });
-        }
-      }
-      return { found, taken };
-    });
-    if (!found.length) return { status: 400, error: taken ? '选的待办已经在做了' : '请先选择待办' };
-    const n = Math.max(1, Math.min(Math.round(Number(payload?.n) || 1), swarmCap(), found.length));
-    const targets = new Set(found.map(x => x.target));
-    const parent = targets.size === 1 ? [...targets][0] : scope;
-    const kids = [];
-    const cleanupKids = async list => {
-      for (const kid of list) await tree.remove?.(kid, { purge: true }).catch(() => {});
-    };
-    try {
-      // 编号接着这段下面已有的「并行 k」往后排，名字不重
-      const had = ((await tree.nodes?.().catch(() => [])) || []).filter(x => x.parent === parent).map(x => Number(/^并行 (\d+)$/.exec(x.name || '')?.[1]) || 0);
-      const base = Math.max(0, ...had);
-      for (let k = base + 1; k <= base + n; k++) {
-        const kid = await tree.add({ parent, name: `并行 ${k}` });
-        try { await talks?.born(kid); } catch { /* 第一次打开时再沿用上级的 */ }
-        kids.push(kid);
-      }
-      // 原子校验并分配 target：若期间有待办被外部抢占，只给仍可执行的分配并清理空子对话
-      const { assigned, usedKids } = await inLine(async () => {
-        const byOwner = new Map(), assigned = [], usedKids = new Set();
-        for (const x of found) {
-          if (!byOwner.has(x.owner)) byOwner.set(x.owner, []);
-          byOwner.get(x.owner).push(x);
-        }
-        let slot = 0;
-        for (const [owner, list] of byOwner) {
-          const t = await resolveTodoTarget(owner);
-          if (!t) continue;
-          const items = await readTodosToWrite(t);
-          let changed = false;
-          for (const x of list) {
-            const it = items.find(y => y.id === x.id && y.status === 'todo' && y.kind !== 'triage');
-            if (!it) continue;
-            const kid = kids[slot++ % kids.length];
-            it.target = kid;
-            usedKids.add(kid);
-            assigned.push({ ...x, kid });
-            changed = true;
-          }
-          if (changed) {
-            const removed = await readRemoved(t);
-            await writeJson(t.file, removed.length ? { items, removed } : { items });
-          }
-        }
-        return { assigned, usedKids };
-      });
-      const unusedKids = kids.filter(k => !usedKids.has(k));
-      if (unusedKids.length) await cleanupKids(unusedKids);
-      const activeKids = kids.filter(k => usedKids.has(k));
-      if (!assigned.length) {
-        events?.emit('tree');
-        return { status: 400, error: '选的待办已经在做了' };
-      }
-      const byOwner = new Map();
-      for (const x of assigned) { if (!byOwner.has(x.owner)) byOwner.set(x.owner, []); byOwner.get(x.owner).push(x.id); }
-      const errs = [];
-      for (const [owner, itemIds] of byOwner) { const r = await runTodos({ id: owner, itemIds }); if (r?.error) errs.push(r.error); }
-      events?.emit('tree');
-      return { status: errs.length ? 502 : 200, chats: activeKids, parent, ...(errs.length ? { error: [...new Set(errs)].join('；') } : {}) };
-    } catch (e) {
-      await cleanupKids(kids);
-      events?.emit('tree');
-      throw e;
-    } finally {
-      for (const key of claimed) swarming.delete(key);
-    }
-  }
-
   async function runTodos(payload = {}) {
     const id = String(payload?.id || 'catbox');
     const t = await resolveTodoTarget(id);
@@ -1110,7 +1014,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const want = new Set((Array.isArray(payload?.itemIds) ? payload.itemIds : []).map(String));
     const { items, chosen } = await inLine(async () => {
       const items = await readTodosToWrite(t);
-      const chosen = items.filter(x => want.has(x.id) && x.status === 'todo' && x.kind !== 'triage');
+      const chosen = items.filter(x => want.has(x.id) && x.status === 'todo' && !x.kind);
       if (chosen.length) {
         const ts = now();
         // runBy：发给哪段对话去做（待办页在执行中那行写出来）
@@ -1150,7 +1054,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     }
     const failed = [], errs = [];
     for (const [execId, group] of bySession) {
-      const lines = [`【执行待办（共 ${group.length} 项）】用户从「任务」页面勾选了以下事项，请按顺序逐项完成：`, ''];
+      const lines = [`【执行待办（共 ${group.length} 项）】用户从「待办」页面勾选了以下事项，请按顺序逐项完成：`, ''];
       group.forEach((it, idx) => {
         const body = it.problemAsk ? `${it.text}\n\n${it.problemAsk}` : it.text;
         lines.push(`${idx + 1}. [${it.id}] ${body}`);
@@ -2195,7 +2099,7 @@ try {
       const id = url.searchParams.get('id') || 'catbox';
       const t = await resolveTodoTarget(id);
       if (!t) { send(404, { error: '没有这段对话' }); return true; }
-      // scope=1：连下级对话的一起（和「任务」页看到的一样；外壳拿它算新待议的黄点）
+      // scope=1：连下级对话的一起（和「待办」页看到的一样；外壳拿它算新待议的黄点）
       const todos = url.searchParams.get('scope') === '1' ? await readScopeTodos(id) : await readTodos(id);
       const broken = todos.broken || (await todosBroken(t.file) ? [{ id: t.id, name: t.name }] : []);
       send(200, { id: t.id, name: t.name, todos, todosBroken: broken });
@@ -2248,14 +2152,6 @@ try {
     if (req.method === 'POST' && p === '/api/dev/todos/reply') {
       const b = await body();
       const r = await replyTriage(b);
-      send(r.status || 200, r);
-      return true;
-    }
-    if (req.method === 'GET' && p === '/api/dev/swarm') { send(200, { max: swarmCap() }); return true; }
-    if (req.method === 'POST' && p === '/api/dev/todos/swarm') {
-      const b = await body();
-      const r = await swarmTodos(b);
-      if (!r.error || r.chats) events?.emit('todos', { id: String(b?.id || 'catbox') });
       send(r.status || 200, r);
       return true;
     }
@@ -2418,5 +2314,5 @@ try {
     }
   });
 
-  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, replyTriage, runTodos, swarmTodos, readScopeTodos, listDatabases, queryDatabase, handle };
+  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, replyTriage, runTodos, readScopeTodos, listDatabases, queryDatabase, handle };
 }

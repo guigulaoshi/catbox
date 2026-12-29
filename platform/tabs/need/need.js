@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const q = new URLSearchParams(location.search);
 const target = q.get('url') || '', chat = q.get('id') || '';
+const named = q.get('tools') || '';   // 点名要哪几样（弹窗里开的）：装好了关掉弹窗
 const en = document.documentElement.lang === 'en';
 const T = s => (window.catboxT ? window.catboxT(s) : s);
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
@@ -16,7 +17,7 @@ function row(t) {
   const name = el('span', 'name', t.name); name.translate = false;
   top.append(name, el('span', 'size', `约 ${t.size} MB`));
   if (t.install.how === 'auto') {
-    const b = el('button', '', t.state === 'running' ? '正在装' : t.state === 'failed' ? '重试' : '安装');
+    const b = el('button', '', t.state === 'running' ? (t.progress ? `正在装 ${t.progress}%` : '正在装') : t.state === 'failed' ? '重试' : '安装');
     b.type = 'button'; b.disabled = t.state === 'running';
     // 没装起来（装失败、连不上）：按钮回到「重试」，下面写为什么
     b.onclick = async () => {
@@ -45,13 +46,17 @@ function row(t) {
   li.append(why);
   return li;
 }
-let busy = false, again = false;
+let busy = false, again = false, timer = 0;
 async function check() {
   if (busy) { again = true; return; }
   busy = true;
   try {
-    const r = await fetch(`/api/tools/missing?id=${encodeURIComponent(chat)}`, { cache: 'no-store' }).then(x => (x.ok ? x.json() : null)).catch(() => null);
+    const r = await fetch(`/api/tools/missing?${named ? `tools=${encodeURIComponent(named)}` : `id=${encodeURIComponent(chat)}`}`, { cache: 'no-store' }).then(x => (x.ok ? x.json() : null)).catch(() => null);
     const missing = r?.missing || [];
+    // 正在装的隔两秒看一次进度
+    clearTimeout(timer);
+    if (missing.some(t => t.state === 'running')) timer = setTimeout(check, 2000);
+    if (r && !missing.length && named) { window.parent.postMessage({ catbox: 'popup-close' }, '*'); $('list').replaceChildren(el('li', 'fail', '装好了')); return; }
     if (r && !missing.length && target) {
       // 本机服务的页：交给等待页，服务没起来它先叫醒，起来了自己换过去
       const svc = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+/.test(target) || /^\/svc\/\d+/.test(target);

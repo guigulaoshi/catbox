@@ -77,6 +77,7 @@ import { createContext } from './core/context.mjs';
 import { createTokens } from './core/tokens.mjs';
 import { createEvents } from './core/events.mjs';
 import { createPrint } from './core/print.mjs';
+import { createLocation } from './core/location.mjs';
 import { bundleOf, bundleRoot, defaultChats, defaultHome, homeDir, personalDir } from './lib/places.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -158,7 +159,8 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
   const chatsFile = path.join(home, 'chats.json');
   const oldTalksFile = path.join(home, 'talks.json');
   if (!existsSync(chatsFile) && existsSync(oldTalksFile)) { try { copyFileSync(oldTalksFile, chatsFile); } catch { /* 忽略 */ } }
-  const chats = createChats({ file: chatsFile, modelsFile: path.join(dataDir, CHAT_MODELS), lang: () => uiLang(), tree, agents, loggedIn: async id => !(await switcher.usage.authNeeded(id)), guide: path.join(selfDir, 'AGENTS.md'), chatsDir: topChats, rootDir: filesRoot });
+  const location = createLocation({ home, onChange: () => events.emit('location') });
+  const chats = createChats({ file: chatsFile, modelsFile: path.join(dataDir, CHAT_MODELS), lang: () => uiLang(), tree, agents, loggedIn: async id => !(await switcher.usage.authNeeded(id)), guide: path.join(selfDir, 'AGENTS.md'), chatsDir: topChats, rootDir: filesRoot, location });
   const talks = chats;
   const tokens = createTokens({ home, tree, talks: chats, ...tokenOptions,
     // 用量库坏了：已挪到一边、建了新的，报进猫窝
@@ -350,7 +352,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
   }));
 
   hotplug = createHotplug({ skillsDir, tokenFile: path.join(home, 'browser-extension-token'), chat, onSkillsChange: reason => { events.emit('skills', { reason }); if (ownsAgents) void skills.sync({ quiet: true }).catch(e => console.error(`链共享技能出错：${e.message}`)); } });
-  const uiWatch = createUiWatch({ tree, files, skills });
+  const uiWatch = createUiWatch({ tree, files, skills, onChange: () => events.emit('tree') });
   const printer = createPrint({ files });
   const agentVersions = createAgentVersions({ home, onChange: () => {
     events.emit('agent-update');
@@ -570,7 +572,8 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     if (!pulseJob) pulseJob = pulse().catch(() => {}).finally(() => { pulseJob = null; });
     pulseTimer ??= setInterval(() => { if (!pulseJob) pulseJob = pulse().catch(() => {}).finally(() => { pulseJob = null; }); }, 2000);
     pulseTimer.unref?.();
-  }, () => { clearInterval(pulseTimer); pulseTimer = null; });
+    uiWatch.start();
+  }, () => { clearInterval(pulseTimer); pulseTimer = null; uiWatch.stop(); });
   const routes = {
     'GET /api/tree': async ({ send }) => {
       const [live, book, allNodes, tok, seen, bg] = await Promise.all([phases(), chats.all(), tree.nodes(), tokens.summary().catch(() => null), loadSeen(), bgBusyNow(), notices.load()]);
@@ -582,6 +585,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
         const tabs = n.tabs.map(({ emptyFile: _e, ...u }) => u);
         return {
           id: n.id, ...(n.uid ? { uid: n.uid } : {}), name: n.name, parent: n.parent, depth: n.depth, group: n.group,
+          location: !!n.location,
           ...(n.hidden ? { hidden: true } : {}),
           ...(n.tplRequires?.length ? { tplRequires: n.tplRequires } : {}),
           ...(n.tplLimit ? { tplLimit: n.tplLimit } : {}),
@@ -640,7 +644,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
       }, 300);
       return true;
     },
-    // 桌面外壳上报崩溃/非正常退出事件：记录滑动窗口并经 alerts 告诉用户（默认只记进「任务」页，不叫 Agent）
+    // 桌面外壳上报崩溃/非正常退出事件：记录滑动窗口并经 alerts 告诉用户（默认只记进「待办」页，不叫 Agent）
     'POST /api/system/crash': ({ send, body }) => answer(send, async () => {
       const j = await body().catch(() => ({}));
       return crashGuard.report({
@@ -697,6 +701,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     'GET /api/busy': async ({ send }) => { send(200, { busy: await busy() }); return true; },
     'POST /api/tree/add': ({ send, body }) => answer(send, async () => { const j = await body(); const id = await tree.add({ parent: String(j.parent || ''), name: String(j.name || ''), dir: String(j.dir || ''), group: String(j.group || ''), id: String(j.id || ''), template: String(j.template || j.skill || ''), plain: !!j.plain, hidden: !!j.hidden, fresh: x => talks.markAdopted(x) }); await talks.born(id, { from: String(j.from || '') }); events.emit('tree'); return { id }; }),
     'POST /api/tree/rename': ({ send, body }) => answer(send, async () => { const j = await body(); const done = await tree.rename(String(j.id || ''), String(j.name || '')); events.emit('tree'); return done; }),
+    'POST /api/tree/location': ({ send, body }) => answer(send, async () => { const j = await body(); const done = await tree.setLocation(String(j.id || ''), !!j.on); events.emit('tree'); return done; }),
     'POST /api/tree/move': ({ send, body }) => answer(send, async () => {
       const j = await body();
       const id = String(j.id || ''), parent = String(j.parent || ''), beforeId = String(j.beforeId || '');
@@ -725,6 +730,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     }),
     'POST /api/tree/remove': ({ send, body }) => answer(send, async () => { const id = String((await body()).id || ''), under = (await tree.nodes()).filter(n => n.id === id || n.id.startsWith(`${id}.`)); await recycle.check(id); for (const n of under) await term('close', { method: 'POST', id: n.id, body: { clearCache: true } }).catch(() => null); const done = await recycle.put(id); events.emit('tree'); return done; }),
     'GET /api/chat/resolve': async ({ url, send }) => { const where = await chats.resolve(url.searchParams.get('id') || ''); send(where ? 200 : 404, where || { error: '没有这个对话' }); return true; },
+    'GET /api/chat/location': async ({ url, send }) => { send(200, await chats.locationState(url.searchParams.get('id') || '')); return true; },
     'POST /api/chat/native': ({ send, body, remote }) => { return answer(send, async () => { const j = await body(); if (!(await chats.setNative(String(j.id || ''), String(j.agent || ''), String(j.native || ''), String(j.cwd || '')))) throw new Error('没有这个对话'); return {}; }); },
     // 对话服务重启前正在干活的那几段（chat-server.mjs 起来后报过来）：挨个在后台打开，打开时对话服务自动接着做
     'POST /api/chat/resume': async ({ send, body, remote }) => { const raw = (await body())?.ids; const ids = [...new Set(Array.isArray(raw) ? raw : [])].map(String); send(200, { ok: true }); void (async () => { for (const id of ids) if (await tree.find(id).catch(() => null)) await chat.ensure(id, false, { bg: true }).catch(() => null); events.emit('tree'); })(); return true; },
@@ -738,7 +744,7 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     { handle: ctx => uiWatch.handle({ ...ctx, send: treeAfter(ctx.send, () => true) }) },
     switcher, limits, sync,
     { handle: ctx => recycle.handle({ ...ctx, send: treeAfter(ctx.send, () => ctx.req.method === 'POST') }) },
-    agents, procs, runs, locks, inventory, tools, dev, connections, contextDocs, tokens, skills, compat, cluster, waiting, phoneNotify, schedules, printer, theme, files.outPages,
+    agents, procs, runs, locks, inventory, tools, dev, connections, contextDocs, tokens, skills, compat, cluster, waiting, phoneNotify, schedules, printer, location, theme, files.outPages,
   ];
   async function app(ctx) {
     const route = routes[`${ctx.req.method} ${ctx.url.pathname.replace(/^\/api\/talk(\/|$)/, '/api/chat$1')}`];
@@ -774,12 +780,12 @@ export function createCatbox({ home = homeDir(), dataDir = home, selfDir = here,
     cleaned = true;
     clearInterval(pulseTimer);
     tokens.close?.(); contextDocs.close?.(); inventory.close?.(); locks.close();
-    maintenance.stop(); recycle.stop?.(); limits.stop?.(); hotplug.stop?.(); relay.stopAll?.(); connections.stop?.();
+    maintenance.stop(); recycle.stop?.(); limits.stop?.(); hotplug.stop?.(); uiWatch.close?.(); relay.stopAll?.(); connections.stop?.();
   };
   const origClose = server.close.bind(server);
   server.close = (...a) => { cleanup(); return origClose(...a); };
   server.once('close', cleanup);
-  return { server, site, events, activity, androidUpdate, tree, chats, talks, tokens, agents, files, procs, runs, alerts, schedules, relay, bgResume, tierWatchdogs, hotplug, uiWatch, devices, switcher, skills, connections, contextDocs, startMaintenance, sync, noteDone: phoneList, settlePrivate };
+  return { server, site, events, activity, androidUpdate, tree, chats, talks, tokens, agents, files, procs, runs, alerts, schedules, relay, bgResume, tierWatchdogs, hotplug, uiWatch, devices, switcher, skills, connections, contextDocs, location, startMaintenance, sync, noteDone: phoneList, settlePrivate };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

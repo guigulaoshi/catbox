@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <script src="/i18n.js"></script>
-<!-- 「系统 › 任务」（view=todo）还是「开发」：脚本和数据没到之前就定下来，免得先闪一下另一种页面 -->
-<script>{ const v = new URLSearchParams(location.search).get('view'); if (v === 'todo') document.documentElement.dataset.view = v; }</script>
+<!-- 「系统 › 待办」（view=todo）、「系统 › 任务」（view=run）还是「开发」：脚本和数据没到之前就定下来，免得先闪一下另一种页面 -->
+<script>{ const v = new URLSearchParams(location.search).get('view'); if (v === 'todo' || v === 'run') document.documentElement.dataset.view = v; }</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>开发</title>
 <link rel="stylesheet" href="dev.css">
@@ -32,6 +32,7 @@
   <div id="body"><div class="cb-loading"></div></div>
 </main>
 <script src="/raw/catbox/web/crew.js"></script>
+<script src="/raw/catbox/web/swipe.js"></script>
 <script type="module" src="dev.js"></script>
 </body>
 </html>

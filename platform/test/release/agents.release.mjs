@@ -4,12 +4,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { findCommand, withPath } from '../../lib/os.mjs';
+import { blocked } from '../../lib/agent-isolate.mjs';
 import { startInstance } from './_instance.mjs';
 
 const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy' };
 const want = (process.env.CATBOX_RELEASE_AGENTS || '').split(',').map(s => s.trim()).filter(Boolean);
 const env = withPath(process.env);
-const agents = Object.keys(BINS).filter(a => (!want.length || want.includes(a)) && findCommand(BINS[a], env));
+// _instance.mjs 启用 CATBOX_STAGING=1 隔离账户连接器，跳过隔离环境下被禁起的 Agent（如 agy）
+const agents = Object.keys(BINS).filter(a => (!want.length || want.includes(a)) && findCommand(BINS[a], env) && !blocked(BINS[a], { ...env, CATBOX_STAGING: '1' }));
 const token = p => `${p}-${randomBytes(3).toString('hex').toUpperCase()}`;
 let box;
 // 换成某一家：对话页底下的按钮怎么换就怎么换（要带上那家的一个模型，用它排在最前面的那个）

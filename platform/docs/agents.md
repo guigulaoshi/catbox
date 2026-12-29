@@ -17,6 +17,5 @@
 - **跨对话协作**（`core/relay.mjs`）：`GET /api/chat/list`（每段带目录、在用的 `agent`、选的 `model`、`effort`；模板服务替对话叫 Agent 时照它，不另存默认）、`GET /api/chat/read?id=<id>&limit=8`、`POST /api/chat/send`（兼容旧 `/api/talk/*`）。
   - 一律异步派发，成功后发起方结束本轮或继续自己的工作，不轮询、不挂后台等待；平台回传结果，发起方一时接不了的留在 `runtime/relays-open.json` 隔一会儿再送、重启接着送，一天送不进才作罢并通知；等太久也回一句「还没做完」。只有当场要结果的短查询传 `wait: true`。
   - 一条转发链最多 3 跳，由平台按消息头接着数（发送方不传 `hops`），超了拒掉。
-- **swarm it!**（`core/dev.mjs` 的 `swarmTodos`、`tabs/dev/swarm.html`）：「任务」页把选中的待办平均分给几段新开的子对话同时做。段数由用户拉杆选，不超过选中的条数和 `swarmMax`（CPU 核数与内存每 2 GB 一段取小的，至少 1）；子对话叫「并行 k」，跟父对话用同一个 Agent、模型和强度；选中的都指向同一段就开在那段下面，否则开在当前「任务」页那段下面。
 
-相关测试：`per-chat-agent`、`features-usage`、`limits`、`limits-e2e`、`agent-orphan`、`bg-hold`、`switch-resume`、`host-sweep`、`todo-swarm`、`ui-todo-swarm`。
+相关测试：`per-chat-agent`、`features-usage`、`limits`、`limits-e2e`、`agent-orphan`、`bg-hold`、`switch-resume`、`host-sweep`。

@@ -31,32 +31,33 @@ async function world() {
   return { base, post, close: async () => { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
 
-test('任务页开着时下级对话归档、恢复、改名、移走，待办和定时跟着换', { skip }, async () => {
+for (const [view, own, sub] of [['todo', ['Water the plants'], ['Book the hotel']], ['run', [], ['Pack bags']]]) test(`${view === 'todo' ? '待办' : '任务'}页开着时下级对话归档、恢复、改名、移走，${view === 'todo' ? '待办' : '定时'}跟着换`, { skip }, async () => {
   const w = await world();
   const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
   page.setDefaultTimeout(15000);
   try {
     await page.goto(w.base);
     await page.click('.node[data-id="life"] .name');
-    const frameEl = await page.waitForSelector('iframe[src*="view=todo"]');
+    await page.evaluate(v => window.catboxGo('life', v), view);
+    const frameEl = await page.waitForSelector(`iframe[src*="view=${view}"]`);
     const dev = await frameEl.contentFrame();
     const see = (want, not = []) => untilIn(dev, ([a, b]) => { const t = document.getElementById('body')?.textContent || ''; return a.every(x => t.includes(x)) && b.every(x => !t.includes(x)); }, [want, not], { timeout: 15000 });
     const targets = () => dev.$$eval('select.todo-target', l => l.map(s => s.value));
-    await see(['Water the plants', 'Book the hotel', 'Pack bags']);
+    await see([...own, ...sub]);
 
     await w.post('/api/tree/remove', { id: 'life.trip' });
-    await see(['Water the plants'], ['Book the hotel', 'Pack bags']);
-    assert.deepEqual(await targets(), ['life'], '执行对话指着归档掉的下级：改回自己');
+    await see(own, sub);
+    if (view === 'todo') assert.deepEqual(await targets(), ['life'], '执行对话指着归档掉的下级：改回自己');
 
     const { items } = await (await fetch(`${w.base}/api/trash`)).json();
     await w.post('/api/trash/restore', { tid: items[0].tid });
-    await see(['Water the plants', 'Book the hotel', 'Pack bags']);
+    await see([...own, ...sub]);
 
     await w.post('/api/tree/rename', { id: 'life.trip', name: 'Lisbon' });
     await see(['Lisbon'], ['旅行']);
 
     await w.post('/api/tree/move', { id: 'life.trip', parent: 'work', beforeId: '' });
-    await see(['Water the plants'], ['Book the hotel', 'Pack bags']);
+    await see(own, sub);
   } finally { await page.close(); await w.close(); }
 });
 

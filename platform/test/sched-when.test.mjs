@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openBrowser } from './_browser.mjs';
-import { whenText } from '../tabs/dev/sched.js';
+import { atText, summarizeSched, whenText } from '../tabs/dev/sched.js';
 import { createSchedules, nextAfter, parseWhen } from '../core/schedules.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -25,6 +25,39 @@ test.after(() => browser?.close());
 test('定时时间写成话：工作日、周末、一周几天、每月几号', () => {
   for (const [w, zh] of CASES) assert.equal(whenText(w), zh, w);
   assert.equal(whenText('0 9 * 3 *'), '0 9 * 3 *', '认不出的照原样');
+  // 同年不赘余年份，跨年显式带年份
+  const now2026 = new Date(2026, 5, 1, 10, 0, 0).getTime();
+  assert.equal(whenText('2026-06-15 09:30', now2026), '6月15日 09:30 一次');
+  assert.equal(whenText('2027-06-15 09:30', now2026), '2027年6月15日 09:30 一次');
+  assert.equal(atText(new Date(2026, 5, 15, 9, 30).getTime(), now2026), '6月15日 09:30');
+  assert.equal(atText(new Date(2027, 5, 15, 9, 30).getTime(), now2026), '2027年6月15日 09:30');
+  assert.equal(atText(new Date(2025, 11, 31, 23, 59).getTime(), now2026), '2025年12月31日 23:59');
+});
+
+test('定时任务计数一致性：待撤销删除条目不计入顶部总计数与分组计数', () => {
+  const t1 = { owner: 'plan.trip', id: 's1', name: '核对机票' };
+  const t2 = { owner: 'plan.trip', id: 's2', name: '核对酒店' };
+  const t3 = { owner: 'catbox', id: 's3', name: '每日巡检' };
+  // 删除唯一一条定时任务后进入撤销态
+  const goneOnly = new Map([['plan.trip/s1', { t: t1, at: 0 }]]);
+  const sOnly = summarizeSched([], goneOnly, { id: 'catbox' });
+  assert.equal(sOnly.activeCount, 0, '顶部总计数排除待撤销条目');
+  assert.equal(sOnly.groupCounts.get('plan'), 0, '子分组计数排除待撤销条目');
+  assert.equal(sOnly.tasks.length, 1);
+  assert.equal(sOnly.tasks[0].gone, true);
+
+  // 多条任务删一条进入撤销态：顶部总计数等于各分组有效计数之和
+  const goneOne = new Map([['plan.trip/s1', { t: t1, at: 0 }]]);
+  const sMixed = summarizeSched([t2, t3], goneOne, { id: 'catbox' });
+  assert.equal(sMixed.activeCount, 2);
+  assert.equal(sMixed.groupCounts.get(''), 1);
+  assert.equal(sMixed.groupCounts.get('plan'), 1);
+  assert.equal(sMixed.activeCount, [...sMixed.groupCounts.values()].reduce((a, b) => a + b, 0));
+
+  // 别处恢复后自动清理过期的 gone 记录
+  const sRestored = summarizeSched([t1, t2], goneOne, { id: 'catbox' });
+  assert.equal(sRestored.activeCount, 2);
+  assert.deepEqual(sRestored.obsoleteGoneKeys, ['plan.trip/s1']);
 });
 
 test('定时时间英文：跟着界面语言换', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
@@ -33,8 +66,18 @@ test('定时时间英文：跟着界面语言换', { skip: browser ? false : '�
     await page.setContent('<body></body>');
     await page.evaluate(() => { window.CATBOX_LANG = 'en'; });
     await page.addScriptTag({ content: await readFile(path.join(plat, 'web/i18n.js'), 'utf8') });
-    const got = await page.evaluate(list => list.map(s => window.catboxT(s)), CASES.map(c => c[1]));
-    assert.deepEqual(got, CASES.map(c => c[2]));
+    const extra = [
+      ['6月15日 09:30 一次', 'Once on 6/15 at 09:30'],
+      ['2027年6月15日 09:30 一次', 'Once on 2027/6/15 at 09:30'],
+      ['下次 6月15日 09:30', 'Next 6/15 09:30'],
+      ['下次 2027年6月15日 09:30', 'Next 2027/6/15 09:30'],
+      ['上次 2025年12月31日 23:59', 'Last 2025/12/31 23:59'],
+      ['2027年6月15日 09:30', '2027/6/15 09:30'],
+    ];
+    const inputs = [...CASES.map(c => c[1]), ...extra.map(c => c[0])];
+    const expected = [...CASES.map(c => c[2]), ...extra.map(c => c[1])];
+    const got = await page.evaluate(list => list.map(s => window.catboxT(s)), inputs);
+    assert.deepEqual(got, expected);
   } finally { await page.close(); }
 });
 

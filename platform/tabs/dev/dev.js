@@ -1,4 +1,4 @@
-// 「开发」页面：代码、后台（在跑的 Agent、服务和临时进程）、数据库、日志、依赖（工具 + 技能）；view=todo 时是「系统 › 任务」：三栏——进行中、待办 / 待议、定时（sched.js）。
+// 「开发」页面：代码、后台（在跑的 Agent、服务和临时进程）、数据库、日志、依赖（工具 + 技能）；view=todo 时是「系统 › 待办」（要用户处理的），从上到下：待议（停下来等回答的对话、要拍板的；没有就不显示）、待办（挂着待办却停了的对话排在前面，等别人处理、已完成收在下面）；view=run 时是「系统 › 任务」（已经在做的）：进行中、定时（sched.js）。
 import { mountSched } from './sched.js';
 import { createDeps } from './deps.js';
 import { parseTriage } from './triage.js';
@@ -47,9 +47,9 @@ window.addEventListener('error', e => reportDevError('开发页面脚本', e.err
 window.addEventListener('unhandledrejection', e => reportDevError('开发页面异步脚本', e.reason));
 const isPlatform = scopeId === 'catbox';
 const isIncognito = params.get('hidden') === '1';
-// 「系统 › 任务」（view=todo）单独一页；「开发」里放代码、后台（在跑的 Agent、临时进程）、资源（独享的设备谁占着谁在等、共用的服务）、数据库、日志、依赖。
+// 「系统 › 待办」（view=todo）、「系统 › 任务」（view=run）各自单独一页；「开发」里放代码、后台（在跑的 Agent、临时进程）、资源（独享的设备谁占着谁在等、共用的服务）、数据库、日志、依赖。
 // 旧地址 view=procs 打开「开发」停在「后台」
-const view = params.get('view') === 'todo' ? 'todo' : '';
+const view = ['todo', 'run'].includes(params.get('view')) ? params.get('view') : '';
 const single = !!view;
 const allowedTabs = view ? [view] : ['tests', 'procs', 'res', 'dbs', 'logs', 'deps'];
 const tabKey = isPlatform ? 'catbox-dev-tab' : `catbox-proj-dev-tab:${scopeId}`;
@@ -478,10 +478,24 @@ const appendWrapText = (node, s) => {
   }
   if (last < text.length) node.append(document.createTextNode(text.slice(last)));
 };
+// 待办正文里的网址（光网址、[名字](网址)）能点开，只认 http(s)；点链接不算勾选这一行
+const appendTodoText = (node, s) => {
+  const text = String(s ?? '');
+  let last = 0;
+  for (const m of text.matchAll(/\[([^\[\]\n]{1,80})\]\((https?:\/\/[^\s()<>]+)\)|https?:\/\/[^\s()<>（），。；、「」]+/g)) {
+    appendWrapText(node, text.slice(last, m.index));
+    const a = el('a', 'todo-link'); a.href = m[2] || m[0]; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = a.href;
+    appendWrapText(a, m[1] || m[0]);
+    a.onclick = e => e.stopPropagation();
+    node.append(a);
+    last = m.index + m[0].length;
+  }
+  appendWrapText(node, text.slice(last));
+};
 const todoMain = (it, bodyText = null, { showWhere = true, picker = null } = {}) => {
   const main = el('div', 'todo-main');
   const txt = el('div', 'todo-text'); txt.translate = false;
-  appendWrapText(txt, autoText(it, bodyText ?? it.text));
+  appendTodoText(txt, autoText(it, bodyText ?? it.text));
   if (picker) txt.prepend(picker);
   else if (showWhere) {
     const w = whereOf(it);
@@ -501,13 +515,14 @@ async function submitTriageReply(it, payload) {
   triageErr.delete(key);
   // 选了选项：立刻乐观转入「待办」，只有接口失败时才退回「待议」并显示报错
   const live = payload.pick ? (lastData?.todos || []).find(x => todoKey(x) === key) : null;
-  const snap = live ? { kind: live.kind, text: live.text, options: live.options, thread: live.thread } : null;
+  const snap = live ? { kind: live.kind, text: live.text, options: live.options, thread: live.thread, status: live.status, done: live.done, doneAt: live.doneAt } : null;
   if (live) {
     const parsed = parseTriage(live);
     const isEn = document.documentElement.lang === 'en';
     const decLine = `${payload.pick} ${payload.pickLabel || ''}`.trim();
     delete live.kind;
     delete live.options;
+    if (parsed.options.find(o => o.key === payload.pick)?.done) Object.assign(live, { status: 'done', done: true, doneAt: Date.now() });
     live.text = parsed.body ? `${parsed.body}\n${isEn ? 'Decided: ' : '已定：'}${decLine}` : `${isEn ? 'Decided: ' : '已定：'}${decLine}`;
     live.thread = [...(live.thread || []), { role: 'user', text: isEn ? `Pick ${payload.pick}: ${payload.pickLabel || ''}` : `选 ${payload.pick}：${payload.pickLabel || ''}`, at: Date.now() }];
   } else if (payload.text) {
@@ -542,64 +557,18 @@ async function submitTriageReply(it, payload) {
 
 // 安卓返回键（外壳调）：先收开着的下拉菜单
 window.catboxPageBack = () => {
-  const open = document.querySelector('.exec-menu, .schedmenu:not([hidden])');
+  const open = document.querySelector('.schedmenu:not([hidden])');
   if (!open) return false;
-  if (open._close) open._close(); else document.body.click();
+  document.body.click();
   return true;
 };
 
-// 「执行」的下拉菜单：现在只有 swarm it!
-function toggleExecMenu(btn, picks) {
-  const had = document.querySelector('.exec-menu');
-  if (had) { had._close?.(); return; }
-  const m = el('div', 'exec-menu');
-  m.setAttribute('role', 'menu');
-  const close = () => { m.remove(); document.removeEventListener('pointerdown', off, true); };
-  const off = e => { if (!m.contains(e.target) && !btn.contains(e.target)) close(); };
-  m._close = close;
-  const sw = el('button', 'exec-item', 'swarm it!');
-  sw.type = 'button';
-  sw.dataset.act = 'swarm';
-  sw.setAttribute('role', 'menuitem');
-  sw.translate = false;
-  sw.onclick = () => { close(); openSwarm(picks.slice()); };
-  m.append(sw);
-  const r = btn.getBoundingClientRect();
-  m.style.top = `${r.bottom + 4}px`;
-  m.style.right = `${Math.max(4, document.documentElement.clientWidth - r.right)}px`;
-  document.body.append(m);
-  document.addEventListener('pointerdown', off, true);
-}
-
-// swarm it!：外壳弹窗（swarm.html）里拉杆选开几段子对话，点了开始经 BroadcastChannel 回到这里，照常画成执行中
-let swarmBus = null;
-function openSwarm(picks) {
-  if (!picks.length || runningDispatch) return;
-  const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`, url = `/raw/catbox/tabs/dev/swarm.html?n=${picks.length}&key=${key}`;
-  swarmBus?.close();
-  swarmBus = new BroadcastChannel('catbox-swarm');
-  swarmBus.onmessage = async e => {
-    if (e.data?.key !== key) return;
-    swarmBus.close(); swarmBus = null;
-    if (runningDispatch) return;
-    runningDispatch = 'run';
-    runErr = '';
-    const ts = Date.now();
-    for (const x of picks) { x.status = 'doing'; x.startedAt = ts; }
-    drawTodo(lastData);
-    const r = await post('/api/dev/todos/swarm', { id: scopeId, items: picks.map(x => ({ owner: ownerOf(x), id: x.id })), n: Number(e.data.n) || 1 }).catch(err => ({ error: err.message }));
-    if (!r?.error) for (const x of picks) selectedIds.delete(todoKey(x));
-    runningDispatch = '';
-    runErr = r?.error || '';
-    await refreshDevPartial('todos');
-  };
-  if (window.parent && window.parent !== window) window.parent.postMessage({ catbox: 'popup', title: 'swarm it!', url }, '*');
-  else window.open(url, '_blank');
-}
-
 // —— 进行中：哪段对话在跑、在做哪件事、到第几步、跑了多久、后台的测试还要多久 ——
 // 列出在跑或有执行中待办的对话，页面可见时定期刷新运行概况。
-// 「进行中」单独一栏（任务页三栏：进行中、待办 / 待议、定时），只建一次，待办重画时原样挂回去
+// 「待议」（待办页）、「进行中」（任务页）各一栏，只建一次，重画时原样挂回去。needRuns：停下来等回答的对话卡，跟着实时刷新；needAsks：待议卡，跟着待办重画；staleRuns：挂着待办却停了的对话，排在「待办」最前面
+const needGrp = el('section', 'group need-sec'), needHead = el('div', 'gname'), needRuns = el('div', 'live-runs'), needAsks = el('div', 'need-asks'), staleRuns = el('div', 'live-runs');
+needGrp.append(needHead, needRuns, needAsks);
+let needCount = 0;   // 待议几条
 const liveGrp = el('section', 'group live-sec'), liveHead = el('div', 'gname'), liveBox = el('div', 'live-runs');
 liveGrp.append(liveHead, liveBox);
 let liveDoing = [], liveTalks = new Map(), liveDetail = new Map(), liveTimer = 0, liveBusy = false, liveLoaded = false, liveOff = false;
@@ -608,7 +577,7 @@ const minsOf = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m >
 const BG_KIND = { test: '测试', job: '后台命令', agent: '子 Agent', wake: '定时回来', monitor: '后台命令' };
 const runChatOf = it => it.runBy || targetOf(it);
 async function tickLive() {
-  if (activeTab !== 'todo') { clearInterval(liveTimer); liveTimer = 0; return; }
+  if (!single) { clearInterval(liveTimer); liveTimer = 0; return; }
   if (document.hidden || liveBusy) return;
   liveBusy = true;
   try {
@@ -626,19 +595,29 @@ async function tickLive() {
   } finally { liveBusy = false; }
 }
 function startLive() { if (!liveTimer) { liveTimer = setInterval(() => void tickLive(), 2000); void tickLive(); } }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && activeTab === 'todo') void tickLive(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && single) void tickLive(); });
 function drawLive() {
   // 自己这段排最上面，下级按层级往下排（同一层照原来的顺序）
   const depth = id => (id === scopeId ? -1 : id.split('.').length);
   const ids = [...new Set([...liveTalks.keys(), ...liveDoing.map(runChatOf)])].filter(id => !isHid(id)).map((id, i) => [id, i]).sort((a, b) => depth(a[0]) - depth(b[0]) || a[1] - b[1]).map(x => x[0]);
+  const cards = ids.map(runCard), need = cards.filter(c => c.matches('.asking')), stale = cards.filter(c => c.matches('.stale')), live = cards.filter(c => !c.matches('.asking, .stale'));
   const left = el('span', 'gname-left');
   left.append(el('span', '', '进行中'));
-  if (ids.length) { const db = el('span', 'doing-badge'); db.append(el('span', 'pulse-dot'), el('span', '', String(ids.length))); left.append(db); }
+  if (live.length) { const db = el('span', 'doing-badge'); db.append(el('span', 'pulse-dot'), el('span', '', String(live.length))); left.append(db); }
   liveHead.replaceChildren(left);
-  liveBox.replaceChildren();
-  // 第一次取回来之前转圈；取回来确实没有才写没有
-  if (!ids.length) liveBox.append(liveLoaded ? el('div', 'empty', '现在没有在跑的') : liveOff ? el('div', 'empty', '没连上，稍后再试') : el('div', 'cb-loading inline'));
-  for (const id of ids) liveBox.append(runCard(id));
+  liveBox.replaceChildren(...live);
+  if (!live.length) liveBox.append(liveLoaded ? el('div', 'empty', '现在没有在跑的') : liveOff ? el('div', 'empty', '没连上，稍后再试') : el('div', 'cb-loading inline'));
+  const nleft = el('span', 'gname-left'), n = need.length + needCount;
+  nleft.append(el('span', '', '待议'));
+  if (n) nleft.append(el('span', 'need-n', String(n)));
+  needHead.replaceChildren(nleft);
+  needGrp.classList.toggle('some', n > 0);
+  needRuns.replaceChildren(...need);
+  if (!n && liveOff) needRuns.append(el('div', 'empty', '没连上，稍后再试'));
+  needGrp.hidden = !n && !needAsks.childElementCount && !liveOff;   // 刚删的待议那行「撤销」也在这一栏
+  staleRuns.replaceChildren(...stale);
+  const none = document.querySelector('.todo-empty');
+  if (none) none.hidden = stale.length > 0;
 }
 function runCard(id) {
   const node = liveTalks.get(id), items = liveDetail.get(id) || [], todos = liveDoing.filter(it => runChatOf(it) === id);
@@ -646,7 +625,8 @@ function runCard(id) {
   const known = liveDetail.has(id), running = !!node || !!fg || bg.length > 0;
   const starting = !known || (!running && todos.some(t => t.startedAt > 0 && Date.now() - t.startedAt < 15000));
   const stale = !running && !starting;
-  const card = el('div', `run-card${stale ? ' stale' : ''}`);
+  const asking = node?.busy === 'ask';
+  const card = el('div', `run-card${stale ? ' stale' : asking ? ' asking' : ''}`);
   card.dataset.chat = id;
   // 头一行：哪段对话 · 哪家 Agent · 跑了多久（停了的写「对话已停」）
   const head = el('div', 'run-head');
@@ -658,6 +638,7 @@ function runCard(id) {
   if (fg?.name) { const ag = el('span', 'run-agent', fg.name); ag.translate = false; head.append(ag); }
   const since = fg?.elapsedMs || (todos.length ? Date.now() - Math.min(...todos.map(t => t.startedAt || t.at || Date.now())) : 0);
   if (starting) head.append(el('span', 'run-time mute', '准备中'));
+  else if (asking) { const b = el('button', 'btn main sm run-answer', '去回答'); b.type = 'button'; b.onclick = () => pickTalk(id); head.append(b); }
   else if (fg) head.append(el('span', 'run-time', `跑了 ${clockOf(since)}`));
   else if (running) head.append(el('span', 'run-time', '后台在跑'));
   else head.append(el('span', 'run-time warn', '对话已停'));
@@ -679,8 +660,8 @@ function runCard(id) {
   }
   if (!todos.length && fg?.ask && !/^【(?:执行待办|待议讨论)/.test(fg.ask)) { const ask = el('div', 'run-ask', fg.ask); ask.translate = false; card.append(ask); }
   if (stale && todos.length) card.append(el('div', 'run-hint', '这段对话已经停了，待办还挂着：做完了就勾完成，没做完就退回'));
-  // 现在到哪了：第几步 · 在干什么
-  if (fg) {
+  // 现在到哪了：第几步 · 在干什么（等回答的已经有「去回答」）
+  if (fg && !asking) {
     const now = el('div', 'run-now');
     const step = fg.totalSteps ? `第 ${fg.totalSteps} 步` : '';
     if (step) now.append(el('span', 'run-step', step));
@@ -715,44 +696,59 @@ function runCard(id) {
   return card;
 }
 
+// 知会：只要用户知道一下的，不能勾选执行；看过点「知道了」，真要办的转成待办
+function fyiRow(it) {
+  const row = el('div', 'todo-row fyi'), stat = el('div', 'stat');
+  if (it.at) stat.append(el('span', 'mute', ago(it.at)));
+  const act = (label, body) => {
+    const b = el('button', 'gact todo-move', label); b.type = 'button';
+    b.onclick = () => runBusy(b, '处理中…', async () => { await todoPost({ id: ownerOf(it), itemId: it.id, ...body }); await refreshDevPartial('todos'); });
+    stat.append(b);
+  };
+  act('转待办', { action: 'kind', kind: 'do' });
+  act('知道了', { action: 'status', status: 'done' });
+  row.append(todoMain(it), stat);
+  return row;
+}
+const todoOpen = () => { try { const l = JSON.parse(localStorage.getItem('catbox-todo-open') || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
 function drawTodoPanel(body, items) {
   const doing = items.filter(x => todoStatus(x) === 'doing');
-  // 没开始的分三类：待办（我还没处理）、待议（等我拍板）、等别人处理（我已处理、等对方回应）
+  // 没开始的分几类：待办（我还没处理）、待议（等我拍板）、知会（只要我知道一下）、等别人处理（我已处理、等对方回应）
   const openAll = items.filter(x => todoStatus(x) === 'todo');
   const triage = openAll.filter(x => x.kind === 'triage');
-  const open = openAll.filter(x => x.kind !== 'triage');
+  const open = openAll.filter(x => !x.kind), fyi = openAll.filter(x => x.kind === 'fyi');
   const waiting = items.filter(x => todoStatus(x) === 'waiting');
   const done = items.filter(x => todoStatus(x) === 'done');
   const runSelected = open.filter(x => selectedIds.has(todoKey(x)));
 
   const grp = el('section', 'group');
   const head = el('div', 'gname');
+  // 页名就是「待办」，这里不再写一遍标题：左边全选，右边执行；没有能执行的就没有这一行
   const left = el('span', 'gname-left');
-  left.append(el('span', '', '待办 / 待议'));
-  if (open.length) left.append(el('small', '', `待办 ${open.length}`));
-  if (triage.length) left.append(el('small', '', `待议 ${triage.length}`));
-  if (waiting.length) left.append(el('small', '', `等别人 ${waiting.length}`));
-  if (!openAll.length && !waiting.length && done.length) left.append(el('small', '', `已完成 ${done.length}`));
 
   const right = el('span', 'gname-right');
+  let clr = null;
   if (done.length) {
-    const clr = el('button', 'gact', '清除已完成');
+    clr = el('button', 'gact', '清除已完成');
     clr.type = 'button';
-    clr.onclick = () => runBusy(clr, '清除中…', async () => {
-      for (const o of new Set(done.map(ownerOf))) await todoPost({ id: o, action: 'clearDone' });
+    clr.onclick = e => { e.preventDefault(); void runBusy(clr, '清除中…', async () => {
+      // 别处交过来的只清这里看得到的几条，不动那段对话别的已完成
+      const here = o => isPlatform || o === scopeId || o.startsWith(`${scopeId}.`);
+      for (const o of new Set(done.map(ownerOf).filter(here))) await todoPost({ id: o, action: 'clearDone' });
+      for (const it of done.filter(x => !here(ownerOf(x)))) await todoPost({ id: ownerOf(it), action: 'remove', itemId: it.id });
       await refreshDevPartial('todos');
-    });
-    right.append(clr);
+    }); };
   }
   if (open.length > 1) {
     const all = runSelected.length === open.length;
-    const pickAll = el('button', 'gact', all ? '取消全选' : '全选');
-    pickAll.type = 'button';
-    pickAll.onclick = () => {
+    const pickAll = el('label', 'pick-all'), box = el('input', 'todo-check');
+    box.type = 'checkbox'; box.checked = all; box.indeterminate = !all && runSelected.length > 0;
+    pickAll.append(box, el('span', '', '全选'));
+    box.onchange = () => {
       for (const x of open) { if (all) selectedIds.delete(todoKey(x)); else selectedIds.add(todoKey(x)); }
       drawTodo(lastData);
     };
-    right.append(pickAll);
+    left.append(pickAll);
   }
   if (open.length) {
     const execBtn = el('button', 'btn main sm', runningDispatch === 'run' ? '执行中' : (runSelected.length ? `执行 (${runSelected.length})` : '执行'));
@@ -780,22 +776,13 @@ function drawTodoPanel(body, items) {
       runErr = errs.join('；');
       await refreshDevPartial('todos');
     };
-    // 执行旁边的小三角：下拉里的「swarm it!」开几段子对话，把选中的待办平均分给它们
-    const more = el('button', 'btn main sm exec-more', '▾');
-    more.type = 'button';
-    more.dataset.act = 'run-more';
-    more.title = '更多执行方式';
-    more.setAttribute('aria-label', '更多执行方式');
-    more.disabled = execBtn.disabled;
-    more.onclick = e => { e.stopPropagation(); toggleExecMenu(more, runSelected); };
-    const split = el('span', 'exec-split');
-    split.append(execBtn, more);
-    right.append(split);
+    right.append(execBtn);
   }
   head.append(left, right);
-  grp.append(head);
+  if (open.length) grp.append(head);
 
   // 刚删的：一窄行「已删除 xxx」和「撤销」；已经又有了的（别处放回来了）不再画
+  needAsks.replaceChildren();
   for (const [key, it] of goneTodos) {
     if (items.some(x => todoKey(x) === key) || !chatExists(ownerOf(it))) { goneTodos.delete(key); continue; }
     const r = el('div', 'todo-row gone');
@@ -806,14 +793,31 @@ function drawTodoPanel(body, items) {
       await refreshDevPartial('todos');
     });
     r.append(el('span', '', '已删除'), nm, back);
-    grp.append(r);
+    (it.kind === 'triage' ? needAsks : grp).append(r);
   }
 
-  // 进行中：上面单独一栏，按对话一张卡，实时画（见 drawLive）
+  // 停下来等回答的、停了的：对话按段一张卡，实时画（见 drawLive）；派出去的在「任务」页，这里只留一行去那边
   liveDoing = doing;
-  body.append(liveGrp);
-  drawLive();
-  startLive();
+  needCount = triage.length;
+  body.append(needGrp);
+  if (fyi.length) {
+    const box = el('section', 'group fyi-sec'), h = el('div', 'gname'), l = el('span', 'gname-left'), r = el('span', 'gname-right');
+    l.append(el('span', '', '知会'), el('small', '', String(fyi.length)));
+    if (fyi.length > 1) {
+      const all = el('button', 'gact', '全部知道了'); all.type = 'button';
+      all.onclick = () => runBusy(all, '处理中…', async () => { for (const it of fyi) if (!await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'done' })) break; await refreshDevPartial('todos'); });
+      r.append(all);
+    }
+    h.append(l, r); box.append(h);
+    for (const it of fyi) box.append(fyiRow(it));
+    body.append(box);
+  }
+  grp.append(staleRuns);
+  if (doing.length) {
+    const to = el('button', 'todo-doing', `进行中 ${doing.length}`); to.type = 'button';
+    to.onclick = () => { if (window.parent !== window) window.parent.postMessage({ catbox: 'go', id: scopeId, tab: 'run' }, '*'); };
+    grp.append(to);
+  }
   // 待办文件读不懂的对话：说清是哪一段，别让人以为待办没了
   const broken = (lastData?.todosBroken || []).filter(x => !isHid(x.id));
   for (const { name } of broken) {
@@ -822,12 +826,7 @@ function drawTodoPanel(body, items) {
     line.append(who, el('span', '', '的待办文件坏了，里面的待办暂时显示不出来，原文件没动'));
     grp.append(line);
   }
-  if (!openAll.length && !waiting.length && !done.length) {
-    if (!broken.length) grp.append(el('div', 'empty todo-empty', '还没有待办'));
-    body.append(grp);
-    return;
-  }
-  const sections = (open.length ? 1 : 0) + (triage.length ? 1 : 0) + (waiting.length ? 1 : 0) + (done.length ? 1 : 0);
+  if (!open.length && !fyi.length && !broken.length) grp.append(el('div', 'empty todo-empty', '还没有待办'));
 
   // 待办的一行：能勾选执行，右边是多久前、转待议、删除；带过小讨论记录的折成一行可展开
   const openRow = it => {
@@ -886,6 +885,7 @@ function drawTodoPanel(body, items) {
     };
     rstat.append(wt, mv, del);
     row.append(cb, main, rstat);
+    swipeDelete(row, del, T0('删除'));
     return row;
   };
 
@@ -918,6 +918,7 @@ function drawTodoPanel(body, items) {
     });
     rstat.append(mv, del);
     meta.append(rstat);
+    swipeDelete(row, del, T0('删除'));
     row.append(meta, todoMain(it, parsed.body, { showWhere: false }));
 
     const thinkInfo = it.thinking || (triageBusy.has(key) ? { sessionId: targetOf(it), sessionLabel: chatLabelOf(targetOf(it), it) } : null);
@@ -1000,12 +1001,19 @@ function drawTodoPanel(body, items) {
     return row;
   };
 
-  if (open.length && sections > 1) grp.append(el('div', 'todo-subhead', `待办 (${open.length})`));
   for (const it of open) grp.append(openRow(it));
-  if (triage.length) grp.append(el('div', 'todo-subhead triage', `待议 (${triage.length})`));
-  for (const it of triage) grp.append(triageRow(it));
+  for (const it of triage) needAsks.append(triageRow(it));
+  // 等别人处理、已完成：平时收着，展开过的记住
+  const foldBox = (key, name, n) => {
+    const d = el('details', 'sgroup'), sum = el('summary');
+    d.dataset.fold = key; d.open = todoOpen().includes(key);
+    d.ontoggle = () => { const l = todoOpen().filter(x => x !== key); try { localStorage.setItem('catbox-todo-open', JSON.stringify(d.open ? [...l, key] : l)); } catch { /* 存不了就只管这一次 */ } };
+    sum.append(el('b', '', name), el('small', '', String(n)));
+    d.append(sum); grp.append(d);
+    return { box: d, sum };
+  };
   if (waiting.length) {
-    grp.append(el('div', 'todo-subhead waiting', `等别人处理 (${waiting.length})`));
+    const { box } = foldBox('waiting', '等别人处理', waiting.length);
     for (const it of waiting) {
       const key = todoKey(it);
       const row = el('div', 'todo-row waiting');
@@ -1035,11 +1043,13 @@ function drawTodoPanel(body, items) {
       });
       rstat.append(back, fin, del);
       row.append(mark, todoMain(it), rstat);
-      grp.append(row);
+      swipeDelete(row, del, T0('删除'));
+      box.append(row);
     }
   }
 
-  if (done.length && sections > 1) grp.append(el('div', 'todo-subhead', `已完成 (${done.length})`));
+  const fin = done.length ? foldBox('done', '已完成', done.length) : null;
+  fin?.sum.append(clr);
   for (const it of done) {
     const row = el('div', 'todo-row done');
     const mark = el('span', 'todo-mark', '✓');
@@ -1054,10 +1064,13 @@ function drawTodoPanel(body, items) {
     });
     rstat.append(del);
     row.append(mark, todoMain(it), rstat);
-    grp.append(row);
+    swipeDelete(row, del, T0('删除'));
+    fin.box.append(row);
   }
 
   body.append(grp);
+  drawLive();
+  startLive();
 }
 
 function appendCommitsSection(body, j) {
@@ -1130,14 +1143,11 @@ function drawTodo(j) {
   const items = (Array.isArray(j.todos) ? j.todos : []).filter(x => !isHid(ownerOf(x)));
 
   // 清理已不在待办队列中的勾选
-  const openKeySet = new Set(items.filter(x => todoStatus(x) === 'todo' && x.kind !== 'triage').map(todoKey));
+  const openKeySet = new Set(items.filter(x => todoStatus(x) === 'todo' && !x.kind).map(todoKey));
   for (const sid of [...selectedIds]) if (!openKeySet.has(sid)) selectedIds.delete(sid);
 
   if (runErr) body.append(el('div', 'todo-err', runErr));
   drawTodoPanel(body, items);
-  // 定时任务接在待办清单下面；只建一次，待办重画时原样挂回去
-  if (!schedHost) { schedHost = el('section', 'group sched-sec'); redrawSched = mountSched(schedHost, scopeId, isHid); }
-  body.append(schedHost);
 
   if (focusKey) {
     const next = [...body.querySelectorAll('input[data-triage-input]')].find(x => x.dataset.triageInput === focusKey);
@@ -1147,7 +1157,16 @@ function drawTodo(j) {
     }
   }
 }
-let schedHost = null, redrawSched = null;
+// 「任务」页：进行中跟着实时刷新，定时只建一次、自己取数据；待办变了只换派出去的那几条
+let redrawSched = null, runGrp = null;
+function drawRun(j) {
+  $('cards').hidden = true;
+  liveDoing = (Array.isArray(j.todos) ? j.todos : []).filter(x => !isHid(ownerOf(x)) && todoStatus(x) === 'doing');
+  if (!runGrp) { runGrp = el('section', 'group sched-sec'); redrawSched = mountSched(runGrp, scopeId, isHid); }
+  if (runGrp.parentElement !== $('body')) $('body').replaceChildren(liveGrp, runGrp);
+  drawLive();
+  startLive();
+}
 
 const fmtBytes = n => {
   n = Number(n || 0);
@@ -1737,13 +1756,14 @@ async function refreshDevPartial(kind) {
       if (no < todosNo) return;
       todosNo = no;
       lastData = { ...lastData, todos: t.todos, todosBroken: t.todosBroken };
-      if (activeTab === 'todo') drawTodo(lastData);
+      if (activeTab === 'todo') drawTodo(lastData); else if (activeTab === 'run') drawRun(lastData);
       return;
     }
   }
   const j = await fetch(`/api/dev?id=${encodeURIComponent(scopeId)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (j ? !takeWhole(no, j) : !lastData) return;
   if (kind === 'todos' && activeTab === 'todo') drawTodo(lastData);
+  else if (kind === 'todos' && activeTab === 'run') drawRun(lastData);
   else if ((kind === 'tests' || kind === 'commits') && activeTab === 'tests') drawTests(lastData);
 }
 
@@ -1758,19 +1778,19 @@ async function chatsChanged() {
 const onDevEvent = (topic, d) => {
   if (topic === 'chats') void chatsChanged();
   else if (topic === 'commits' && isPlatform) void refreshDevPartial('commits');
-  else if (topic === 'todos' && (isPlatform || !d.id || d.id === scopeId || d.id.startsWith(`${scopeId}.`))) void refreshDevPartial('todos');
+  else if (topic === 'todos') void refreshDevPartial('todos');
   else if (topic === 'logs' && (isPlatform || !d.id || d.id === scopeId || d.id.startsWith(`${scopeId}.`)) && activeTab === 'logs') void drawLogs();
   else if (topic === 'tests' && (!d.id || d.id === scopeId)) void refreshDevPartial('tests');
   else if (topic === 'procs' && activeTab === 'procs') void drawProcs();
   else if (topic === 'procs' && activeTab === 'res') void drawRes();
   else if (topic === 'maintenance' && activeTab === 'res' && isPlatform) void refreshMaintenance();
-  else if (topic === 'schedules' && activeTab === 'todo') redrawSched?.();
+  else if (topic === 'schedules' && activeTab === 'run') redrawSched?.();
   else if (topic === 'hidden' || (topic === 'tree' && !showHiddenChats)) {
     if (topic === 'hidden') showHiddenChats = d.show !== false;
     const was = [...hiddenIds].sort().join('\n');
     void syncHidden().then(() => {
       if (was === [...hiddenIds].sort().join('\n')) return;
-      if (activeTab === 'todo' && lastData) { drawTodo(lastData); redrawSched?.(); } else if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes();
+      if (activeTab === 'todo' && lastData) drawTodo(lastData); else if (activeTab === 'run' && lastData) { drawRun(lastData); redrawSched?.(); } else if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes();
     });
   }
   else if ((topic === 'tools' || topic === 'skills') && activeTab === 'deps') void deps.render();
@@ -1795,6 +1815,7 @@ function draw(j) {
 
   $('cards').hidden = activeTab !== 'tests';
   if (activeTab === 'todo') { drawTodo(j); bodyTab = 'todo'; }
+  else if (activeTab === 'run') { drawRun(j); bodyTab = 'run'; }
   else if (activeTab === 'procs') void drawProcs();
   else if (activeTab === 'res') void drawRes();
   else if (activeTab === 'dbs') void drawDbs();
@@ -1828,7 +1849,6 @@ $('refresh').onclick = () => void runBusy($('refresh'), '', () => {
   if (activeTab === 'dbs') return drawDbs(true);
   if (activeTab === 'logs') return drawLogs();
   if (activeTab === 'deps') return deps.render({ refreshTools: true });
-  if (activeTab === 'todo') redrawSched?.();
   return load();
 });
 syncTabs();

@@ -9,11 +9,12 @@
 // 命令放到单独一组进程里跑，平台重启不打断；跑完把退出码写进文件，平台回来照样认得出结果。电脑睡着错过的，醒来 12 小时内补跑一次。
 import { closeSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
 import { slug } from './tree.mjs';
 import { createAlerts } from './alerts.mjs';
-import { alive, killTree, notify as osNotify, shellArgv, spawnCommand, startedAt, withNode, withPath, openLog, withExitCode } from '../lib/os.mjs';
+import { alive, killTree, notify as osNotify, shellArgv, spawnCommand, startedAt, withNode, withPath, openLog, strayNetPath, withExitCode } from '../lib/os.mjs';
 import { sameProc } from './proc-id.mjs';
 
 const KEEP_LOGS = 30, KEEP_HISTORY = 20, LATE = 12 * 3600e3, LONGEST = 90 * 60e3, LOG_MAX = 100 * 1024 ** 2;
@@ -207,6 +208,8 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     const until = String(task.until || '');
     if (until && !realDay(until)) throw new Error('截止日期写得不对');
     const list = await tasksToWrite(n), had = list.find(x => x.id === task.id), from = now();
+    // pack：功能包登记的（lib/cards.mjs），写着它的目录；包没了到点就撤，不照跑
+    const pack = typeof task.pack === 'string' && path.isAbsolute(task.pack) ? task.pack : had?.pack || '';
     // 新写的、改了时间的：时间已经过了或永远到不了就说，免得存下一条永远不跑的（只开关、改名的旧任务不管）
     if (!had || had.when !== when) {
       if (!nextAfter(when, from)) throw new Error(parseWhen(when).once ? '这个时间已经过了' : '这个时间永远到不了');
@@ -217,7 +220,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     let id = had?.id || asked || slug(name).toLowerCase() || 'task';
     if (!had && !asked) for (let i = 2; list.some(x => x.id === id); i++) id = `${slug(name).toLowerCase() || 'task'}-${i}`;
     const order = task.order != null && task.order !== '' && Number.isFinite(Number(task.order)) ? Number(task.order) : null;
-    const row = { id, name, when, ...(order != null ? { order } : {}), ...(prompt ? { prompt } : { command }), ...(until ? { until } : {}), ...(task.off ? { off: true } : {}) };
+    const row = { id, name, when, ...(order != null ? { order } : {}), ...(prompt ? { prompt } : { command }), ...(until ? { until } : {}), ...(task.off ? { off: true } : {}), ...(pack ? { pack } : {}) };
     const at = Number.isInteger(task.at) ? Math.max(0, Math.min(task.at, list.length)) : list.length;
     await writeTasks(n, had ? list.map(x => (x.id === id ? row : x)) : [...list.slice(0, at), row, ...list.slice(at)]);
     // 下次什么时候当场算好，不等下一圈（下一圈之前就到点的也跑得上）：时间没改的照原来的，改了时间、恢复了的从现在算；暂停或不再属于半夜队列时立即移出排队清单
@@ -260,7 +263,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
     ? `${said(t, at)}平台按时发来的，没有人在旁边等着：不要问问题、不要等人确认，照下面做完。`
     : `${said(t, at)}用户手动点了运行，照下面做。`,
   '做完时最后一条回答的第一行写一句话的结论；需要用户知道或决定的，这一行以 ⚠️ 开头（平台会发通知），没事就平平常常写一行。', '', t.prompt].join('\n');
-  // 按时跑的出错了：经 alerts 报给这段对话（记进「任务」，左栏亮黄点；开了出错自动排查的才发给 Agent），不成就报给猫窝；系统通知也发一份。
+  // 按时跑的出错了：经 alerts 报给这段对话（记进「待办」，左栏亮黄点；开了出错自动排查的才发给 Agent），不成就报给猫窝；系统通知也发一份。
   // 手动点的不发：结果当场就看得到，也免得 Agent 修完重跑又错、来回发
   async function report(n, t, summary, logFile = '') {
     const en = await isEn();
@@ -495,6 +498,7 @@ export function createSchedules({ home, tree, chat, wake = async () => {}, shell
   let seen = null;
   async function tick() {
     await check({ pump: false });
+    for (const n of await tree.nodes()) if (!n.missing) for (const t of await tasksOf(n)) if (t.pack && !strayNetPath(t.pack) && !existsSync(path.join(t.pack, 'card.json'))) { console.log(`功能包不在了，撤掉它的定时：${n.id}/${t.id}`); await remove(n.id, t.id).catch(e => console.error(`没撤掉：${e?.message || e}`)); }
     const due = [], nightlyDue = [], now_ = [];
     for (const n of await tree.nodes()) {
       if (n.missing) continue;

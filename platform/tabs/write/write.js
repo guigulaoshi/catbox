@@ -91,7 +91,7 @@ function drawMerge(c) {
   area = state = null;
   const bar = el('div', 'bar'), say = el('span', 'state'); say.setAttribute('role', 'status');
   const ready = c.state === 'review' && c.merged != null && !c.old;
-  say.textContent = c.old ? '电脑上的稿子又改过，要重新合一次' : ready ? '两边都改过，合好了，看过再用。现在用的还是电脑版' : c.state === 'merging' ? 'Agent 正在合，先用着电脑版' : c.state === 'asking' ? '有的地方两边说法相反，到「系统 › 任务」的待议里定' : '两边都改过，还没合';
+  say.textContent = c.old ? '电脑上的稿子又改过，要重新合一次' : ready ? '两边都改过，合好了，看过再用。现在用的还是电脑版' : c.state === 'merging' ? 'Agent 正在合，先用着电脑版' : c.state === 'asking' ? '有的地方两边说法相反，到「系统 › 待办」的待议里定' : '两边都改过，还没合';
   if (!ready && view === 'merged') view = 'client';
   const run = (path, body, after) => async e => {
     const all = main.querySelectorAll('button'); for (const b of all) b.disabled = true;

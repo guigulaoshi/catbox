@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { alive, IS_MAC, IS_WIN, killTree, portPids, processRows, spawnAway, withPath } from '../lib/os.mjs';
+import { alive, IS_MAC, IS_WIN, killTree, portPids, processRows, spawnAway, withPath, withSystemProxy } from '../lib/os.mjs';
 import { homeTag } from '../lib/home-tag.mjs';
 import { foreign, ownPids } from '../lib/own-port.mjs';
 import { busySessions, otherInstance, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
@@ -58,7 +58,7 @@ function run(script, log) {
   mkdirSync(path.join(home, 'logs'), { recursive: true });
   mkdirSync(path.join(home, 'run'), { recursive: true });
   writeFileSync(path.join(home, 'run', `${log}.started`), '');
-  const env = withPath({ ...serviceEnv(process.env), CATBOX_HOME: home });
+  const env = withSystemProxy(withPath({ ...serviceEnv(process.env), CATBOX_HOME: home }));
   spawnAway([path.join(plat, script)], { cwd: plat, env, log: logFile(log) });
 }
 async function stop(p) {

@@ -70,7 +70,7 @@ export const clearedOf = had => Number(had?.clearedAt) || Number((had?.past || [
 // tree：createTree 造的；agents：createAgents 造的；guide：平台说明文件（告诉 Agent 平台的规矩在哪）；chatsDir：对话总目录（对话的 AGENTS.md 放哪由它定，见 core/chat-agents.mjs）
 // lang()：界面语言（'zh' | 'en'），给 Agent 的说明里写用什么话回
 // loggedIn(Agent 编号)：这一家登录了没有（全新安装挑第一段对话用哪家时看）
-export function createChats({ file, modelsFile = path.join(path.dirname(file), CHAT_MODELS), hiddenModelsFile = path.join(path.dirname(file), HIDDEN_MODELS), tree, agents, loggedIn = async () => true, guide = '', chatsDir = '', projectsDir = '', rootDir = '', now = Date.now, home = homedir(), lang: uiLang = async () => 'zh' }) {
+export function createChats({ file, modelsFile = path.join(path.dirname(file), CHAT_MODELS), hiddenModelsFile = path.join(path.dirname(file), HIDDEN_MODELS), tree, agents, loggedIn = async () => true, guide = '', chatsDir = '', projectsDir = '', rootDir = '', now = Date.now, home = homedir(), lang: uiLang = async () => 'zh', location = null }) {
   const topChatsDir = chatsDir || projectsDir;
   let queue = Promise.resolve();
   // chats.json 和选的那两份合成一本；kept 只在文件里
@@ -112,8 +112,14 @@ export function createChats({ file, modelsFile = path.join(path.dirname(file), C
     for (const [f, was, next, other] of jobs) if (Object.keys(was).some(id => other[id])) await writeJson(f, next);
     for (const id of Object.keys(book)) back.delete(id);
   }
-  const find = async id => { const n = await tree.find(id); return n ? { ...n, title: n.name, project: n.id } : null; };
+  async function locationState(id) {
+    const node = await tree.find(id);
+    if (!node || node.location !== true) return { enabled: false, fingerprint: '', summary: '' };
+    const st = await location?.state?.().catch(() => null);
+    return { enabled: true, fingerprint: st?.fingerprint || '', summary: st?.summary || '' };
+  }
 
+  const find = async id => { const n = await tree.find(id); return n ? { ...n, title: n.name, project: n.id } : null; };
   // 给 Agent 的一段话：它在树上的哪里、继承了哪几份上级 AGENTS.md、平台的规矩看哪份
   async function notes(id) {
     const chain = await tree.trail(id);
@@ -137,8 +143,12 @@ export function createChats({ file, modelsFile = path.join(path.dirname(file), C
       ? 'Reply to the user in English, every turn, including progress notes, summaries and questions; this holds after the conversation is compacted too, whatever language the summary or tool output is in.'
       : '回复用户一律用中文（每一轮都是，包括进度播报、小结、提问和表格；代码、命令、文件名、专有名词除外）；对话压缩之后接着说也一样，不跟着摘要、系统提示或工具输出的语言改成英文。';
     const offset = offsetEnv(process.env).CATBOX_SVC_OFFSET;
+    const wantLoc = node?.location === true;
+    const locSummary = wantLoc ? await location?.summary?.().catch(() => '') : '';
     return [say, `你在 CatBox 工作台的「${way}」这段对话里，工作目录就是这个对话的目录。`,
       `生图用哪家 Agent，用户在对话底下单独选：生图之前读 GET http://127.0.0.1:${port}/api/chat/image?id=${encodeURIComponent(id)}（给 agent、model、effort 和命令）。`,
+      wantLoc ? '手机同步的当前位置、地址与时区可查 GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location（当用户提到附近、天气、路线、行程、当地几点等与位置/时间相关的问题时直接读取用作上下文；返回 stale: true 时注意可能已过期）。' : '',
+      wantLoc && locSummary ? `手机当前同步的位置与当地时区：${locSummary}。` : '',
       `跨对话协作（本机 http://127.0.0.1:${port}，POST 须带请求头 X-Catbox: 1${IS_WIN ? '，带中文的内容用 curl --data-binary @- <<\'EOF\' 从标准输入给，写在参数里会变成乱码' : ''}）：GET /api/chat/list 查全部对话编号与状态；GET /api/chat/read?id=<编号或名字>&limit=8 只读查看对方最近记录；POST /api/chat/send 传 { from: ${JSON.stringify(id)}, to: "<编号或名字>", text: "…" } 即可异步派发。派发成功后结束本轮，或继续自己尚未完成的工作。任务由接收方执行，发起方不轮询、不挂后台等待，平台自动回传结果。仅需当场拿到结果的短查询才显式传 wait: true。`,
       '自己发请求调平台接口时，地址一律照用环境变量：${CATBOX_API:-http://127.0.0.1:4500} 原样写在命令里，让它在运行时展开，不要换成写死的端口（这一套的端口可能不是默认的）。',
       `定时、到点提醒、每天或每周要做的事，一律记成这段对话的平台定时任务（POST \${CATBOX_API}/api/schedules/save，内容 { owner: ${JSON.stringify(id)}, task: { name, when, prompt | command } }，when 是 5 段 cron 或 YYYY-MM-DD HH:mm；提醒用户、交给 Agent 做的写 prompt，command 只跑命令、输出用户看不到）；不用你自带的定时（云端定时或 automations、CronCreate、cron、launchd、计划任务）。要用户拍板的事记待议（POST \${CATBOX_API}/api/dev/todos，{ id: ${JSON.stringify(id)}, from: ${JSON.stringify(id)}, action: "add", kind: "triage", text: "背景和要定什么", options: [{ key, label, rec, reason }] }），两到四个选项、标出推荐。待办里已有的事，不是从「执行」发来、而是你自己开工的（包括交给子 Agent 做），动手前先标成进行中（同一个接口，{ id: "<待办所在的对话>", from: ${JSON.stringify(id)}, action: "status", itemId, status: "doing" }），免得用户重复发；做完标 "done"，没做完就停下的改回 "todo"。`,
@@ -175,7 +185,9 @@ export function createChats({ file, modelsFile = path.join(path.dirname(file), C
     if (shell.custom) return { cwd: node.dir, command: shell.start ? (shell.resume ? `${shell.resume} || ${shell.start}` : shell.start) : '' };
     // clearedAt：上次真的清空（/clear）的时间，对话页从档案往前补历史时只补这之后的；会话丢失或目录搬家不算清空
     const clearedAt = clearedOf(had);
-    const spec = async more => ({ agent: shell.id || 'claude', tune: shell.tune || {}, notes: await notes(id), clearedAt, ...more });
+    const locSt = await locationState(id);
+    const locationFingerprint = locSt.enabled && locSt.summary ? locSt.fingerprint : '';
+    const spec = async more => ({ agent: shell.id || 'claude', tune: shell.tune || {}, notes: await notes(id), locationFingerprint, clearedAt, ...more });
     // 刚换了 Agent：不单独跑一轮交接对话，保留界面原聊天记录，切过去立刻能发下一句
     const h = had.handoff;
     if (h?.to === shell.id) {
@@ -188,6 +200,7 @@ export function createChats({ file, modelsFile = path.join(path.dirname(file), C
           agent: shell.id || 'claude',
           tune: shell.tune || {},
           notes: baseNotes,
+          locationFingerprint,
           // 交接不放系统说明（接手的 Agent 常看不到）：换过去后第一句话前面由会话按本地记录附上（session.mjs 的 catchUp）
           handoff: hNote,
           keepHistory: true,
@@ -373,5 +386,5 @@ export function createChats({ file, modelsFile = path.join(path.dirname(file), C
   });
   // 从回收站恢复：把删之前的记录放回去（接着原来那段对话）；这期间又新建了同编号的不盖
   const putBack = recs => change(book => { for (const id of Object.keys(recs || {})) back.add(id); const added = []; for (const [id, v] of Object.entries(recs || {})) if (!book[id] && v && typeof v === 'object') { book[id] = v; added.push(id); } return added; });
-  return { find, resolve, notes, born, settle, markAdopted, forget, remap, putBack, setNative, setHandoff, doneHandoff, parkedOf, ownAgent, ownTunes, ownImage, setImage, setTune, setAgent, reset, all };
+  return { find, resolve, notes, locationState, born, settle, markAdopted, forget, remap, putBack, setNative, setHandoff, doneHandoff, parkedOf, ownAgent, ownTunes, ownImage, setImage, setTune, setAgent, reset, all };
 }

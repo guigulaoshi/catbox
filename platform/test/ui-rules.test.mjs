@@ -49,3 +49,19 @@ test('#split2 拖拽上限与 CSS 右栏 262px 保底对齐，任务页 .todo-wh
   const whereRule = /\.todo-where\s*\{[^}]+\}/.exec(devCss)?.[0] || '';
   assert.match(whereRule, /color:\s*color-mix\(in oklab,\s*var\(--honey\)\s*65%,\s*var\(--ink\)\)/, '.todo-where 应使用高对比度混色');
 });
+
+test('手机顶栏三主 Tab 显式不折行，暗色红字统一走高对比度 var(--bad)', () => {
+  const shellCss = read('web/shell.css');
+  const mtopBtn = /\.mtop-tabs button\s*\{[^}]+\}/.exec(shellCss)?.[0] || '';
+  assert.match(mtopBtn, /white-space:\s*nowrap/, '.mtop-tabs button 应显式声明 white-space: nowrap');
+
+  const settingsCss = read('tabs/settings/settings.css');
+  assert.doesNotMatch(settingsCss, /#d4493f/i, 'settings.css 备份告警色应使用 var(--bad)');
+  assert.match(settingsCss, /\.bk-err\s*\{[^}]*color:\s*var\(--bad\)/);
+
+  const devCss = read('tabs/dev/dev.css');
+  assert.doesNotMatch(devCss, /\.xchk\.bad[^}]*#d0553f|\.schedmenu button\.bad[^}]*#d9480f/i, 'dev.css 告警红字应使用 var(--bad)');
+
+  const ctxCss = read('tabs/context/context.css');
+  assert.doesNotMatch(ctxCss, /#d9534f|#d94c4c/i, 'context.css 告警红字应使用 var(--bad)');
+});

@@ -6,7 +6,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { killTree, venvPython } from '../os.mjs';
+import { findCommand, killTree, venvPython, withPath } from '../os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = path.join(here, 'qwen3-asr-worker.py');
@@ -35,6 +35,14 @@ export function findWhisperModel(dirs = toolDirs('whisper-ggml')) {
   }
   return '';
 }
+
+// 命令行跟模型装在一起的（Windows、Linux 由平台下的）用那份，没有就用系统装的
+export function whisperCli(model) {
+  const bin = path.join(path.dirname(model), 'bin');
+  return ['whisper-cli.exe', 'whisper-cli'].map(n => path.join(bin, n)).find(f => existsSync(f)) || 'whisper-cli';
+}
+// 缺的工具（工具清单里的编号）跟着错误带出去，对话页据此给「安装」
+const lacking = (message, need) => Object.assign(new Error(message), { userMessage: true, need });
 
 export function findQwen3Asr(dirs = toolDirs('qwen3-asr')) {
   for (const d of dirs) {
@@ -160,7 +168,7 @@ export function createQwen3AsrWorker({ python, model, script = WORKER, idleMs = 
   return { transcribe, close, pid: () => child?.pid || 0, busy: () => pending > 0 };
 }
 
-export function createVoiceTranscriber({ env = () => process.env, findQwen3 = findQwen3Asr, findWhisper = findWhisperModel, runFile, idleMs = VOICE_IDLE_MS, totalMs = VOICE_TOTAL_MS, qwenMs = VOICE_QWEN_MS, workerFactory = createQwen3AsrWorker } = {}) {
+export function createVoiceTranscriber({ env = () => process.env, findQwen3 = findQwen3Asr, findWhisper = findWhisperModel, hasFfmpeg = e => !!findCommand('ffmpeg', withPath(e)), runFile, idleMs = VOICE_IDLE_MS, totalMs = VOICE_TOTAL_MS, qwenMs = VOICE_QWEN_MS, workerFactory = createQwen3AsrWorker } = {}) {
   const execRun = runFile || ((cmd, args, opts = {}) => new Promise((resolve, reject) => {
     execFile(cmd, args, { env: env(), timeout: 60000, maxBuffer: 8 << 20, windowsHide: true, ...opts }, (err, stdout, stderr) => (
       err ? reject(new Error((stderr || err.message || '').trim() || err.message)) : resolve(String(stdout || ''))
@@ -187,7 +195,7 @@ export function createVoiceTranscriber({ env = () => process.env, findQwen3 = fi
     const signal = either(left(cap));
     const qwen = findQwen3();
     const whisper = qwenOnly ? '' : findWhisper();
-    if (!qwen && !whisper) throw Object.assign(new Error('没找到本机语音模型（whisper-ggml）'), { userMessage: true });
+    if (!qwen && !whisper) throw lacking('电脑上还没装语音识别', ['whisper-ggml', ...(hasFfmpeg(env()) ? [] : ['ffmpeg'])]);
 
     const tag = randomBytes(6).toString('hex');
     const ext = /mp4|m4a/.test(mime) ? '.m4a' : /ogg/.test(mime) ? '.ogg' : /wav/.test(mime) ? '.wav' : '.webm';
@@ -198,7 +206,8 @@ export function createVoiceTranscriber({ env = () => process.env, findQwen3 = fi
         await execRun('ffmpeg', ['-y', '-i', raw, '-ar', '16000', '-ac', '1', '-f', 'wav', wav], { signal });
       } catch (e) {
         console.error(`语音转码失败：${e?.message || e}`);
-        throw Object.assign(new Error(/ENOENT/i.test(String(e?.message || '')) ? '没装 ffmpeg，转不了语音' : '音频格式不对，转不了文字'), { userMessage: true });
+        if (/ENOENT/i.test(String(e?.message || ''))) throw lacking('没装 ffmpeg，转不了语音', ['ffmpeg']);
+        throw Object.assign(new Error('音频格式不对，转不了文字'), { userMessage: true });
       }
       if (qwen) {
         try {
@@ -219,11 +228,12 @@ export function createVoiceTranscriber({ env = () => process.env, findQwen3 = fi
         }
       }
       try {
-        const out = await execRun('whisper-cli', ['-m', whisper, '-l', 'zh', '-nt', '-np', '--prompt', '以下是中文和英文混合的日常工作对话。', '-f', wav], { signal });
+        const out = await execRun(whisperCli(whisper), ['-m', whisper, '-l', 'zh', '-nt', '-np', '--prompt', '以下是中文和英文混合的日常工作对话。', '-f', wav], { signal });
         return out.split('\n').map(s => s.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
       } catch (e) {
         console.error(`语音识别失败：${e?.message || e}`);
-        throw Object.assign(new Error(/ENOENT/i.test(String(e?.message || '')) ? '没装 whisper-cli，转不了语音' : '语音识别失败，请重试'), { userMessage: true });
+        if (/ENOENT/i.test(String(e?.message || ''))) throw lacking('没装 whisper-cli，转不了语音', ['whisper-ggml']);
+        throw Object.assign(new Error('语音识别失败，请重试'), { userMessage: true });
       }
     } finally {
       await rm(raw, { force: true }).catch(() => {});

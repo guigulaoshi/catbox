@@ -73,7 +73,7 @@ async function alive({ port, token }) {
     return r.ok;
   } catch { return false; }
 }
-export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
+export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
   const voice = transcribe ? null : createVoiceTranscriber({ env: () => sessionEnv(process.env) });
   const doTranscribe = transcribe || voice.transcribe;
   await mkdir(runtimeDir, { recursive: true });
@@ -83,7 +83,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
   const token = /^[0-9a-f]{32,}$/.test(saved.token || '') ? saved.token : randomBytes(24).toString('hex');
   const sessions = new Map(), fails = new Map(), whys = new Map();   // whys：上一次没起来的原因
   // 对话（不是终端）的会话：见 platform/agent/host.mjs。一条要么是终端、要么是对话
-  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onLimit, stillWaiting, refresh: id => resolve(id), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
+  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onLimit, stillWaiting, locationFor, refresh: id => resolve(id), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
   const ptyOpen = id => { const s = sessions.get(id); return !!s && !s.exited; };
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
@@ -359,7 +359,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
         catch (e) {
           if (gone.signal.aborted) return;
           if (e?.status === 413) return send(413, { error: '请求太大' });
-          if (e?.userMessage) return send(500, { error: String(e.message).slice(0, 200) });
+          if (e?.userMessage) return send(500, { error: String(e.message).slice(0, 200), ...(e.need ? { need: e.need } : {}) });
           console.error(`语音转文字失败：${e?.message || e}`);
           return send(500, { error: '语音转文字失败，请重试' });
         }

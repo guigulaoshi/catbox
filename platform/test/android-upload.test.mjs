@@ -160,6 +160,7 @@ test('通用桥和清单：上传要钥匙、只认选文件交出来的那些�
   assert.match(manifest, /FOREGROUND_SERVICE_DATA_SYNC/);
   assert.match(manifest, /\.UploadService"[^>]*android:exported="false"[^>]*foregroundServiceType="dataSync"/);
   assert.match(main, /ACTION_PICK_IMAGES/);
+  assert.match(main, /if \(!accept\.other && \(cam == null \|\| many\)\) \{ openPhotos\(accept, many\); return true; \}/, '只要图片视频、能多选的直接开照片选择器，给了相机权限也不先问');
   assert.match(main, /EXTRA_MIME_TYPES, accept\.mimes/);
 });
 

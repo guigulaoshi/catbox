@@ -1,5 +1,5 @@
 // 后台出了问题、没人在旁边看着（定时任务按时跑出错、Google 授权失效、后台进程自己出错退出……）：
-// 发系统通知，并记成相关那段对话「任务」页的一条待议（file：左栏亮黄点，用户点「让 Agent 排查」才发给 Agent）；那段记不了就记进猫窝。
+// 发系统通知，并记成相关那段对话「待办」页的一条待议（file：左栏亮黄点，用户点「让 Agent 排查」才发给 Agent）；那段记不了就记进猫窝。
 // 默认不叫 Agent：会花用户的额度。用户在设置里开了「出错自动排查」（auto）才直接发进那段对话。
 // 没记上、没送进去的存在 <home>/alerts-pending.json，隔一会儿再来（系统通知不重弹），三天还不行才算了。
 // 同一件事（key）every 里只报一次，记在 <home>/alerts.json，主服务重启也不重报。
@@ -23,7 +23,7 @@ export function createAlerts({ home = '', chat = null, auto = async () => false,
     return true;
   }));
   // to：哪段对话的事（编号）；toName：它的名字（那段打不开、记不了，改到猫窝时写明）；title：通知标题；text：整段话（第一行是结论）；ask：只对 Agent 说的要求，发给 Agent 时附在后面，不给用户看。
-  // 回 { sent: 发进了哪段对话, filed: 记进了哪段的「任务」 }
+  // 回 { sent: 发进了哪段对话, filed: 记进了哪段的「待办」 }
   async function report({ to = NEST, toName = '', title = '', text, ask = '', key = '' }) {
     if (!(await fresh(key))) return { skipped: true };
     notify(title || 'CatBox', String(text).split('\n')[0].replace(/^⚠️\s*/, '').slice(0, 200));

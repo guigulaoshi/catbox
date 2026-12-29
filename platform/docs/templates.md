@@ -21,12 +21,14 @@
 | `requiresSkills` | 依赖的共享技能 |
 | `requiresTools` | 外部工具，编号在 `platform/tools.json`：`["ffmpeg", { "id": "chrome", "optional": true }]`，见 [connections.md](connections.md)「工具清单」 |
 | `backup` | `{ keep: [...] }`，`.local/` 里不可再生的，见 [backup.md](backup.md) |
+| `cards` | `{ <页编号>: <放卡片的目录> }`，这一页有用户能自己挑的卡片，见 [cards.md](cards.md) |
 | `test` | `{ command, push?, cwd }`，提交档和推送档的命令 |
 | `busy` | 本机地址，返回 `{ live: true }` 或 `{ busy: true }` 就算在忙：不停服务，退出前先问 |
 | `app` | 桌面外壳进程里挂的程序，导出 `setup(ctx)`，`ctx` 见 `app/main.mjs` |
 | `list`、`groups` | 列下级的命令（输出 JSON，可带分组）；分组的先后 |
 | `inventory` | 列文件清单的命令，输出 JSON |
 | `offline` | 能离线改的文稿，见 [offline.md](offline.md) |
+| `location` | 布尔值；`true` 表示该模板及其下级对话（含无痕子对话）在安卓壳开启「同步位置与时区」后，发消息时自动同步高精度位置并在系统提示注入位置上下文（单个对话可在 `.catbox/chat.json` 用 `"location": true\|false` 覆写），见 [android.md](android.md) |
 
 URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template}`（模板目录）、`{data}`（`<对话>/.catbox/tabs/<页编号>`）。
 

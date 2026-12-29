@@ -13,11 +13,12 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 | 离线缓存、连没连上的判定、离线写稿与合并 | [docs/offline.md](docs/offline.md) |
 | 桌面外壳与打包、多台电脑切换、配对设备、网页版 | [docs/desktop.md](docs/desktop.md) |
 | 服务起停、退出收工、重启后接上、崩溃自愈、猫窝自更新 | [docs/lifecycle.md](docs/lifecycle.md) |
-| Agent 会话、换模型和 Agent、额度、热重载、跨对话协作、swarm | [docs/agents.md](docs/agents.md) |
+| Agent 会话、换模型和 Agent、额度、热重载、跨对话协作 | [docs/agents.md](docs/agents.md) |
 | 临时进程、按需服务、按钮任务、定时任务、维护服务、出错上报与留痕 | [docs/background.md](docs/background.md) |
 | 资源锁：屏幕、主浏览器、Windows 实机、手机和模拟器（用到它们之前也要读） | [docs/locks.md](docs/locks.md) |
 | 对话树、`chat.json`、移动、归档、聊天记录档案 | [docs/chats.md](docs/chats.md) |
 | 模板与 `template.json`、模板服务和端口、图标、`compat/` | [docs/templates.md](docs/templates.md) |
+| 模板页面上用户能自己挑的卡片和功能包（自带后台接口、服务、定时的） | [docs/cards.md](docs/cards.md) |
 | 账号连接、Gmail、外部工具清单、共享浏览器 | [docs/connections.md](docs/connections.md) |
 | 备份、快照、恢复、换电脑 | [docs/backup.md](docs/backup.md) |
 | 测试脚本、测试记录、「开发 › 代码」的测试框 | [docs/testing.md](docs/testing.md) |
@@ -65,7 +66,7 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 - 执行权限：默认全部自动放行；勾了「每步先问」的，Claude 和 ACP Agent 每步都问，Codex 用 `on-request`、只在越界（改工作目录以外的文件、联网）时问，设置页和安全说明照这个写。
 - 收进程一律用 `killTree` 整棵收（只杀外层，真跑命令的子进程会留着空转；测试收尾同样）；按存下来的进程号收之前先用 `core/proc-id.mjs` 的 `sameProc` 核对是不是当初那个（存号时一并存起始时间），进程号会被系统复用。
 - 重启模板服务用 `node platform/bin/svc-restart.mjs <端口|服务名>`，严禁手写 `lsof -ti tcp:<端口>` 直接 `kill`（会误杀连着该端口的 CatBox 外壳网络进程）。
-- **平台不替用户叫 Agent**：没人点的时候，平台发现的问题（崩溃、起不来、后台出错、授权失效）一律不发给 Agent，只发通知、记进「任务」页，由用户点「让 Agent 排查」；「设置 › Agent › 出错自动排查」（`agents.json` 的 `autoCheck`，默认关，只认 `true`）打开了才自动发。新加的自动检查、自动修复照此接 `alerts.report`，不自己调 `agent/send`。用户自己交代过的事不算：定时任务、额度恢复后接着做、重启后接上被打断的活、后台任务做完没续跑时叫醒、离线稿两边改了同一句时交给 Agent 合并。新加发话给对话或直接问 Agent 的调用点要在 `test/repo-rules.test.mjs` 登记。
+- **平台不替用户叫 Agent**：没人点的时候，平台发现的问题（崩溃、起不来、后台出错、授权失效）一律不发给 Agent，只发通知、记进「待办」页，由用户点「让 Agent 排查」；「设置 › Agent › 出错自动排查」（`agents.json` 的 `autoCheck`，默认关，只认 `true`）打开了才自动发。新加的自动检查、自动修复照此接 `alerts.report`，不自己调 `agent/send`。用户自己交代过的事不算：定时任务、额度恢复后接着做、重启后接上被打断的活、后台任务做完没续跑时叫醒、离线稿两边改了同一句时交给 Agent 合并。新加发话给对话或直接问 Agent 的调用点要在 `test/repo-rules.test.mjs` 登记。
 - 试用版（和从它里面起的进程）起任何 Agent 都断开账户级连接器与云端能力（`lib/agent-isolate.mjs`）：Claude 关 claude.ai 连接器、MCP 配置、Chrome、云端定时；Codex 关 apps、plugins、浏览器与电脑操控、自己配的 MCP 服务；确认不了能关掉的（Antigravity、Goose、CodeBuddy 等）不起，只用假 Agent。新接一种 Agent 或起 Agent 的新路径要经 `spawnCommand` 并在这里登记。验证只读进程参数、环境和可用工具清单，不实际调用发信、建任务类工具。
 
 相关测试：`out-pages`、`ui-out-pages`、`net-path`、`security-isolation`、`site-gate`、`agent-config`、`feedback`、`ui-feedback`、`hidden-mode`、`private-list`、`ui-incognito`、`purge-outside`、`purge-files`、`problem-items`、`ask-verdict`、`staging`、`data-tiers`、`chat-models`。
@@ -139,7 +140,7 @@ Mac / Linux / Windows 都要能用（`test/portable.test.mjs`、`test/os.test.mj
 | `server.mjs` / `lib/server.mjs` | 主服务：本机 `127.0.0.1:4500`，外网配对设备 `https://<主机>:4502`（含 `/svc/<端口>/` 同源反代） |
 | `chat-server.mjs` | 独立对话服务（`4501`，仅本机），经主服务 `/term/` 转发 |
 | `lib/` | 平台无对话耦合层：`agent/`（驱动、会话、交接、换 Agent、额度、对话页）、`term/`、跨系统兼容层、外网口、配对、反代 |
-| `core/` | 平台功能，一个文件管一件事，用途写在各文件头一行。常用的：`tree.mjs`（对话树与模板加载）、`chats.mjs`（会话）、`relay.mjs`（跨对话）、`activity.mjs`（忙与等待的唯一来源）、`waiting.mjs`（后台等待）、`events.mjs`、`schedules.mjs`、`procs.mjs`（按需服务）、`runs.mjs`（临时进程）、`alerts.mjs`、`notices.mjs`、`locks.mjs`、`personal.mjs`、`tokens.mjs`（SQLite 用量库）、`ui-watch.mjs`（静态页监测）、`dev.mjs`（「任务」「开发」页的数据） |
+| `core/` | 平台功能，一个文件管一件事，用途写在各文件头一行。常用的：`tree.mjs`（对话树与模板加载）、`chats.mjs`（会话）、`relay.mjs`（跨对话）、`activity.mjs`（忙与等待的唯一来源）、`waiting.mjs`（后台等待）、`events.mjs`、`schedules.mjs`、`procs.mjs`（按需服务）、`runs.mjs`（临时进程）、`alerts.mjs`、`notices.mjs`、`locks.mjs`、`personal.mjs`、`tokens.mjs`（SQLite 用量库）、`ui-watch.mjs`（静态页监测）、`dev.mjs`（「待办」「开发」页的数据） |
 | `web/` & `tabs/` | 外壳页（`shell.*`、`i18n.js`、`logo.svg`）与「系统」各页签（`settings/`、`context/`、`tokens/`、`inventory/`、`dev/`），以及归档（`trash/`）、等服务（`wait/`）、看文件（`file/`）、缺工具（`need/`）、反馈问题（`feedback/`）、离线写稿与合稿（`write/`） |
 | `app/` & `android/` | 桌面 Electron 外壳（Mac、Windows 共用）与 Android 原生 WebView 外壳（`scripts/build-android.sh`） |
 | `bin/` | 命令行：`catbox-run.mjs`（起后台进程的唯一入口）、`lock.mjs`（独占一个资源跑一条命令）、`staging.mjs`（试用版）、`worktree-done.mjs`（工作树收工）、`start.mjs` / `down.mjs`（起停）、`setup.mjs`、`snapshot.mjs`（快照与恢复）、`tools.mjs`（外部工具）、`test-log.mjs`（优化、模拟的进度记录）等 |

@@ -30,6 +30,7 @@ export function normalizeOptions(raw) {
     seen.add(key);
     const item = { key, label };
     if (o.rec) item.rec = true;
+    if (o.done === true) item.done = true;   // 选了就算了结，不转成待办
     const reason = String(o.reason || '').trim();
     if (reason) item.reason = reason;
     out.push(item);

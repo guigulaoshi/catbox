@@ -121,3 +121,61 @@ test('手机上回车换行、不发送（键盘上那个键写换行）；电�
     assert.equal(desk.hint, 'send');
   } finally { srv.server.closeAllConnections?.(); srv.server.close(); }
 });
+
+test('手机断网期间右侧同源页面加载失败，恢复在线并切横屏（844×390）后自动重装不白屏', ui, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-land-off-'));
+  const home = path.join(top, 'home');
+  const nest = path.join(top, 'chats', '猫窝');
+  const demo = path.join(top, 'chats', 'demo1');
+  await mkdir(home, { recursive: true });
+  await mkdir(path.join(nest, '.catbox'), { recursive: true });
+  await mkdir(path.join(demo, '.catbox'), { recursive: true });
+  await writeFile(path.join(demo, '.catbox', 'chat.json'), JSON.stringify({ id: 'demo1', name: 'demo1' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'demo1', dir: demo }]));
+  const box = createCatbox({ home, selfDir: plat, catboxDir: nest, chatsDir: path.join(top, 'chats'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/?lang=zh`);
+    await page.waitForSelector('.node[data-id="demo1"] button.name', { state: 'attached' });
+    await page.click('#mtop [data-pane="left"]');
+    await page.click('.node[data-id="demo1"] button.name');
+    await page.waitForFunction(() => document.body.dataset.pane === 'mid');
+
+    // 断网并打开右侧「页面」让 .setbody 里的同源 iframe 触发失败（chrome-error://）
+    await ctx.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await page.click('#mtop [data-pane="right"]');
+    await page.waitForFunction(() => !!document.querySelector('#views .setbody iframe[data-broken="1"]'), null, { timeout: 8000 });
+    await page.click('#mtop [data-pane="mid"]');
+    await page.waitForFunction(() => document.body.dataset.pane === 'mid');
+
+    // 恢复在线并切横屏 844×390，依次切 列表 → 对话 → 页面
+    await ctx.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.setViewportSize({ width: 844, height: 390 });
+    for (const p of ['left', 'mid', 'right']) {
+      await page.click(`#mtop [data-pane="${p}"]`);
+      await page.waitForFunction(want => document.body.dataset.pane === want, p);
+    }
+
+    await page.waitForFunction(() => {
+      const f = document.querySelector('#views .view.settings:not([data-off]) .setbody iframe:not([data-off])');
+      if (!f || f.dataset.broken === '1') return false;
+      try { return (f.contentDocument?.body?.innerText || '').trim().length > 0; } catch { return false; }
+    }, null, { timeout: 10000 });
+
+    const got = await page.evaluate(() => {
+      const f = document.querySelector('#views .view.settings:not([data-off]) .setbody iframe:not([data-off])');
+      const r = f.getBoundingClientRect();
+      return { w: Math.round(r.width), h: Math.round(r.height), text: (f.contentDocument?.body?.innerText || '').trim() };
+    });
+    assert.ok(got.w > 700 && got.h > 150, `横屏内容区尺寸正常：${JSON.stringify(got)}`);
+    assert.ok(got.text.includes('进行中') || got.text.includes('待办'), `任务页正文已恢复渲染：${got.text.slice(0, 80)}`);
+  } finally {
+    await ctx.close();
+    box.server.closeAllConnections?.(); box.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

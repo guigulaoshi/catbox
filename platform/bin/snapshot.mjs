@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENT_CONFIG, cleanCopies, readManifest, REFILL_FILE, refillText, restoreConfigs } from '../core/agent-config.mjs';
 import { agentConfigs, drillPart, excludeArgs, externalRootDirs, hiddenDirs, keepArgs, keepCopies, parseAt, pickSnapshot, resticLiteral, restoreKeeps, snapshotPaths, thinHistory } from '../core/snapshot-plan.mjs';
-import { findCommand, withPath } from '../lib/os.mjs';
+import { findCommand, withPath, withSystemProxy } from '../lib/os.mjs';
 import { belongsToBackupRepo, readTarget, repoOf, targetFile } from '../core/backup-target.mjs';
 
 const self = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -58,7 +58,7 @@ function record(name, entry) {
   try { writeFileSync(statusFile, `${JSON.stringify(all, null, 2)}\n`); } catch { /* 记不下不影响 */ }
 }
 
-const env = withPath(process.env);
+const env = withSystemProxy(withPath(process.env));
 const restic = findCommand('restic', env), rclone = findCommand('rclone', env);
 if (!REPO) fail(target.kind === 'timemachine' ? '备份选的是整机备份（Time Machine 等），平台不拍快照' : '还没选备份存到哪：去「设置 › 连接 › 备份与仓库」选一个', 2);
 if (!restic) fail('缺 restic：node platform/bin/tools.mjs ensure restic');
@@ -71,7 +71,15 @@ async function driveEnv() {
   const g = createGoogleAuth({ dir: path.join(home, 'connections', 'google') });
   const c = await g.client(), need = GOOGLE_SCOPES.drive.urls;
   const t = (await g.tokens()).find(x => need.every(u => String(x.scope || '').split(/\s+/).includes(u)));
-  const a = c && t ? await g.access(['drive']).catch(() => null) : null;
+  if (!c || !t) fail('Drive 没授权（或授权失效）：快照没拍，去「设置 › 连接」重新授权 Google', 2);
+  let a;
+  try {
+    a = await g.access(['drive']);
+  } catch (e) {
+    const msg = String(e?.message || e || '');
+    if (/没授权|授权失效|invalid_grant|重新授权/.test(msg)) fail('Drive 没授权（或授权失效）：快照没拍，去「设置 › 连接」重新授权 Google', 2);
+    fail(`连不上 Google 刷新授权（请检查网络或系统代理）：${msg}`, 1);
+  }
   if (!a) fail('Drive 没授权（或授权失效）：快照没拍，去「设置 › 连接」重新授权 Google', 2);
   return {
     RCLONE_CONFIG_CBDRIVE_TYPE: 'drive', RCLONE_CONFIG_CBDRIVE_SCOPE: 'drive',

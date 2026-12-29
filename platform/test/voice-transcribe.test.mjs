@@ -217,3 +217,18 @@ test('边说边认：只用常驻的 Qwen，在忙就跳过（转码期间变忙
   assert.deepEqual(await make(false).partial(Buffer.from('a'), 'audio/webm'), { skip: 'none' });
   assert.ok(!ran.includes('whisper-cli'));
 });
+
+test('电脑上缺语音工具：回话带着缺哪几样（工具清单里都有），对话页据此给安装', async () => {
+  const { loadRegistry } = await import('../core/tools.mjs');
+  const none = { findQwen3: () => null, findWhisper: () => '' };
+  const gone = async cmd => { if (cmd === 'ffmpeg') return ''; throw new Error(`spawn ${cmd} ENOENT`); };
+  const cases = [
+    [{ ...none, hasFfmpeg: () => true }, ['whisper-ggml']],
+    [{ ...none, hasFfmpeg: () => false }, ['whisper-ggml', 'ffmpeg']],
+    [{ findQwen3: () => null, findWhisper: () => '/m/w.bin', runFile: async () => { throw new Error('spawn ffmpeg ENOENT'); } }, ['ffmpeg']],
+    [{ findQwen3: () => null, findWhisper: () => '/m/w.bin', runFile: gone }, ['whisper-ggml']],
+  ];
+  for (const [opts, need] of cases) await assert.rejects(createVoiceTranscriber(opts).transcribe(Buffer.from('a')), e => { assert.deepEqual(e.need, need); assert.equal(e.userMessage, true); return true; });
+  const ids = loadRegistry().map(t => t.id);
+  for (const id of ['whisper-ggml', 'ffmpeg']) assert.ok(ids.includes(id), `${id} 要在 tools.json 里`);
+});

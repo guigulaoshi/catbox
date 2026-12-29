@@ -2,13 +2,13 @@
 // 模板在 template.json 用 requiresTools 声明（["ffmpeg", { "id": "chrome", "optional": true }]）；必须的缺了，外壳打开这段对话的页面先换成「需要工具」页。
 // 装：清单里能直接跑的（brew、winget、npm 这类不用密码的）平台在后台跑，日志写 logs/tools-<编号>.log；要密码或手动下载的（user）只给用户看命令。
 // CatBox 自己管的（managed，装在 tools/<编号>/）能在「开发 › 依赖」删；系统装的只装不删。只读接口不发事件，装好、删掉才发 tools 事件。
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { mkdir, readdir, rm, writeFile, open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
-import { findCommand, osKey, spawnShell, withPath } from '../lib/os.mjs';
+import { findCommand, osKey, spawnShell, withNode, withPath } from '../lib/os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const REGISTRY = path.join(here, '..', 'tools.json');
@@ -35,12 +35,20 @@ export function playwrightCache({ env = process.env, home = homedir(), platform 
   return path.join(home, '.cache/ms-playwright');
 }
 
+// 日志末尾最后一行「<词> …」后面写的：装的脚本用 progress 报进度、用 why 写没装上的原因
+function lastOf(log, word) {
+  let s = '';
+  try { const fd = openSync(log, 'r'); try { const { size } = fstatSync(fd), buf = Buffer.alloc(Math.min(size, 4096)); readSync(fd, buf, 0, buf.length, size - buf.length); s = buf.toString('utf8'); } finally { closeSync(fd); } } catch { return ''; }
+  return s.split(/\r?\n/).findLast(l => l.startsWith(`${word} `))?.slice(word.length + 1).trim() || '';
+}
+
 export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir = '', templateManifest = async () => null, nodes = async () => [], env = process.env, platform = process.platform, run = spawnShell, onChange = () => {}, ttl = 30e3, now = Date.now } = {}) {
   const os = osKey(platform), userHome = homedir();
   const list0 = () => (Array.isArray(registry) ? registry : loadRegistry(registry));
   const fill = s => String(s)
     .replaceAll('{tools}', toolsDir || path.join(userHome, 'CatBox', 'tools'))
     .replaceAll('{home}', userHome)
+    .replaceAll('{platform}', path.dirname(REGISTRY))
     .replaceAll('{pwcache}', playwrightCache({ env, home: userHome, platform }))
     .replace(/\{([A-Za-z()0-9_]+)\}/g, (m, k) => env[k] || m);
   const pathEnv = () => withPath({ ...env });
@@ -106,6 +114,10 @@ export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir 
     return items;
   }
   const refresh = async () => { const before = JSON.stringify(cache?.items || null); const items = await list({ fresh: true }); if (JSON.stringify(items) !== before) onChange(); return items; };
+  // 正在装的，进度从日志里现读（装的脚本自己打「progress N」）；不进缓存
+  const live = items => items.map(t => { const job = jobs.get(t.id), n = job?.state === 'running' ? lastOf(job.log, 'progress') : ''; return n ? { ...t, progress: Number(n) } : t; });
+  // 点名的几样里还没装的（语音输入缺什么由对话页点名）
+  const missingOf = async ids => (await list({ fresh: true })).filter(t => ids.includes(t.id) && !t.installed);
   // 一段对话要的工具里，还没装的（必须的）
   async function missingFor(chatId) {
     const n = (await nodes().catch(() => [])).find(x => x.id === chatId);
@@ -144,7 +156,7 @@ export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir 
       };
       let child;
       try {
-        child = run(rec.run, { env: pathEnv(), stdio: ['ignore', fh.fd, fh.fd], windowsHide: true });
+        child = run(rec.run, { env: withNode(pathEnv(), path.join(home, 'run', 'bin')), stdio: ['ignore', fh.fd, fh.fd], windowsHide: true });
       } catch (e) {
         Object.assign(job, { state: 'failed', error: String(e?.message || e) });
         void finish(false);
@@ -161,7 +173,7 @@ export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir 
           const record = path.join(home, INSTALLED);
           await writeJson(record, { ...await readJson(record, {}), [id]: { at: now(), run: rec.run } }).catch(() => {});
           if (t.managed) await writeFile(path.join(fill('{tools}'), id, 'tool.json'), `${JSON.stringify({ name: t.name, kind: 'tool', use: t.use }, null, 2)}\n`).catch(() => {});
-        } else Object.assign(job, { state: 'failed', error: job.error || (code === 0 ? '装完了但还是找不到' : `退出码 ${code}`) });
+        } else Object.assign(job, { state: 'failed', error: job.error || lastOf(log, 'why') || (code === 0 ? '装完了但还是找不到' : `退出码 ${code}`) });
         await finish(!jobs.has(id));
       });
     });
@@ -199,7 +211,11 @@ export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir 
       send(200, { ...res, os, askMb: ASK_MB });
       return true;
     }
-    if (req.method === 'GET' && url.pathname === '/api/tools/missing') { send(200, { missing: await missingFor(String(url.searchParams.get('id') || '')) }); return true; }
+    if (req.method === 'GET' && url.pathname === '/api/tools/missing') {
+      const named = String(url.searchParams.get('tools') || '').split(',').filter(Boolean);
+      send(200, { missing: live(named.length ? await missingOf(named) : await missingFor(String(url.searchParams.get('id') || ''))) });
+      return true;
+    }
     if (req.method === 'POST' && /^\/api\/tools\/(install|remove|refresh)$/.test(url.pathname)) {
       // 试用版和测试另起的一套用的是同一个工具目录：装可以，删不行（删了正在用的那份也没了）
       if (env.CATBOX_STAGING && url.pathname.endsWith('remove')) { send(403, { error: '试用版不删共用的东西' }); return true; }

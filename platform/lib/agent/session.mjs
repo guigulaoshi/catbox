@@ -260,7 +260,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   // 不能插话的（ACP）：在干活时说的话先排着，这一轮完了一起送
   const flush = () => { const text = queue.splice(0).join('\n\n'); if (text) toAgent(text); };
   // 起来后第一次往 Agent 发话：前面附上按本地对话记录要补的（见 leadFrom），只附一次
-  let lead = '', aside = '';
+  let lead = '', aside = '', lastLocFp = String(options.locationFingerprint || '');
   // aside：设置改了要当场让它知道的一句（换语言），随下一句话带给它
   const toAgent = text => { inFlight = text; const pre = [aside && `【平台补充】\n${aside}`, lead].filter(Boolean).join('\n\n'); lead = ''; aside = ''; driver.send(pre ? `${pre}\n\n【用户这次说的】\n${text}` : text); };
   // 本地对话记录里最后一次回复之后、还没人回的话：换过 Agent、上一家退出或被打断时，这家 Agent 多半没收到，原话补上；换过 Agent 的再写明交接稿在哪。
@@ -429,6 +429,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     const got = await refresh().catch(() => null);
     if (!got) return;
     options.notes = got.notes || '';
+    if (typeof got.locationFingerprint === 'string') lastLocFp = got.locationFingerprint;
     for (const k of ['askBeforeAct', 'window', 'context']) options[k] = got.tune?.[k];
     if (options.tune) options.tune = { ...options.tune, askBeforeAct: !!got.tune?.askBeforeAct };
   }
@@ -525,10 +526,20 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     },
     // by：'platform' 是平台代发的（执行待办、报错、跨对话），不是用户打的
     // mid：离线补交的操作编号，同一条再交一遍不说第二次
-    send(text, { by = '', mid = '' } = {}) {
+    // location：{ enabled, fingerprint, summary }：开启位置共享且位置变化（或首次生效）时只附给 Agent，不污染用户气泡
+    send(text, { by = '', mid = '', location = null } = {}) {
       text = String(text || '').trim();
       if (!text || phase === 'gone') return false;
       if (mid && items.some(x => x?.mid === mid)) return true;
+      if (location && typeof location === 'object') {
+        if (!location.enabled) {
+          lastLocFp = '';
+        } else if (location.summary && location.fingerprint && location.fingerprint !== lastLocFp) {
+          lastLocFp = location.fingerprint;
+          const locNote = `当前手机同步的位置与当地时区：${location.summary}（可查 GET \${CATBOX_API:-http://127.0.0.1:4500}/api/location 获取完整坐标与实时当地时间）。`;
+          aside = [aside, locNote].filter(Boolean).join('\n');
+        }
+      }
       recoverTried = 0;
       const msg = { k: 'me', text, at: Date.now(), ...(by ? { by } : {}), ...(mid ? { mid } : {}) };
       talked = true;
@@ -629,7 +640,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     // tell：下一句话带给 Agent 的一句（换语言：系统说明重起后才换，后台还等着重起不了时也靠它）
     reload(reason = '配置更新', { tell = '' } = {}) {
       if (phase === 'gone') return { ok: false, deferred: false };
-      if (tell) aside = tell;
+      if (tell) aside = [aside, tell].filter(Boolean).join('\n');
       const why = String(reason || '配置更新');
       if (warming || swapping || phase === 'run' || phase === 'ask') {
         laterReload = true;

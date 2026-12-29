@@ -53,7 +53,7 @@ test('Token 柱状图多行 tooltip 与回收站 aria-label 在 i18n.js 中可�
   assert.equal(win.catboxT('待办 / 待议'), 'To-do / To discuss');
   assert.equal(win.catboxT('待办 4'), 'To-do 4');
   assert.equal(win.catboxT('待办 (4)'), 'To-do (4)');
-  assert.equal(win.catboxT('任务、Token、开发、文档'), 'Tasks, Token, Dev, Docs');
+  assert.equal(win.catboxT('待办、任务、Token、开发、文档'), 'Todo, Tasks, Token, Dev, Docs');
   assert.equal(win.catboxT('原片、工程、成片'), 'footage, project, final cuts');
   // 归档页下级对话与剩余天数的英文单复数
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 30 天 · 连同 1 个下级对话'), 'Archived 12/26 09:00 · 30 days left locally · with 1 sub-chat');

@@ -112,6 +112,26 @@ test('装：后台跑清单里的命令，装好写 tool.json、发事件；删�
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 
+test('点名查缺哪几样：正在装的带进度；没装上写脚本给的原因', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'cbx-toolnamed-')), home = path.join(top, 'home');
+  const { EventEmitter } = await import('node:events'), { writeSync } = await import('node:fs');
+  let child, log;
+  const run = (_cmd, opts) => { log = opts.stdio[1]; child = new EventEmitter(); return child; };
+  const registry = ['a', 'b'].map(id => ({ id, name: id, use: 'x', size: 1, check: [{ paths: { all: [`${top}/${id}`] } }], install: { all: { run: 'x' } } }));
+  const tools = createTools({ registry, toolsDir: path.join(top, 'tools'), home, run });
+  const ask = async () => { let out; await tools.handle({ req: { method: 'GET' }, url: new URL('http://x/api/tools/missing?tools=a'), send: (_c, b) => { out = b.missing; } }); return out; };
+  try {
+    assert.deepEqual((await ask()).map(t => t.id), ['a'], '只看点名的');
+    const { done } = await tools.install('a');
+    writeSync(log, 'progress 3\nprogress 41\n');
+    assert.deepEqual((await ask()).map(t => [t.state, t.progress]), [['running', 41]]);
+    writeSync(log, 'why 没下成\n');
+    child.emit('exit', 1);
+    assert.equal(await done, false);
+    assert.deepEqual((await ask()).map(t => [t.state, t.error, t.progress]), [['failed', '没下成', undefined]]);
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
 test('试用版、测试另起的一套不删共用的工具和全局技能（跟正在用的那份是同一份）', async () => {
   const { createSkills } = await import('../core/skills.mjs');
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-stagingsafe-'));

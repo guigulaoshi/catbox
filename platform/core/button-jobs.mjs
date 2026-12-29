@@ -1,4 +1,4 @@
-// 按钮启动平台任务。对话只接收进度；真正失败时经 alerts.report 发通知并记进「任务」页（开启出错自动排查时才交 Agent），用户取消的不上报。
+// 按钮启动平台任务。对话只接收进度；真正失败时经 alerts.report 发通知并记进「待办」页（开启出错自动排查时才交 Agent），用户取消的不上报。
 // 正在跑的记在 file 里：主服务中途重启，任务自己接着跑，起来后 resume 接回来（照样拦重复、照样报结果）。
 import { watch } from 'node:fs';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
