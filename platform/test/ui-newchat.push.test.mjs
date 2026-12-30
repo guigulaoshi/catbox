@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { shellBox } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -174,4 +175,29 @@ test('新建对话框：模板还没读完就勾了「无痕模式」，读完�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('新建时模板没读到：说一声、能重试，空白对话照样能建；重试读到了就列出来', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]), page = await browser.newPage();
+  let bad = true;
+  await page.route('**/api/templates', r => (bad ? r.fulfill({ status: 500, json: {} }) : r.fulfill({ json: { templates: [{ id: 'film', name: '片子' }] } })));
+  try {
+    await page.goto(b.base);
+    await page.click('.addroot');
+    await page.waitForSelector('#ask .tplfail');
+    assert.equal(await page.isDisabled('#ask-yes'), false);
+    await page.click('#ask-no');
+    assert.equal(await page.$$eval('.tplfail', l => l.length), 0, '关了不留着');
+    await page.click('.addroot');
+    await page.fill('#ask-name', '我起的名');
+    await page.click('#ask .tplfail button');
+    await page.waitForFunction(() => { const x = document.querySelector('#ask .tplfail button'); return x && !x.disabled; });
+    bad = false;
+    await page.click('#ask .tplfail button');
+    await page.waitForSelector('#ask-tpl:not([hidden])');
+    assert.equal(await page.$$eval('.tplfail', l => l.length), 0);
+    assert.equal(await page.inputValue('#ask-name'), '我起的名');
+    await page.click('#ask-tpl-btn');
+    await page.waitForSelector('.tplopt[data-id="film"]');
+  } finally { await page.close(); await b.close(); }
 });

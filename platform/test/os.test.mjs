@@ -266,6 +266,7 @@ test('进程表里往上找上级、往下找子孙：父进程号绕成环（Wi
   const rows = [{ pid: 10, ppid: 20 }, { pid: 20, ppid: 30 }, { pid: 30, ppid: 10 }, { pid: 40, ppid: 10 }, { pid: 50, ppid: 1 }];
   assert.deepEqual(ancestors(rows, 10), [20, 30]);
   assert.deepEqual(descendants(rows, 10).sort(), [20, 30, 40]);
+  assert.deepEqual(descendants([{ pid: 5, ppid: 1, etime: '01:00' }, { pid: 6, ppid: 5, etime: '01:00' }, { pid: 7, ppid: 5, etime: '02:00:00' }, { pid: 8, ppid: 7, etime: '10:00' }], 5), [6], '比上级还早起的是号被复用了，不是它的子进程');
   assert.deepEqual(ancestors(rows, 50), []);
   assert.deepEqual(ancestors(rows, 99), []);
 });

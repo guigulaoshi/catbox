@@ -269,11 +269,18 @@ async function startFailInfo() {
   } catch { /* 程序目录都读不到：只给起停输出 */ }
   return startLogs(files);
 }
+// 能直接发给命令行 Agent 的求助话（lib/rescue.mjs）；程序目录读不到就不给
+async function startHelp(detail) {
+  try {
+    const repo = repoDir(), load = f => import(pathToFileURL(path.join(repo, 'lib', f)).href), [{ rescueText }, { homeDir }] = await Promise.all([load('rescue.mjs'), load('home.mjs')]);
+    return rescueText({ problem: lang.cur === 'en' ? 'the services do not start' : '服务没起来', detail, root: path.dirname(repo), home: homeDir(repo) }, lang.cur === 'en' ? 'en' : 'zh');
+  } catch { return ''; }
+}
 async function showStartFail(wc) {
   startStuck = true;
-  const { log, text } = await startFailInfo();
+  const { log, text } = await startFailInfo(), help = await startHelp(text);
   logTo(app.getPath('userData'), '本机服务起了几次都没起来，停止自动重试');
-  if (!wc.isDestroyed()) await wc.loadURL(`${START_FAIL_URL}?${new URLSearchParams({ log, err: text, lang: lang.cur })}`).catch(() => {});
+  if (!wc.isDestroyed()) await wc.loadURL(`${START_FAIL_URL}?${new URLSearchParams({ log, err: text, help, lang: lang.cur })}`).catch(() => {});
 }
 // 本机服务停着时页面载不出来：回到「正在启动」等服务回来再载；一次只跑一份，这期间又没载成就再来一轮
 let healing = false, failed = false;

@@ -34,8 +34,6 @@
 .cards-acts { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line, #d9dbe1); } .cards-dlg .cards-yes { padding: 0 16px; background: var(--honey, #f5b92e); color: #14151a; font-weight: 600; }
 .cards-err { padding: 8px 14px; color: var(--bad, #c62828); font-size: 13px; } .cards-err:empty { display: none; }
 .card-slot > h2 { margin: 0 0 8px; font-size: 15px; } .card-msg { padding: 18px 0; color: var(--mute, GrayText); font-size: 13.5px; }
-.card-wait { display: grid; place-items: center; min-height: 96px; } .card-wait::before { content: ""; width: 20px; height: 20px; border: 2.4px solid rgb(245 185 46 / .24); border-top-color: #f5b92e; border-radius: 50%; animation: cards-spin .9s linear infinite; }
-@keyframes cards-spin { to { transform: rotate(1turn); } } @media (prefers-reduced-motion: reduce) { .card-wait::before { animation: none; } }
 [data-cards-fresh] { position: relative; } [data-cards-fresh]::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--honey, #f5b92e); }
 @media (max-width: 480px) { .cards-item { grid-template-columns: auto 44px minmax(0, 1fr) auto auto; gap: 8px; padding: 10px; } .cards-item img { width: 44px; height: 32px; } }`;
   let styled = false;
@@ -56,7 +54,7 @@
       slot.dataset.card = c.id;
       if (c.title) slot.append(el('h2', '', nameOf(c)));
       slot.append(body);
-      const wait = el('div', 'card-wait'); body.append(wait);
+      const wait = el('div', 'card-wait cb-loading'); body.append(wait);
       let undo = null;
       const x = { slot, stop() { halt.abort(); try { undo?.(); } catch (e) { console.error(e); } undo = null; } };
       live.set(c.id, x);
@@ -110,7 +108,7 @@
     };
     async function load() {
       const no = ++asked;
-      if (!cards.length && !root.childElementCount) root.append(el('div', 'card-wait'));
+      if (!cards.length && !root.childElementCount) root.append(el('div', 'card-wait cb-loading'));
       try {
         const got = await ask('GET');
         if (no !== asked || saving) return;   // 读的时候又改了：以改的为准

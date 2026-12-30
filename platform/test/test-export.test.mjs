@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -56,6 +56,10 @@ test('导出自测：--strict-skips 下缺工具或没写原因的跳过算失�
     const badRun = spawnSync(process.execPath, [script, '--strict-skips', dir], { encoding: 'utf8', env });
     assert.equal(badRun.status, 1, badRun.stdout + badRun.stderr);
     assert.match(badRun.stdout, /不允许的跳过：缺工具偷懒跳了（这台机器没有 Python）/);
+
+    // 标题里碰巧带着放行的字眼不算数，只看原因
+    put(path.join(dir, 'bad', 'test', 'b.test.mjs'), `${T}test('只在 Mac 应用里出现的按钮', { skip: '这台机器没有 Chrome' }, () => {});\n`);
+    assert.equal(spawnSync(process.execPath, [script, '--strict-skips', dir], { encoding: 'utf8', env }).status, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -67,4 +71,12 @@ test('导出自测：测试进程被杀掉（没有汇总行、也没有退出�
     assert.equal(r.status, 1, r.stdout);
     assert.match(r.stdout, /✖ k npm run test/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('按系统跳过的测试，原因都是导出自测放行的写法：不然 Windows 发布前验收会当成漏测拦下', { skip: !existsSync(path.join(script, '..', '..', '..', '..', '.git')) && '不是 Git 仓库' }, () => {
+  const root = path.resolve(script, '..', '..', '..', '..'), ok = new RegExp(/ALLOWED_SKIP_RE = \/(.*)\/;/.exec(readFileSync(script, 'utf8'))[1]);
+  const files = spawnSync('git', ['-C', root, 'ls-files', '-z', '*.test.mjs', '*/test.mjs'], { encoding: 'utf8' }).stdout.split('\0').filter(f => f && existsSync(path.join(root, f)) && !f.includes('/release/'));
+  assert.ok(files.length > 100);
+  const bad = files.flatMap(f => [...readFileSync(path.join(root, f), 'utf8').matchAll(/skip: *!?(?:IS_WIN|IS_MAC|\(?process\.platform [!=]== '\w+'\)?) *&& *'([^']+)'/g)].filter(m => !ok.test(m[1])).map(m => `${f}：${m[1]}`));
+  assert.deepEqual(bad, []);
 });

@@ -33,3 +33,18 @@ for (const [where, lang, label] of [['桌面', 'zh', '定时任务：'], ['手�
     } finally { await page.close(); srv.close(); }
   });
 }
+
+test('在设置里点了、平台替用户发进来的那条：收着只写点的是什么，点开看全文', { skip }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ kind: 'chat' })); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', phase: 'idle', now: Date.now(), items: [
+      { k: 'me', at: 1, text: '【更改设置】用户点了「设置 › 代码仓库 › 更改」，要换或配代码仓库。给 Agent 的说明' }, { k: 'me', at: 2, text: '【导入登录】用户在「设置 › 连接」点了「示例平台」的登录。给 Agent 的说明' }] })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&lang=zh`);
+    await page.waitForFunction(() => document.querySelectorAll('.sched').length === 2);
+    assert.deepEqual(await page.$$eval('.sched summary', xs => xs.map(x => x.textContent)), ['更改设置：代码仓库', '导入登录：示例平台']);
+    assert.equal(await page.locator('.schedfull').first().isVisible(), false);
+  } finally { await page.close(); srv.close(); }
+});

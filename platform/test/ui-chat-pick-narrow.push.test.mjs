@@ -164,3 +164,29 @@ test('手机 390×844：模型选择抽屉选项很多时，底部「取消 / �
     }
   } finally { await ctx.close(); srv.close(); }
 });
+
+test('换 Agent 的面板：没专门选过生图的，点了别家，生图那排当场跟着变；自己点过的不变', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+    if (p === '/api/chat/list') return json({ chats: [{ id: 'x', name: 'x' }] });
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&lang=zh`);
+    await page.waitForSelector('#text');
+    await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { source: window.parent, data: { catbox: 'tune', agent: 'claude', model: 'opus', effort: 'medium', tunes: {},
+      models: [{ agent: 'claude', model: 'opus', name: 'Opus', group: 'Claude', efforts: ['medium'] }, { agent: 'codex', model: 'gpt', name: 'GPT', group: 'Codex', efforts: ['medium'] }],
+      image: { agent: 'gemini', own: false, follow: { claude: 'gemini', codex: 'codex' }, options: [{ agent: 'gemini', name: 'Gemini' }, { agent: 'codex', name: 'Codex' }, { agent: 'local', name: '本地' }] } } })));
+    await page.click('#model-btn');
+    const drawn = () => page.locator('.mp-img-opts [aria-selected="true"]').innerText();
+    assert.equal(await drawn(), 'Gemini');
+    const pick = name => page.locator('.mpicker .mp-opt:not(.compact)', { hasText: name }).first().click();
+    await pick('Codex');
+    assert.equal(await drawn(), 'Codex');
+    await page.locator('.mp-img-opts .mp-opt', { hasText: '本地' }).click();
+    await pick('Claude');
+    assert.equal(await drawn(), '本地');
+  } finally { await page.close(); srv.close(); }
+});

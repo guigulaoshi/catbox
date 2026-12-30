@@ -60,8 +60,6 @@ if ($Name -eq 'catbox') {
   Push-Location (Join-Path $Dir 'platform')
   cmd /c "npm install --no-audit --no-fund >nul 2>&1"
   if ($LASTEXITCODE -ne 0) { Write-Output 'NPM INSTALL FAILED' }
-  node bin/chat-agents-migrate.mjs --write | Out-Null
-  if ($LASTEXITCODE -ne 0) { Write-Output 'MIGRATE FAILED' }
   Pop-Location
 }
 if ($Name -eq 'cupcat') { node (Join-Path $Dir 'install.mjs') | Out-Null; if ($LASTEXITCODE -ne 0) { Write-Output 'CUPCAT INSTALL FAILED' } }

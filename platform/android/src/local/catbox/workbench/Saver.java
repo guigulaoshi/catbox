@@ -56,6 +56,16 @@ final class Saver {
   static final class Saved { final String name; final boolean image, video, existed; Saved(String n, boolean i, boolean v, boolean e) { name = n; image = i; video = v; existed = e; } }
   static final class Downloaded { final File file; final String mime; Downloaded(File f, String m) { file = f; mime = m; } }
   interface Progress { void onProgress(long done, long total); }
+  // 叫停一次保存：正在连、正在下都当场断开，写到一半的由 save 删掉
+  static final class Stopped extends Exception { }
+  static final class Stop {
+    private boolean on;
+    private HttpURLConnection at;
+    void now() { HttpURLConnection c; synchronized (this) { on = true; c = at; } if (c != null) c.disconnect(); }
+    synchronized boolean asked() { return on; }
+    synchronized void check() throws Stopped { if (on) throw new Stopped(); }
+    synchronized void use(HttpURLConnection c) throws Stopped { check(); at = c; }
+  }
 
   static String formatSize(long bytes) {
     long b = Math.max(0L, bytes);
@@ -201,15 +211,7 @@ final class Saver {
       data = head.endsWith(";base64") ? Base64.decode(body, Base64.DEFAULT) : percentBytes(body);
       if (data.length > MAX) throw new IllegalStateException("too large");
     } else if (url.startsWith("https://") || url.startsWith("http://")) {
-      c = (HttpURLConnection) new URL(url).openConnection();
-      c.setInstanceFollowRedirects(false);
-      c.setConnectTimeout(15000);
-      c.setReadTimeout(120000);
-      if (ours) {
-        String cookie = CookieManager.getInstance().getCookie(url);
-        if (cookie != null) c.setRequestProperty("Cookie", cookie);
-        if (c instanceof HttpsURLConnection && pin != null && !pin.isEmpty()) pinned((HttpsURLConnection) c, pin);
-      }
+      c = open(url, ours, pin, new Stop());
       int code = c.getResponseCode();
       if (code < 200 || code >= 300) { c.disconnect(); throw new IllegalStateException("HTTP " + code); }
       if (isGenericMime(type) && c.getContentType() != null) type = c.getContentType().split(";")[0].trim();
@@ -265,10 +267,15 @@ final class Saver {
   // ours：这个地址是不是配过对的那台电脑（同源才带凭据、才认指纹）。
   // 图片进相册「Pictures/CatBox」，视频进相册「Movies/CatBox」（发布用的 App 都从相册里挑视频），别的进「下载」；网上下的边下边写，不整个读进内存，大视频也存得下
   static Saved save(Context ctx, String url, String mime, String disposition, boolean ours, String pin) throws Exception {
-    return save(ctx, url, mime, disposition, ours, pin, null);
+    return save(ctx, url, mime, disposition, ours, pin, null, new Stop());
   }
 
-  static Saved save(Context ctx, String url, String mime, String disposition, boolean ours, String pin, Progress cb) throws Exception {
+  static Saved save(Context ctx, String url, String mime, String disposition, boolean ours, String pin, Progress cb, Stop stop) throws Exception {
+    try { return saveTo(ctx, url, mime, disposition, ours, pin, cb, stop); }
+    catch (Exception e) { if (stop.asked()) throw new Stopped(); throw e; }   // 断开连接会冒出各种读写错误，都算叫停
+  }
+
+  private static Saved saveTo(Context ctx, String url, String mime, String disposition, boolean ours, String pin, Progress cb, Stop stop) throws Exception {
     byte[] data = null;
     InputStream in = null;
     HttpURLConnection c = null;
@@ -281,15 +288,7 @@ final class Saver {
       data = head.endsWith(";base64") ? Base64.decode(body, Base64.DEFAULT) : percentBytes(body);
       if (data.length > MAX) throw new IllegalStateException("too large");
     } else if (url.startsWith("https://") || url.startsWith("http://")) {
-      c = (HttpURLConnection) new URL(url).openConnection();
-      c.setInstanceFollowRedirects(false);
-      c.setConnectTimeout(15000);
-      c.setReadTimeout(120000);
-      if (ours) {
-        String cookie = CookieManager.getInstance().getCookie(url);
-        if (cookie != null) c.setRequestProperty("Cookie", cookie);
-        if (c instanceof HttpsURLConnection && pin != null && !pin.isEmpty()) pinned((HttpsURLConnection) c, pin);
-      }
+      c = open(url, ours, pin, stop);
       int code = c.getResponseCode();
       if (code < 200 || code >= 300) { c.disconnect(); throw new IllegalStateException("HTTP " + code); }
       if (isGenericMime(type) && c.getContentType() != null) type = c.getContentType().split(";")[0].trim();
@@ -334,6 +333,7 @@ final class Saver {
           } else {
             byte[] buf = new byte[256 * 1024];
             for (int n; (n = in.read(buf)) > 0; ) {
+              stop.check();
               out.write(buf, 0, n);
               total += n;
               if (cb != null) {
@@ -352,6 +352,7 @@ final class Saver {
           }
         }
         if (want >= 0 && total != want) throw new IllegalStateException("incomplete");
+        stop.check();   // 过了这里就算存成，再叫停也不删了
         if (cb != null && total != lastDone) cb.onProgress(total, want);
       } catch (Exception e) { cr.delete(item, null, null); throw e; }
       List<Row> rows = siblings(cr, where, nameOf(cr, item, name), relPath);
@@ -392,6 +393,35 @@ final class Saver {
       if (c != null) c.disconnect();
     }
   }
+
+  // 自己跟重定向（最多 5 跳）：每一跳重新看是不是还在配过对的那台电脑上，不是就不带凭据、不认指纹；https 不降到 http
+  private static HttpURLConnection open(String url, boolean ours, String pin, Stop stop) throws Exception {
+    URL first = new URL(url), at = first;
+    for (int hop = 0; ; hop++) {
+      boolean mine = ours && at.getProtocol().equalsIgnoreCase(first.getProtocol()) && at.getHost().equalsIgnoreCase(first.getHost()) && port(at) == port(first);
+      HttpURLConnection c = (HttpURLConnection) at.openConnection();
+      stop.use(c);
+      c.setInstanceFollowRedirects(false);
+      c.setConnectTimeout(15000);
+      c.setReadTimeout(120000);
+      if (mine) {
+        String cookie = CookieManager.getInstance().getCookie(at.toString());
+        if (cookie != null) c.setRequestProperty("Cookie", cookie);
+        if (c instanceof HttpsURLConnection && pin != null && !pin.isEmpty()) pinned((HttpsURLConnection) c, pin);
+      }
+      int code = c.getResponseCode();
+      String to = c.getHeaderField("Location");
+      if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308 || to == null || to.isEmpty()) return c;
+      c.disconnect();
+      if (hop >= 5) throw new IllegalStateException("too many redirects");
+      URL next = new URL(at, to);
+      String scheme = next.getProtocol().toLowerCase(Locale.ROOT);
+      if (!scheme.equals("https") && !(scheme.equals("http") && at.getProtocol().equalsIgnoreCase("http"))) throw new IllegalStateException("bad redirect");
+      at = next;
+    }
+  }
+
+  private static int port(URL u) { return u.getPort() < 0 ? u.getDefaultPort() : u.getPort(); }
 
   // 系统证书认的照认；不认的只有指纹等于配对时记下的那一张才认（跟 WebView 的 onReceivedSslError 一个规矩）
   static void pinned(HttpsURLConnection c, String pin) throws Exception {

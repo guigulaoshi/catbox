@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { claudeDir, codexDir } from '../lib/agent/dirs.mjs';
+import { isUid } from './uid-book.mjs';
 
 const ID_RE = /^[\w-]{6,120}$/;
 const CODEX_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -214,6 +215,7 @@ export function createTokens({
   refreshMs = 8000,
   now = Date.now,
   onCorrupt = null,
+  archivedUids = async () => new Map(),   // 归档里的 编号 → uid：老的按编号记的那几段也认得出
 } = {}) {
   let db = null;
   let lastScan = 0;
@@ -298,6 +300,7 @@ export function createTokens({
         updated_at INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (day, talk_id, agent)
       );
+      CREATE TABLE IF NOT EXISTS token_talks (uid TEXT PRIMARY KEY, id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS idx_token_daily_talk ON token_daily(talk_id, day);
     `);
     return db;
@@ -565,15 +568,12 @@ export function createTokens({
   };
 
   function queryPeriods(conn, scopeId = '') {
-    const all = !scopeId || scopeId === 'catbox';
-    // 参数只用 ?：老一点的 Node 自带的 SQLite 按位置传不认 ?1、?2 这种编号
-    const where = all ? '' : 'WHERE talk_id = ? OR substr(talk_id, 1, length(?)) = ?';
-    const args = all ? [] : [scopeId, `${scopeId}.`, `${scopeId}.`];
+    const all = !scopeId || scopeId === 'catbox', idOf = nameNow(conn);
     const raw = conn.prepare(`
       SELECT day, talk_id, agent, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, total_tokens, turns
-      FROM token_daily ${where}
+      FROM token_daily
       ORDER BY day DESC
-    `).all(...args);
+    `).all().map(r => ({ ...r, talk_id: idOf(r.talk_id) })).filter(r => all || r.talk_id === scopeId || String(r.talk_id).startsWith(`${scopeId}.`));
 
     const groupBy = (keyFn, keyName, limit) => {
       const map = new Map();
@@ -604,11 +604,30 @@ export function createTokens({
     };
   }
 
+  // 库里的 talk_id 记的是对话的 uid（没有 uid 的还是编号，认不出是谁的是 _other）；token_talks 记着每个 uid 最近叫什么编号、什么名字，归档了的也说得出
+  let live = new Map();
+  const keyOf = n => n.uid || n.id;
+  function nameNow(conn) {
+    const past = new Map(conn.prepare('SELECT uid, id FROM token_talks').all().map(r => [r.uid, r.id]));
+    return k => live.get(k) || past.get(k) || k;
+  }
+  // 照这会儿的清单记下名字；老的按编号记的换成 uid
+  async function settleNames(conn, nodes) {
+    live = new Map(nodes.filter(n => n.uid).map(n => [n.uid, n.id]));
+    const put = conn.prepare('INSERT INTO token_talks (uid, id, name) VALUES (?, ?, ?) ON CONFLICT(uid) DO UPDATE SET id = excluded.id, name = excluded.name WHERE id <> excluded.id OR name <> excluded.name');
+    for (const n of nodes) if (n.uid && !n.hidden) put.run(n.uid, n.id, String(n.name || ''));
+    const old = conn.prepare("SELECT DISTINCT talk_id FROM token_sources UNION SELECT DISTINCT talk_id FROM token_daily").all().map(r => r.talk_id).filter(k => k && k !== '_other' && !isUid(k));
+    if (!old.length) return;
+    const now = new Map(nodes.filter(n => n.uid).map(n => [n.id, n.uid])), gone = old.some(k => !now.has(k)) ? await archivedUids().catch(() => new Map()) : new Map(), map = {};
+    for (const k of old) { const uid = now.get(k) || gone.get(k); if (!uid) continue; map[k] = uid; if (!now.has(k)) put.run(uid, k, k.split('.').pop()); }
+    moveRows(conn, map);
+  }
+
   function buildMatchers(allNodes) {
     return allNodes
       .filter(n => n?.id && n?.dir)
       .map(n => ({
-        id: n.id,
+        id: keyOf(n),
         dirLower: path.resolve(n.dir).toLowerCase(),
         slug: claudeSlug(n.dir),
         cbSlug: codebuddySlug(n.dir),
@@ -648,7 +667,8 @@ export function createTokens({
       await mkdir(path.dirname(dbFile), { recursive: true });
       const conn = openDb();
       const allNodes = (await tree?.nodes?.().catch(() => [])) || [];
-      const matchers = buildMatchers(allNodes);
+      await settleNames(conn, allNodes);
+      const matchers = buildMatchers(allNodes), uidOf = new Map(allNodes.map(n => [n.id, keyOf(n)]));
 
       const existingRows = conn.prepare('SELECT * FROM token_sources').all();
       const existingMap = new Map();
@@ -665,7 +685,8 @@ export function createTokens({
 
       // 1. 先登记 talks.json 里明确归属项目的会话（优先级最高，并先解析路径防重复计数）
       const book = (await talks?.all?.().catch(() => ({}))) || {};
-      for (const [talkId, t] of Object.entries(book)) {
+      for (const [id, t] of Object.entries(book)) {
+        const talkId = uidOf.get(id) || id;
         for (const set of [t?.natives || {}, ...(t?.past || []).map(p => p?.natives || {})]) {
           for (const [agent, native] of Object.entries(set)) {
             if (!ID_RE.test(String(native || ''))) continue;
@@ -947,6 +968,8 @@ export function createTokens({
   }
 
   async function buildSummary(conn, preloadedNodes) {
+    const allNodes = preloadedNodes || (await tree?.nodes?.().catch(() => [])) || [];
+    live = new Map(allNodes.filter(n => n.uid).map(n => [n.uid, n.id]));
     const rows = conn.prepare(`
       SELECT talk_id, agent,
         SUM(input_tokens) AS input_tokens,
@@ -959,7 +982,7 @@ export function createTokens({
       GROUP BY talk_id, agent
     `).all();
 
-    const ownMap = new Map();
+    const ownMap = new Map(), idOf = nameNow(conn);
     const grandTotal = { ...emptyStats(), byAgent: {} };
     for (const r of rows) {
       const part = {
@@ -971,15 +994,15 @@ export function createTokens({
         net: Number(r.input_tokens || 0) + Number(r.output_tokens || 0),
         turns: Number(r.turns || 0),
       };
-      let rec = ownMap.get(r.talk_id);
-      if (!rec) { rec = { ...emptyStats(), byAgent: {} }; ownMap.set(r.talk_id, rec); }
+      const who = idOf(r.talk_id);
+      let rec = ownMap.get(who);
+      if (!rec) { rec = { ...emptyStats(), byAgent: {} }; ownMap.set(who, rec); }
       addInto(rec, part);
-      rec.byAgent[r.agent] = part;
+      addInto(rec.byAgent[r.agent] ||= emptyStats(), part);
       addInto(grandTotal, part);
       addInto(grandTotal.byAgent[r.agent] ||= emptyStats(), part);
     }
 
-    const allNodes = preloadedNodes || (await tree?.nodes?.().catch(() => [])) || [];
     const byId = {};
     for (const n of allNodes) {
       const own = ownMap.get(n.id) || { ...emptyStats(), byAgent: {} };
@@ -1050,28 +1073,32 @@ export function createTokens({
     return true;
   }
 
-  // 对话换了编号：用量跟着走，不当成新来源再数一遍。彻底删掉的对话映射到 _other，总量不变、编号和路径不留
+  // 几段改记到别的名下：先都挪到临时编号再落过去，互换的不串
+  function moveRows(conn, map) {
+    const pairs = Object.entries(map).filter(([a, b]) => a && b && a !== b), ts = now();
+    if (!pairs.length) return;
+    const step = (from, to) => {
+      for (const table of ['token_sources', 'token_claude_msgs']) {
+        conn.prepare(`UPDATE OR REPLACE ${table} SET source_key = ? || substr(source_key, ?) WHERE talk_id = ?`).run(to, [...from].length + 1, from);
+        conn.prepare(`UPDATE ${table} SET talk_id = ? WHERE talk_id = ?`).run(to, from);
+      }
+      const days = conn.prepare('SELECT * FROM token_daily WHERE talk_id = ?').all(from);
+      conn.prepare('DELETE FROM token_daily WHERE talk_id = ?').run(from);
+      for (const d of days) addDailyDelta(conn, d.day, to, d.agent, { input: d.input_tokens, cacheRead: d.cache_read_tokens, cacheWrite: d.cache_write_tokens, output: d.output_tokens, total: d.total_tokens, turns: d.turns }, ts);
+    };
+    conn.exec('BEGIN IMMEDIATE');
+    try { pairs.forEach(([from], i) => step(from, `\u0001${i}`)); pairs.forEach(([, to], i) => step(`\u0001${i}`, to)); conn.exec('COMMIT'); } catch (e) { conn.exec('ROLLBACK'); throw e; }
+  }
+  // 对话换了编号：记的是 uid，不用改；只有没有 uid、还按编号记着的跟着走。彻底删掉的对话映射到 _other，总量不变、编号和路径不留
   async function remap(map) {
     while (scanning) await scanning.catch(() => {});
     const pairs = Object.entries(map || {}).filter(([a, b]) => a && b && a !== b);
     if (!pairs.length || !existsSync(dbFile)) return;
-    const moves = pairs.filter(([, to]) => to !== '_other');
     const wipes = pairs.filter(([, to]) => to === '_other').map(([from]) => from);
     const conn = openDb(), ts = now();
+    moveRows(conn, Object.fromEntries(pairs.filter(([, to]) => to !== '_other')));
     conn.exec('BEGIN IMMEDIATE');
     try {
-      // 先都挪到临时编号再落到新编号：几段互换编号时不串
-      const step = (from, to) => {
-        for (const table of ['token_sources', 'token_claude_msgs']) {
-          conn.prepare(`UPDATE OR REPLACE ${table} SET source_key = ? || substr(source_key, ?) WHERE talk_id = ?`).run(to, [...from].length + 1, from);
-          conn.prepare(`UPDATE ${table} SET talk_id = ? WHERE talk_id = ?`).run(to, from);
-        }
-        const days = conn.prepare('SELECT * FROM token_daily WHERE talk_id = ?').all(from);
-        conn.prepare('DELETE FROM token_daily WHERE talk_id = ?').run(from);
-        for (const d of days) addDailyDelta(conn, d.day, to, d.agent, { input: d.input_tokens, cacheRead: d.cache_read_tokens, cacheWrite: d.cache_write_tokens, output: d.output_tokens, total: d.total_tokens, turns: d.turns }, ts);
-      };
-      moves.forEach(([from], i) => step(from, `\u0001${i}`));
-      moves.forEach(([, to], i) => step(`\u0001${i}`, to));
       if (wipes.length) {
         const upAnon = conn.prepare(`
           INSERT INTO token_sources (source_key, talk_id, agent, native_id, file_path, byte_offset, mtime_ms, file_size, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, total_tokens, turns, updated_at)
@@ -1095,6 +1122,7 @@ export function createTokens({
           for (const s of srcs) {
             upAnon.run(`_other|${s.agent}|_wiped`, s.agent, Number(s.inp || 0), Number(s.cr || 0), Number(s.cw || 0), Number(s.out || 0), Number(s.tot || 0), Number(s.turns || 0), ts);
           }
+          conn.prepare('DELETE FROM token_talks WHERE uid = ? OR id = ?').run(from, from);
           conn.prepare('DELETE FROM token_sources WHERE talk_id = ?').run(from);
           conn.prepare('DELETE FROM token_claude_msgs WHERE talk_id = ?').run(from);
           const days = conn.prepare('SELECT * FROM token_daily WHERE talk_id = ?').all(from);

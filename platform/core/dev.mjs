@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readJson, renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
+import { createUidBook, isUid } from './uid-book.mjs';
 import { platformDrive } from './drive.mjs';
 import { expandRel, isHiddenDir, sizeOf } from './snapshot-plan.mjs';
 import { ARCHIVED, CHAT_MODELS, HISTORY, SETTINGS } from './personal.mjs';
@@ -19,6 +20,7 @@ import { EXPORT_REVIEW, listTests, readDurations, readLive, templateTests, cover
 import { sandboxCsp } from '../lib/csp.mjs';
 import { alive, shellDataDir, spawnShell, strayNetPath } from '../lib/os.mjs';
 import { jsonFrom } from '../lib/agent/agents.mjs';
+import { turnReply } from '../lib/agent/turn-reply.mjs';
 import { matchDirectPick, normalizeOptions, normalizeThread, parseTriage } from '../tabs/dev/triage.js';
 import { homeDir } from '../lib/home.mjs';
 import { releaseStatus } from './release.mjs';
@@ -341,7 +343,7 @@ export function pushError(text) {
 // 「推送远端」怎么看进度、怎么说错（点按钮时和主服务重启后接回来时共用）
 export const pushSpec = { summarize: pushStage, explain: pushError };
 
-export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, chat, buttonJobs, agents = null, talks = null, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
+export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, uids = createUidBook(), chat, buttonJobs, agents = null, talks = null, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
   const pushJob = () => buttonJobs?.state('push') || EMPTY_JOB;
   // 若按钮推送失败之后已经通过命令行等途径成功推上远端（或本地已无未推送提交），不再继续展示过期的失败红条
   const freshPushJob = (job, { unpushedCount = null, pushes = null } = {}) => {
@@ -387,6 +389,9 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     return { id: n.id, name: n.name || n.id, configured: false, builtin: false, command: '', cwd: n.dir || '' };
   }
 
+  // 「在哪做」「谁在做」盘上记 uid。那段归档了的留着 uid 不动（恢复回来接着认），给页面看的当没指定
+  const TODO_IDS = { fields: ['target', 'runBy'] }, todoIo = uids.io(TODO_IDS);
+  const shown = items => items.map(it => { const x = { ...it }; for (const k of TODO_IDS.fields) if (isUid(x[k])) delete x[k]; return x; });
   async function resolveTodoTarget(id = '') {
     if (!id || id === 'catbox') return { id: 'catbox', name: '猫窝', dir: catboxDir, file: todoFile };
     const nodes = (await tree?.nodes?.().catch(() => [])) || [];
@@ -398,14 +403,14 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   async function readTodos(id = '') {
     const t = await resolveTodoTarget(id);
     if (!t) return [];
-    const book = await readJson(t.file, { items: [] });
-    return todoList(todoItemsOf(book) || []);
+    const book = await todoIo.read(t.file, { items: [] });
+    return shown(todoList(todoItemsOf(book) || []));
   }
 
   // 要改、要写回的读法：文件在但读不懂（手改坏了）就停下，不拿新的一条盖掉原来全部的待办（连带把它们的图当没人用删掉）
   const REMOVED_MAX = 20, REMOVED_MS = 24 * 3600e3;
   async function readRemoved(t) {
-    const book = await readJson(t.file, null).catch(() => null);
+    const book = await todoIo.read(t.file, null).catch(() => null);
     return (Array.isArray(book?.removed) ? book.removed : []).filter(x => x?.id && x.text && now() - (Number(x.removedAt) || 0) < REMOVED_MS).slice(0, REMOVED_MAX);
   }
   async function readTodosToWrite(t) {
@@ -414,7 +419,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     if (!raw.trim()) return [];
     let book = null; try { book = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { /* 下面报 */ }
     if (!todoItemsOf(book)) throw new Error('这段对话的待办文件坏了，先修好再改');
-    return todoList(todoItemsOf(book));
+    return todoList(todoItemsOf(await uids.decode(book, TODO_IDS)));
   }
 
   // 这一层看得到的待办：记在本级和各下级的，加上记在别处、但选了交给这里（target）的
@@ -430,8 +435,8 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       seenFiles.add(key);
       // 读不懂的（手改坏了）报出名字，页面上说一声，不当成没有待办
       if ((isRoot || inScope(id)) && await todosBroken(file)) broken.push({ id, name });
-      const book = await readJson(file, { items: [] });
-      for (const it of todoList(todoItemsOf(book) || []).filter(only)) {
+      const book = await todoIo.read(file, { items: [] });
+      for (const it of shown(todoList(todoItemsOf(book) || [])).filter(only)) {
         const tkey = `${id}:${it.id}`;
         const thinking = triageThinking.get(tkey);
         const thinkError = triageErrors.get(tkey);
@@ -583,7 +588,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           if (it.kind === 'triage') throw Object.assign(new Error('这条待议需要先拍板，才能开始执行'), { status: 400 });
           // Agent 自己开工时标的：带 from 就记下是哪段对话在做，没带的照选定的执行对话算
           const by = from && await resolveTodoTarget(from) ? from : it.target && await resolveTodoTarget(it.target) ? it.target : id;
-          if (it.status === 'doing' && it.runBy && it.runBy !== by) throw Object.assign(new Error(`这条待办已经在「${it.runBy}」里做了`), { status: 409 });
+          if (it.status === 'doing' && it.runBy && !isUid(it.runBy) && it.runBy !== by) throw Object.assign(new Error(`这条待办已经在「${it.runBy}」里做了`), { status: 409 });
           it.status = 'doing';
           it.done = false;
           it.startedAt = now(); it.runBy = by; delete it.waitingAt; delete it.waitUntil; delete it.waitTimes; delete it.kind; delete it.options;
@@ -636,17 +641,17 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         const nodes = (await tree?.nodes?.().catch(() => [])) || [];
         for (const n of nodes) if (n?.id && n.id !== 'catbox' && !n.missing && n.dir) targets.push({ id: n.id, file: path.join(n.dir, '.catbox', 'todos.json'), dir: n.dir });
         for (const tg of targets) {
-          const book = await readJson(tg.file, { items: [] }), cur = todoItemsOf(book);
+          const book = await todoIo.read(tg.file, { items: [] }), cur = todoItemsOf(book);
           if (!cur?.length) continue;
           const next = todoList(cur).filter(x => x.status !== 'done');
           const keep = await readRemoved(tg);
-          if (next.length !== cur.length) { await writeJson(tg.file, keep.length ? { items: next, removed: keep } : { items: next }); if (tg.dir) await sweepAssets(tg.dir, [...next, ...keep]); }
+          if (next.length !== cur.length) { await todoIo.write(tg.file, keep.length ? { items: next, removed: keep } : { items: next }); if (tg.dir) await sweepAssets(tg.dir, [...next, ...keep]); }
         }
         return readAllTodos();
       }
       for (let i = items.length - 1; i >= 0; i--) if (items[i].status === 'done') items.splice(i, 1);
     }
-    await writeJson(t.file, removed.length ? { items, removed } : { items });
+    await todoIo.write(t.file, removed.length ? { items, removed } : { items });
     if (act === 'remove' || act === 'clearDone' || act === 'edit') await sweepAssets(t.dir, [...items, ...removed]);
     return items;
   }
@@ -742,7 +747,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         if (nextOpts.length) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } clearProblem(it); it.options = nextOpts; }
       }
       const removed = await readRemoved(t);
-      await writeJson(t.file, removed.length ? { items, removed } : { items });
+      await todoIo.write(t.file, removed.length ? { items, removed } : { items });
       return { status: 200, id, decided, reply, item: it, todos: items };
     });
   }
@@ -795,15 +800,11 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           chat.term('agent/snapshot', { id: sessionId }).catch(() => null),
         ]);
         const snap = snapR?.ok ? await snapR.json().catch(() => null) : null;
-        const list = Array.isArray(snap?.items) ? snap.items : [];
-        const idx = list.map(x => x?.k === 'me' && String(x.text || '').startsWith(mark)).lastIndexOf(true);
-        if (idx >= 0) {
+        const got = turnReply(snap?.items, mark);
+        if (got.found) {
           if (!seenAt) seenAt = now();
-          const nextMe = list.findIndex((x, i) => i > idx && x?.k === 'me');
-          const after = nextMe >= 0 ? list.slice(idx + 1, nextMe) : list.slice(idx + 1);
-          const aiText = after.filter(x => x?.k === 'ai' && x.text).map(x => String(x.text).trim()).filter(Boolean).pop() || '';
-          if (aiText) lastReply = aiText;
-          if (nextMe >= 0) break;   // 下一条用户消息已进入，本轮必已结束，不再等下一轮或串取下一轮回复
+          if (got.reply) lastReply = got.reply;
+          if (got.ended && (lastReply || got.next)) break;   // 这一轮完了，后面的话不是答这一句的
           if ((phase === 'done' || phase === 'idle') && (lastReply || now() - seenAt >= graceMs)) break;
           if (phase === 'ask') { failReason = '选定的对话正在等你回答，先处理完或换一个对话'; break; }
           if (phase === 'error' || phase === 'gone') { if (!lastReply) failReason = '选定的对话出错或已关闭，未收到回应'; break; }
@@ -838,7 +839,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const had = items.find(x => x.problem?.title === name && x.status === 'todo');
     const it = normalizeTodo({ id: had?.id || `t_${randomBytes(4).toString('hex')}`, text: body, status: 'todo', kind: 'triage', at: now(), options: problemOptions(), problem: { title: name, times: (had?.problem.times || 0) + 1, ...(ask ? { ask } : {}) }, ...(had?.target ? { target: had.target } : {}), ...(had?.thread ? { thread: had.thread } : {}) });
     const removed = await readRemoved(t), next = [it, ...items.filter(x => x !== had)];
-    await writeJson(t.file, removed.length ? { items: next, removed } : { items: next });
+    await todoIo.write(t.file, removed.length ? { items: next, removed } : { items: next });
     events?.emit('todos', { id });
     return true;
   });
@@ -901,7 +902,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           clearProblem(it); delete it.kind; delete it.thread;
           if (direct.key !== 'A') Object.assign(it, { status: 'done', done: true, doneAt: now() });
           const removed = await readRemoved(t);
-          await writeJson(t.file, removed.length ? { items, removed } : { items });
+          await todoIo.write(t.file, removed.length ? { items, removed } : { items });
           return { status: 200, done: true, decided: true, reply: '', item: it, todos: items, run: direct.key === 'A' };
         }
         // 等别人处理到期的：丢弃、再等当场照办，不另记一条待办
@@ -912,7 +913,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           else Object.assign(it, { status: 'done', done: true, doneAt: now() });
           delete it.overdue;
           const removed = await readRemoved(t);
-          await writeJson(t.file, removed.length ? { items, removed } : { items });
+          await todoIo.write(t.file, removed.length ? { items, removed } : { items });
           return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
         }
         if (direct) {
@@ -926,13 +927,13 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
           delete it.options;
           if (direct.done) Object.assign(it, { status: 'done', done: true, doneAt: now() });   // 选了就算了结的（不处理这类）
           const removed = await readRemoved(t);
-          await writeJson(t.file, removed.length ? { items, removed } : { items });
+          await todoIo.write(t.file, removed.length ? { items, removed } : { items });
           return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
         }
         it.kind = 'triage';
         it.thread = normalizeThread([...(it.thread || []), { role: 'user', text, at: now() }]);
         const removed = await readRemoved(t);
-        await writeJson(t.file, removed.length ? { items, removed } : { items });
+        await todoIo.write(t.file, removed.length ? { items, removed } : { items });
         return {
           status: 200,
           done: false,
@@ -1020,7 +1021,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         // runBy：发给哪段对话去做（待办页在执行中那行写出来）
         for (const it of chosen) { it.status = 'doing'; it.done = false; it.startedAt = ts; it.runBy = it.target && await resolveTodoTarget(it.target) ? it.target : id; }
         const removed = await readRemoved(t);
-        await writeJson(t.file, removed.length ? { items, removed } : { items });
+        await todoIo.write(t.file, removed.length ? { items, removed } : { items });
       }
       return { items, chosen };
     });
@@ -1037,7 +1038,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         // 一条都找不着（这段对话中途归档、移走了）：不写，免得在旧位置又建出一个目录
         if (!back.length) return cur;
         const removed = await readRemoved(t);
-        await writeJson(t.file, removed.length ? { items: cur, removed } : { items: cur });
+        await todoIo.write(t.file, removed.length ? { items: cur, removed } : { items: cur });
         return cur;
       });
       events?.emit('todos', { id });
@@ -2021,7 +2022,9 @@ try {
     const marker = kind === 'settings' ? 'SETTINGS' : kind.toUpperCase();
     const stack = clean(detail);
     const line = `${new Date(now()).toISOString()} ${marker} [${clean(project)}] [${clean(source) || '界面'}] ${clean(message)}${stack ? `\n    ${/^at\s/.test(stack) ? '' : 'at '}${stack}` : ''}\n`;
-    const file = path.join(home, 'logs', `${project}.ui.log`);
+    // 文件名用 uid（新建同名的不接着写旧的），每行里写着编号
+    const uid = id && id !== 'catbox' ? await Promise.resolve(tree.uidFor?.(String(id))).catch(() => '') : '';
+    const file = path.join(home, 'logs', `${uid || project}.ui.log`);
     await mkdir(path.dirname(file), { recursive: true });
     if (((await stat(file).catch(() => null))?.size || 0) > UI_LOG_MAX) await renameRetry(file, `${file}.1`).catch(() => {});
     await appendFile(file, line, 'utf8');
@@ -2263,7 +2266,7 @@ try {
       if (!chat) { send(502, { error: '对话服务没起来' }); return true; }
       const ensured = await chat.ensure('catbox').catch(e => ({ ok: false, error: e.message }));
       if (!ensured?.ok) { send(502, { error: ensured?.error || '对话打不开' }); return true; }
-      const text = '【更改设置】用户点了「设置 › 代码仓库 › 更改」，要换或配代码仓库。先看 CatBox 根目录现在的 git remote。代码仓库不是备份（每小时快照已经带着程序和 .git），只在要多台电脑同步、或者自己改了平台、模板、技能想存到网上时才配。origin 还指着别人的公开仓库（推不上去）的，建议：在 GitHub 上建一个自己的私有仓库，把它设成 origin，原来的公开仓库改名成 upstream，以后从 upstream 拉更新、往 origin 推自己的改动。用简短的中文问用户想怎么配，再帮着配好；推送前要用户当次同意。';
+      const text = '【更改设置】用户点了「设置 › 代码仓库 › 更改」，要换或配代码仓库。先看 CatBox 根目录现在的 git remote。代码仓库不是备份（每小时快照已经带着程序和 .git），只在要多台电脑同步、或者自己改了平台、模板、技能想存到网上时才配。origin 还指着别人的公开仓库（推不上去）的，建议：在 GitHub 上建一个自己的私有仓库，把它设成 origin，原来的公开仓库改名成 upstream，以后从 upstream 拉更新、往 origin 推自己的改动。照界面的语言简短地问用户想怎么配，再帮着配好；推送前要用户当次同意。';
       const sent = await chat.term('agent/send', { method: 'POST', id: 'catbox', body: { text } }).catch(e => ({ ok: false, error: e.message }));
       if (!sent?.ok) { send(502, { error: sent?.error || '发送到对话失败' }); return true; }
       send(200, { ok: true, kind });
@@ -2280,7 +2283,7 @@ try {
       const t = await resolveTodoTarget(n.id);
       if (!t || n.missing || seen.has(t.file)) continue;
       seen.add(t.file);
-      const book = await readJson(t.file, null).catch(() => null), items = todoList(todoItemsOf(book) || []);
+      const book = await todoIo.read(t.file, null).catch(() => null), items = todoList(todoItemsOf(book) || []);
       // 手写的没记时间：从现在起算
       const blank = items.filter(x => x.status === 'waiting' && !x.waitingAt);
       for (const x of blank) { x.waitingAt = now(); x.waitUntil = now() + WAIT_DAYS * DAY; }
@@ -2293,7 +2296,7 @@ try {
         count++;
       }
       const removed = await readRemoved(t);
-      await writeJson(t.file, removed.length ? { items, removed } : { items });
+      await todoIo.write(t.file, removed.length ? { items, removed } : { items });
       events?.emit('todos', { id: t.id });
     }
     return count;
@@ -2306,11 +2309,11 @@ try {
       const t = await resolveTodoTarget(n.id);
       if (!t || n.missing || seen.has(t.file)) continue;
       seen.add(t.file);
-      const book = await readJson(t.file, null).catch(() => null);
+      const book = await todoIo.read(t.file, null).catch(() => null);
       const lists = [todoItemsOf(book), book?.removed].filter(Array.isArray);
       let hit = false;
       for (const it of lists.flat()) for (const k of ['target', 'runBy']) if (map[it?.[k]]) { it[k] = map[it[k]]; hit = true; }
-      if (hit) await writeJson(t.file, book);
+      if (hit) await todoIo.write(t.file, book);
     }
   });
 

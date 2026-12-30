@@ -72,3 +72,32 @@ test('左栏：下级对话有模板图标、和一级一样大，分组挂角�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('手机：点左栏一级对话，图标在翻到的中栏顶上动一遍；左栏自己不动，下级、开着页面自己打开的都不动；电脑上中栏不动', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-headicon-')), home = path.join(top, 'home'), a = path.join(top, 'a');
+  const chat = async (dir, j) => { await mkdir(path.join(dir, '.catbox'), { recursive: true }); await writeFile(path.join(dir, '.catbox', 'chat.json'), JSON.stringify(j)); };
+  await chat(a, { id: 'a', name: '甲' }); await chat(path.join(a, 'b'), { id: 'b', name: '乙' });
+  await mkdir(home, { recursive: true }); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'a', dir: a }]));
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  try {
+    for (const phone of [true, false]) {
+      const page = await browser.newPage(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+      try {
+        await page.route('**/term/**', r => r.fulfill({ contentType: 'text/html', body: '<p>话</p>' }));
+        // 动作很短：从头记下哪里动过，不去赶它正在动的那一刻
+        await page.addInitScript(() => { window.__moved = []; document.addEventListener('animationstart', e => { const at = e.target.closest?.('.hicon') ? 'head' : e.target.closest?.('.node .picon, .home .logo') ? 'left' : ''; if (at) window.__moved.push(`${at}:${e.animationName}`); }, true); });
+        await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+        await page.waitForSelector('.node[data-id="a"]', { state: 'attached' });
+        await page.waitForSelector('#where .hicon .lpart img');   // 猫窝的标志：分层的
+        const go = async sel => { if (phone) await page.click('#mtop [data-pane="left"]'); await page.evaluate(() => { window.__moved = []; }); await page.click(sel); await page.waitForFunction(s => document.querySelector(s)?.closest('.node, .home')?.getAttribute('aria-current') === 'true', sel); };
+        const done = () => page.waitForFunction(() => window.__moved.length > 0, null, { timeout: 5000 }).then(() => page.evaluate(() => window.__moved));
+        if (!phone) { await go('.node[data-id="a"] .name'); assert.ok((await done()).every(x => x.startsWith('left:'))); assert.equal(await page.$('.hicon.picked'), null); continue; }
+        assert.deepEqual(await page.evaluate(() => window.__moved), [], '一打开不动');
+        await go('.node[data-id="a.b"] .name'); assert.equal(await page.$('.hicon.picked'), null, '下级不动');
+        await go('.node[data-id="a"] .name'); assert.deepEqual(await done(), ['head:wobble']);
+        await go('#home'); assert.deepEqual(await done(), ['head:shake'], '猫窝：猫头摇一下');
+      } finally { await page.close(); }
+    }
+  } finally { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});

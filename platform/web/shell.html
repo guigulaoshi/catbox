@@ -22,7 +22,7 @@
 <!-- 三栏：左边项目树，中间这个项目的那段对话（对话页在对话服务那边，/term/chat），右边这个项目的界面、文件、服务。
      窄屏（手机）采用统一布局：顶部三主 Tab（项目 / 对话 / 界面）+ 左右滑动同步；右侧功能 UI 页签统一固定在底部 Tab 栏。 -->
 <div id="hostmenu" class="menu hostmenu" role="menu" aria-label="换电脑" hidden></div>
-<div id="menu" class="menu" role="menu" hidden><button id="new" type="button" role="menuitem">新建</button><button id="foldkids" type="button" role="menuitem">收起下级</button><button id="pin" type="button" role="menuitem">置顶</button><button id="loc-toggle" type="button" role="menuitem">位置共享：关</button><button id="rename" type="button" role="menuitem">改名</button><button id="drop" type="button" role="menuitem">归档</button></div>
+<div id="menu" class="menu" role="menu" hidden><button id="new" type="button" role="menuitem">新建</button><button id="foldkids" type="button" role="menuitem">收起下级</button><button id="pin" type="button" role="menuitem">置顶</button><button id="rename" type="button" role="menuitem">改名</button><button id="drop" type="button" role="menuitem">归档</button></div>
 <header id="mtop" class="mtop" aria-label="导航">
   <nav class="mtop-tabs" role="tablist" aria-label="主视图">
     <button type="button" role="tab" data-pane="left" aria-selected="false"><span>列表</span><span id="navbadge" class="navbadge" hidden></span></button>
@@ -31,7 +31,7 @@
   </nav>
   <button id="hostbtn" class="hostbtn" type="button" aria-haspopup="menu" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg><span id="hostname" translate="no"></span></button>
   <button id="mtop-full" class="mtop-full" type="button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-  <button id="mtop-refresh" class="mtop-refresh" type="button" aria-label="刷新"><svg class="reficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.52 14.74A8 8 0 1 1 16 5.07"/><path d="M11.65 6.23L16 5.07L14.84 .72"/></svg><svg class="officon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18h9a4 4 0 0 0 .9-7.9A6 6 0 0 0 6.6 9 4.5 4.5 0 0 0 8 18Z"/><path d="M3 3l18 18"/></svg></button>
+  <button id="mtop-refresh" data-spins class="mtop-refresh" type="button" aria-label="刷新"><svg class="reficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.52 14.74A8 8 0 1 1 16 5.07"/><path d="M11.65 6.23L16 5.07L14.84 .72"/></svg><svg class="officon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18h9a4 4 0 0 0 .9-7.9A6 6 0 0 0 6.6 9 4.5 4.5 0 0 0 8 18Z"/><path d="M3 3l18 18"/></svg></button>
 </header>
 <div id="offbar" class="offbar" role="status" hidden>
   <button id="offbar-main" class="offbar-main" type="button" aria-expanded="false"><svg class="offbar-cloud" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18h9a4 4 0 0 0 .9-7.9A6 6 0 0 0 6.6 9 4.5 4.5 0 0 0 8 18Z"/><path d="M3 3l18 18"/></svg><svg class="offbar-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span id="offbar-text"></span></button>
@@ -41,6 +41,7 @@
   <nav id="left" class="pane left" aria-label="列表">
     <div class="grip"><span class="paws" aria-hidden="true"></span><button id="home" class="home" type="button"><span class="logo" aria-hidden="true"><img src="/logo-box.png" alt=""><span class="lhead"><img src="/logo-head.png" alt=""></span></span><span class="hname"></span><span class="dot"></span></button><button id="homecaret" class="caret" type="button" aria-label="收起下级" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><button id="leftback" class="icon nav" type="button" aria-label="对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div>
     <div id="tree" class="tree"><div class="cb-loading"></div></div>
+    <div id="lefttip" class="lefttip" role="status" hidden></div>
     <div class="leftsearch" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="treeq" type="search" placeholder="搜对话" aria-label="搜对话" autocomplete="off" spellcheck="false" enterkeyhint="search"><button id="treeq-x" type="button" aria-label="清空" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="leftfoot"><button id="recycle" class="recycle" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><span>归档</span><small id="recycle-n" hidden></small></button></div>
   </nav>
@@ -54,7 +55,7 @@
   <section id="right" class="pane right" aria-label="页面">
     <div id="tabs" class="tabs" role="tablist"></div>
     <button id="desk-full" class="dfull" type="button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-    <button id="desk-refresh" class="drefresh" type="button" aria-label="刷新" title="刷新"><svg class="reficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.52 14.74A8 8 0 1 1 16 5.07"/><path d="M11.65 6.23L16 5.07L14.84 .72"/></svg><svg class="officon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18h9a4 4 0 0 0 .9-7.9A6 6 0 0 0 6.6 9 4.5 4.5 0 0 0 8 18Z"/><path d="M3 3l18 18"/></svg><span class="utext">有更新</span><span class="otext">离线</span></button>
+    <button id="desk-refresh" data-spins class="drefresh" type="button" aria-label="刷新" title="刷新"><svg class="reficon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.52 14.74A8 8 0 1 1 16 5.07"/><path d="M11.65 6.23L16 5.07L14.84 .72"/></svg><svg class="officon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 18h9a4 4 0 0 0 .9-7.9A6 6 0 0 0 6.6 9 4.5 4.5 0 0 0 8 18Z"/><path d="M3 3l18 18"/></svg><span class="utext">有更新</span><span class="otext">离线</span></button>
     <div id="views" class="stack"></div>
   </section>
 </main>

@@ -45,6 +45,16 @@
         <div class="gen-label"><h2>反馈问题</h2></div>
         <div class="gen-ctrl"><button id="feedback-open" type="button" class="pickbtn">填写</button></div>
       </section>
+      <section class="gen-row">
+        <div class="gen-label"><h2>提示提交问题</h2></div>
+        <div class="gen-ctrl"><input id="issuecard" type="checkbox" class="toggle" aria-label="提示提交问题"></div>
+      </section>
+      <section id="sec-addons" class="gen-row addons">
+        <div class="gen-label"><h2>模板和技能</h2></div>
+        <form id="addon-form" class="addon-form"><input id="addon-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="GitHub 链接" aria-label="GitHub 链接"><button id="addon-add" type="submit" class="pickbtn">安装</button></form>
+        <div class="addon-note">别人做的，非官方，风险自负</div>
+        <div id="addon-list" class="addon-list"><div class="cb-loading"></div></div>
+      </section>
       <section id="sec-relaunch" class="gen-row gen-actions" aria-label="重启" hidden>
         <button id="relaunch" type="button" class="pickbtn" title="让电脑上的猫窝 App 退出再自动打开，服务全部重起">重启猫窝</button>
         <button id="relaunch-svc" type="button" class="pickbtn" title="电脑上的猫窝服务全部停掉再起来，App 不动">重启服务</button>
@@ -83,7 +93,7 @@
     <section><h2>生图模型</h2><div id="image-models" class="agents"></div></section>
   </div>
   <div id="pane-data" class="pane" hidden>
-    <div id="bk-head" class="bk-head"><div class="cb-loading inline"></div></div>
+    <div id="bk-head" class="bk-head"><div class="cb-loading"></div></div>
     <div id="bk-stats" class="bk-stats"></div>
     <section id="bk-trend" class="bk-chart" hidden></section>
     <section id="bk-adds" class="bk-chart" hidden></section>
@@ -96,7 +106,7 @@
     <section id="sec-hosts" hidden><div class="sec-head"><h2>电脑</h2><span id="host-acts" class="sec-acts"></span></div><div id="hosts" class="int-list"><div class="cb-loading"></div></div></section>
     <section id="sec-web"><div class="sec-head"><h2>网页版</h2><span id="web-acts" class="sec-acts"></span></div><div id="web-access" class="int-list"><div class="cb-loading"></div></div></section>
     <section id="sec-devices"><div class="sec-head"><h2>设备</h2><span id="device-acts" class="sec-acts"></span></div><div id="devices" class="int-list"><div class="cb-loading"></div></div></section>
-    <section><h2>备份与仓库</h2><div id="integrations" class="int-list"></div></section>
+    <section id="sec-backup"><h2>备份与仓库</h2><div id="integrations" class="int-list"></div></section>
     <section><h2>账号</h2><div id="connections" class="int-list"></div></section>
   </div>
 </main>

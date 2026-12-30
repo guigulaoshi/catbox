@@ -171,6 +171,7 @@ test('对话流系统 note（重启打断、续接、低版本 CLI、切换与�
   vm.runInNewContext(src, { window: win, location: win.location, document: doc, URLSearchParams, MutationObserver: class { observe() {} }, Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 } });
 
   const cases = [
+    ['归档时停下了，这一轮没做完', 'Archived mid-reply; this turn wasn’t finished'],
     ['对话服务停了，这一轮被打断', 'Chat service stopped; this turn was interrupted'],
     ['上次退出时这一轮被打断了，接着做', 'The previous turn was interrupted on exit; continuing'],
     ['Claude 命令行是 1.0.0，比 CatBox 测过的 2.1.337 旧，出问题先升级', 'Claude CLI is 1.0.0, older than 2.1.337 tested with CatBox — upgrade first if issues occur'],

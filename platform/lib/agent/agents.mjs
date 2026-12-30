@@ -133,7 +133,8 @@ export function claudeDefaultModel(file = path.join(claudeDir(), 'settings.json'
 function claudeModel(model, context, base) {
   const plain = safe(String(base || '').replace(/\[1m\]$/, '')), big = context === '1m' || (!context && /\[1m\]$/.test(String(base || '')));
   const name = model || (context ? plain : '');
-  return name ? (big ? `'${name}[1m]'` : name) : '';
+  // haiku 本来就是 100 万，没有 [1m] 这个写法：开着换时命令行会报错
+  return name ? (big && !/haiku/i.test(name) ? `'${name}[1m]'` : name) : '';
 }
 // 上下文窗口：设置里一个通用值（cfg.window，单位 token，0 是各家默认），每家照自己能用的最多截断。
 // Claude：超过 20 万用 [1m] 模型，--autocompact 定装到多少压缩（最少 10 万、最多 100 万）；
@@ -210,7 +211,7 @@ export function shellOf(agent, tune, base) {
 const MAX_OUTPUT = 2e6;   // Agent 的输出最多收这么多字，再多就不收了（防止失控的命令把内存占满）
 
 // 跑一次：回它的标准输出。超时就杀掉；找不到命令、退出码不是 0 都算失败（带上它标准错误的最后一段）。
-export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpdir() } = {}) {
+export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpdir(), env: extra = {} } = {}) {
   return new Promise((resolve, reject) => {
     let argv;
     try { argv = splitCommand(String(command || '').trim()); } catch (e) { return reject(e); }
@@ -218,7 +219,7 @@ export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpd
     const inline = argv.some(a => a.includes('{prompt}'));
     argv = argv.map(a => a.split('{prompt}').join(prompt));
     // 跟对话起 Agent 用同一份环境：会话变量不带，有订阅登录时不带按量计费的那些
-    const env = agentEnv();
+    const env = agentEnv(process.env, extra);
     let job;
     // 工作目录不在，spawn 会误报成找不到命令
     try { mkdirSync(cwd, { recursive: true }); job = spawnCommand(argv[0], argv.slice(1), { env, cwd, stdio: ['pipe', 'pipe', 'pipe'], group: true }); } catch (e) { return reject(e); }
@@ -434,11 +435,12 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
   // 这个 Agent 能选的模型（{ id, name, efforts }，efforts 空的是这个模型不能选强度）和强度
   const choices = async id => { const t = (await tunes())[id]; return t ? { models: (t.models || []).map(m => (typeof m === 'string' ? { id: m, name: m, efforts: t.efforts } : m)), efforts: t.efforts } : { models: [], efforts: [] }; };
   // 有哪些 Agent（编号、名字），剪辑页每段对话的下拉框用
+  const askFirst = async () => !!(await read()).askBeforeAct;
   const names = async () => listOf(await read()).map(a => ({ id: a.id, name: a.name || a.id, builtin: a.builtin }));
   // 这一家的会员哪天到期（没填是空）
   const hiddenModels = async () => { const cfg = await read(); return Array.isArray(cfg.hiddenModels) ? cfg.hiddenModels : []; };
   const onLimit = async () => onLimitOf(await read());
   const autoCheck = async () => (await read()).autoCheck === true;
   const refreshModels = () => { finding = null; lastFound = {}; };
-  return { ask, first, legacy, legacyDone, image, handle, shell, names, choices, save, hiddenModels, onLimit, autoCheck, refreshModels };
+  return { ask, first, legacy, legacyDone, image, handle, shell, names, askFirst, choices, save, hiddenModels, onLimit, autoCheck, refreshModels };
 }

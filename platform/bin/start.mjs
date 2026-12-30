@@ -19,6 +19,7 @@ import { homeTag } from '../lib/home-tag.mjs';
 import { foreign, ownPids } from '../lib/own-port.mjs';
 import { busySessions, otherInstance, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
 import { homeDir, homeProblem } from '../lib/home.mjs';
+import { noteRestartWait } from '../core/restart-waits.mjs';
 import { askDesk } from '../lib/start-desk.mjs';
 import { askChatQuit } from '../core/down-plan.mjs';
 import { readInstanceEnv, writeInstanceEnv } from '../lib/instance-env.mjs';
@@ -146,7 +147,12 @@ if (cmd === 'all') {
     if (busy.length && (flag === '--wait' || process.argv[2] === 'fresh')) {
       await leaveTree();   // 等的就是调这条命令的这一轮干完：在树里等会互相等死
       console.error(`等待运行中的对话结束：${busy.join('、')}`);
-      for (const until = Date.now() + 600e3; busy.length && Date.now() < until;) { await sleep(2000); busy = await busySessions({ home, port, self }); }
+      const note = noteRestartWait({ home, chat: self });
+      // 界面上写在等谁；认不出名字的（无痕、问不到）写「别的对话」
+      const list = await fetch(`http://127.0.0.1:${port}/api/chat/list`, { signal: AbortSignal.timeout(3000) }).then(r => r.json()).catch(() => null);
+      const names = new Map((list?.chats || []).map(c => [c.id, c.name]));
+      for (const until = Date.now() + 600e3; busy.length && Date.now() < until;) { note.set([...new Set(busy.map(id => names.get(id) || '别的对话'))]); await sleep(2000); busy = await busySessions({ home, port, self }); }
+      note.end();
     }
     if (busy.length) { console.error(`以下对话正在运行或在后台等着，暂不重启对话服务（加 --wait 等待空闲再重启，或 --force 强制重启）：${busy.join('、')}`); process.exit(1); }
   }

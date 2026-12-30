@@ -1,4 +1,5 @@
-// 设置：整个平台浅色还是深色、界面中文还是英文。存在个人数据目录 theme.json（{ mode: 'light' | 'dark', lang: 'zh' | 'en' }，没存过皮肤就跟系统）。
+// 设置：整个平台浅色还是深色、界面中文还是英文。存在个人数据目录 theme.json（{ mode: 'light' | 'dark', lang: 'zh' | 'en', issueCard?: false }，没存过皮肤就跟系统）。
+// issueCard：要不要出「提交问题」的卡片，没写就是要；关掉以后对话页不显示（样式里藏起来，以前的回复也一样），开场说明不再叫 Agent 附。
 // 语言：装的时候 Agent 照用户说话的语言跑 setup.mjs --lang 写进来；没写过的全新安装，第一次有浏览器来取 /i18n.js 时按它的
 // Accept-Language 定（中文系用中文，其余用英文）并记下来，之后自媒体这类服务读 /api/theme 也一致；已有 theme.json 却没写语言的（老安装）照旧是中文。
 // GET /theme.css 按它出一份样式：外壳、对话页、平台自带的页面在自己的样式后面引。
@@ -16,20 +17,24 @@ const SETS = {
 };
 const modeOf = t => (t && (t.mode === 'light' || t.mode === 'dark') ? t.mode : '');
 const langOf = t => (t?.lang === 'en' ? 'en' : 'zh');
+// 出不出「提交问题」的卡片
+export const issueCardOn = t => t?.issueCard !== false;
+const viewOf = t => ({ mode: modeOf(t), lang: langOf(t), ...(issueCardOn(t) ? {} : { issueCard: false }) });
 // 浏览器想要的语言：排第一个的是中文系就中文，别的都英文；没带就不算
 export const browserLang = accept => { const first = String(accept || '').split(',')[0].trim().toLowerCase(); return first ? (first.startsWith('zh') ? 'zh' : 'en') : ''; };
 
 // 按下去当场看得出点上了：平台自带的页面都引这份样式
 const PRESSED = ':where(button, summary, [role="button"]):active:not(:disabled) { opacity: .55; }\n';
+const NO_ISSUE = '.issuecard, .issueraw { display: none !important; }\n';
 export function themeCss(t) {
-  const mode = modeOf(t);
-  if (!mode) return PRESSED;
+  const mode = modeOf(t), always = PRESSED + (issueCardOn(t) ? '' : NO_ISSUE);
+  if (!mode) return always;
   const vars = Object.entries(SETS[mode]).map(([k, v]) => `--${k}: ${v};`).join(' ');
   return [
     `:root, :root[data-mode=dark] { color-scheme: ${mode}; ${vars} }`,
     `@media (prefers-color-scheme: dark) { :root { ${vars} } }`,
     `@media (prefers-color-scheme: light) { :root { ${vars} } }`,
-  ].join('\n') + '\n' + PRESSED;
+  ].join('\n') + '\n' + always;
 }
 
 // 模板（template.json）和猫窝（catbox.json）自带的英文：en.name / en.description / en.tabs.<页编号>.{name,description} / en.words（中文 → 英文），
@@ -84,15 +89,16 @@ export function createTheme({ dataDir, root, templatesDir = '', events = null, o
       res.end(`window.CATBOX_LANG = ${JSON.stringify(langOf(t))};\nwindow.CATBOX_WORDS = ${JSON.stringify(words)};\n${code}`);
       return true;
     }
-    if (req.method === 'GET' && p === '/api/theme') { const t = await readJson(file, null); send(200, { mode: modeOf(t), lang: langOf(t) }); return true; }
+    if (req.method === 'GET' && p === '/api/theme') { const t = await readJson(file, null); send(200, viewOf(t)); return true; }
     if (req.method === 'POST' && p === '/api/theme') {
       const got = (await body()) || {};
       const { next, changed, relang } = await inLine(async () => {
         // 用户显式修改皮肤或语言时，若原 theme.json 已损坏则回退默认并允许自愈覆写
         const old = (await readJson(file, null)) || {};
-        const n = { mode: 'mode' in got ? modeOf(got) : modeOf(old), lang: 'lang' in got ? langOf(got) : langOf(old) };
-        await writeJson(file, { ...(n.mode ? { mode: n.mode } : {}), lang: n.lang });
-        return { next: n, changed: n.mode !== modeOf(old) || n.lang !== langOf(old), relang: n.lang !== langOf(old) };
+        const n = { mode: 'mode' in got ? modeOf(got) : modeOf(old), lang: 'lang' in got ? langOf(got) : langOf(old), ...(issueCardOn('issueCard' in got ? got : old) ? {} : { issueCard: false }) };
+        const { mode, ...rest } = n;
+        await writeJson(file, mode ? n : rest);
+        return { next: n, changed: n.mode !== modeOf(old) || n.lang !== langOf(old) || issueCardOn(n) !== issueCardOn(old), relang: n.lang !== langOf(old) };
       });
       // 别的设备（手机、另一个窗口）上开着的外壳跟着换：真变了才发
       if (changed) events?.emit('theme', next);

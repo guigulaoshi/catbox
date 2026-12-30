@@ -1,7 +1,7 @@
 // Agent 对话的宿主：住在终端服务那个进程里（它由应用带起来，Agent 操作电脑的权限算在应用头上），和终端会话并排。
 // 一条（剪辑页左栏的一条，以后是任何应用里的一段对话）要么是对话、要么是终端，记在运行目录 agent-modes.json；默认对话。
 // 接口：/api/agent/stream（SSE，先给整份、再给一条条改动）、/api/agent/snapshot（整段）、/api/agent/send、/api/agent/answer、/api/agent/stop。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { realpath, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,8 @@ import { createSession, DRIVERS, FILL } from './session.mjs';
 import { agentEnv } from './proc.mjs';
 import { ensureOllama, LOCAL_AGENTS, LOCAL_IDLE_MS, unloadOllama } from './local.mjs';
 import { createArchive } from './archive.mjs';
+import { createChatFiles } from './chat-files.mjs';
+import { pagesOf } from './new-pages.mjs';
 import { CONTINUE } from './handoff.mjs';
 import { RESTARTED, takeRestartBy } from '../start-plan.mjs';
 
@@ -70,9 +72,10 @@ export async function imageIn(want, roots) {
 }
 // 没人看着、闲着的对话最多留这么多个热着（一个 Agent 进程两三百兆）：一口气点开二十段，超出的先收最早闲下来的，再点开从对话记录接上
 export const MAX_IDLE = 3;
-export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, locationFor = null, refresh = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
+export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onLimit = () => {}, stillWaiting = async () => false, locationFor = null, refresh = null, uidOf = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
   const versions = new Map();
-  const file = path.join(runtimeDir, 'agent-modes.json');
+  // 额度、中断、对话还是终端这几样按对话的 uid 记（chat-files.mjs）；whos：开着的各段是谁
+  const files = createChatFiles(runtimeDir, { uidOf }), whos = new Map();
   const cacheDir = path.join(runtimeDir, 'chat-cache');
   // 平台自己的对话档案（按项目按月，跟哪家 Agent 无关）：每次存条目时顺手记进去
   const archive = archiveDir ? createArchive({ dir: archiveDir, uploadsDir }) : null;
@@ -108,34 +111,18 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     return serialCache(id, () => rm(cacheFile(id), { force: true }).catch(() => {}));
   };
   // farewells：一段自己收掉时留的话（停不下来、重开），下次开这一条时放在最后
-  // interruptedFile：服务重启时正处于 run/ask 的对话把中断提示落盘，重启后重新打开时展示给用户
-  const interruptedFile = path.join(runtimeDir, 'interrupted.json');
-  const readInterrupted = () => {
-    try { return existsSync(interruptedFile) ? JSON.parse(readFileSync(interruptedFile, 'utf8') || '{}') : {}; } catch { return {}; }
-  };
-  const writeInterrupted = map => {
-    try { mkdirSync(path.dirname(interruptedFile), { recursive: true }); writeFileSync(interruptedFile, JSON.stringify(map)); } catch { /* 写盘失败不影响退出 */ }
-  };
+  // interrupted.json：服务重启时正处于 run/ask 的对话把中断提示落盘，重启后重新打开时展示给用户
   // 取走这一段的中断记号：{ text 提示, go 重新打开时自动发的那句（接着做 / 被打断时排着没发的几句） }，过了一天的不算
-  const popInterrupted = id => {
-    const map = readInterrupted();
-    const rec = map[id];
+  const popInterrupted = who => {
+    const rec = files.get('cut', who);
     if (!rec) return null;
-    delete map[id];
-    writeInterrupted(map);
+    files.set('cut', who, null);
     if (rec.at && Date.now() - rec.at > 24 * 3600e3) return null;
     return { text: String(rec.text || ''), go: String(rec.go || '') };
   };
-  // 还等着接着做的（服务重启前正在干活的那几段）：主服务起来后挨个打开，打开时自动发 go
-  const pendingInterrupted = () => Object.entries(readInterrupted()).filter(([, v]) => v?.go && !(v.at && Date.now() - v.at > 24 * 3600e3)).map(([id]) => id);
-  // limitsFile：因为额度用完停下的记号 { 编号: { at, resetAt } }，再说话就清掉；对话服务重启后开这一条时带回去，主服务照它到点接着做
-  const limitsFile = path.join(runtimeDir, 'limits.json');
-  const readLimits = () => { try { return existsSync(limitsFile) ? JSON.parse(readFileSync(limitsFile, 'utf8') || '{}') : {}; } catch { return {}; } };
-  const saveLimit = (id, v) => {
-    const map = readLimits();
-    if (v) map[id] = v; else if (map[id]) delete map[id]; else return;
-    try { mkdirSync(path.dirname(limitsFile), { recursive: true }); writeFileSync(limitsFile, JSON.stringify(map)); } catch { /* 写不了只是重启后接不上 */ }
-  };
+  // 还等着接着做的（服务重启前正在干活的那几段，给 uid，没有的给编号）：主服务起来后挨个打开，打开时自动发 go
+  const pendingInterrupted = () => files.entries('cut').filter(([, v]) => v?.go && !(v.at && Date.now() - v.at > 24 * 3600e3)).map(([id]) => id);
+  // limits.json：因为额度用完停下的记号 { at, resetAt }，再说话就清掉；对话服务重启后开这一条时带回去，主服务照它到点接着做
   // 每段 Codex 会话已经给过哪一份说明（drivers/codex.mjs）
   const notesFile = path.join(runtimeDir, 'agent-notes.json');
   let told = null;
@@ -166,26 +153,19 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     t.unref?.();
     leaveTimers.set(id, t);
   };
-  let modes = null, modesLoading = null;
-  const load = async () => {
-    if (modes) return modes;
-    modesLoading ||= readJson(file, {}).then(j => { modes = j && typeof j === 'object' && !Array.isArray(j) ? j : {}; return modes; }).finally(() => { modesLoading = null; });
-    return modesLoading;
-  };
 
   // 这一条用对话还是终端：记过的照记的；没记过的，终端里正开着就是终端，不然对话
   async function modeOf(id, ptyOpen = false) {
-    const m = (await load())[id];
+    const m = files.get('modes', await files.who(id))?.mode;
     if (m === 'term' || m === 'chat') return m;
     // 终端正开着、没记过（还没有对话方式时开的）：记成终端，终端退出以后也不会忽然变成对话
     if (ptyOpen) { await setMode(id, 'term', { keep: true }); return 'term'; }
     return 'chat';
   }
   async function setMode(id, mode, { keep = false } = {}) {
-    const all = await load();
-    all[id] = mode === 'term' ? 'term' : 'chat';
-    await writeJson(file, all);
-    if (all[id] === 'term' && !keep) close(id);
+    const next = mode === 'term' ? 'term' : 'chat';
+    files.set('modes', await files.who(id), next);
+    if (next === 'term' && !keep) close(id);
   }
   const canChat = agent => !!drivers[agent];
 
@@ -204,7 +184,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     const prep = (async () => {
       const spec = where.spec || {};
       if (LOCAL_AGENTS.has(spec.agent)) await Promise.resolve(ensureLocal()).catch(() => {});
-      const cachedItems = await readCache(id, spec);
+      const cachedItems = await readCache(id, spec), who = await files.who(id), key = who.uid || id;
       // 准备期间被 close() 关掉了：不再新建会话，免得起孤儿进程
       if (opening.get(id)?.token !== token) throw new Error('对话已经关了');
       const gen = cacheGen.get(id) || 0;
@@ -212,15 +192,15 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
       const earlier = archive ? await archive.recent(id, { since: Number(spec.clearedAt) || 0, limit: spec.keepHistory ? 600 : FILL, home: where.cwd || '' }).catch(() => []) : [];
       if (opening.get(id)?.token !== token) throw new Error('对话已经关了');
       // 中断记号取走就没了：等上面读档案的时候没被关掉、确定要起了才取
-      const cut = popInterrupted(id);
-      const greet = farewells.get(id) || cut?.text || '';
+      const cut = popInterrupted(who);
+      const greet = farewells.get(key) || cut?.text || '';
       const prompt = spec.prompt || cut?.go || '';
       const s = createSession({
         id, agent: spec.agent, drivers, cachedItems, secret: !!where.secret,
-        limit: readLimits()[id] || null,
-        onLimit: v => { saveLimit(id, v); if (v) Promise.resolve(onLimit(id, v)).catch(() => {}); },
-        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', locationFingerprint: spec.locationFingerprint || '', noteBook, handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
-        onFarewell: text => farewells.set(id, text),
+        limit: files.get('limits', who),
+        onLimit: v => { files.set('limits', who, v); if (v) Promise.resolve(onLimit(id, v)).catch(() => {}); },
+        options: { earlier, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', locationFingerprint: spec.locationFingerprint || '', noteBook, pages: () => pagesOf(where.cwd || ''), blank: { get: () => files.get('blank', who)?.native || '', set: v => files.set('blank', who, v ? { native: v } : null) }, handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
+        onFarewell: text => farewells.set(key, text),
         // 平台要重起底下的 Agent 前先问：这段在后台还等着的不重起（收了 Agent 进程，后台的活跟着就断了）
         bgBusy: () => stillWaiting(id),
         // 重起前重新问一次这段该带什么：语言、每步先问这些设置改过的照新的（换了 Agent 的走交接，不在这里）
@@ -232,7 +212,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
         },
         ...tune,
       });
-      farewells.delete(id); cwds.set(id, where.cwd || '');
+      farewells.delete(key); whos.set(id, who); cwds.set(id, where.cwd || '');
       sessions.set(id, s);
       const job = s.start().then(() => {
         // 起的时候被关掉了（换成终端、换 Agent）：不放回去
@@ -261,15 +241,18 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     if (background) { job.catch(() => {}); return s; }
     return job;
   }
-  function close(id, { clear = false } = {}) {
+  // note：正回着就收的（归档），记一句这一轮没做完，恢复后看得出断在哪
+  function close(id, { clear = false, note = '' } = {}) {
     cancelLeave(id);
     opening.delete(id);
+    if (clear) files.forget(id);   // 清空、挪走、删掉前都这样收：这个编号以后可能是别的对话
     const up = starting.get(id);
     const upLocal = up && LOCAL_AGENTS.has(up.s.agent);
-    if (up) { starting.delete(id); up.s.close({ persist: !clear }); }
+    if (up) { starting.delete(id); up.s.close({ persist: !clear || !!note }); }
     const s = sessions.get(id);
     const wasLocal = upLocal || (s && LOCAL_AGENTS.has(s.agent));
-    if (s) { sessions.delete(id); s.close({ persist: !clear }); }
+    if (s && note && (s.phase === 'run' || s.phase === 'ask')) s.note(note);
+    if (s) { sessions.delete(id); s.close({ persist: !clear || !!note }); }   // 归档要清缓存，最后几句还是得进档案
     // 最后一个本地 Agent 会话关闭或切走时，立刻通知 Ollama 卸载模型释放内存
     if (wasLocal && !hasLiveLocal()) void Promise.resolve(unloadLocal()).catch(() => {});
   }
@@ -408,7 +391,8 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
   async function holdForBackground(id, { idle = false, label = '' } = {}) {
     const s = sessions.get(id);
     if (!s || s.phase === 'gone') return false;
-    const running = () => idle && (s.phase === 'run' || s.phase === 'ask');
+    // 刚答完、答的时候又发来的话命令行正要接着做：也算在忙，不趁这个空当收掉
+    const running = () => idle && (s.phase === 'run' || s.phase === 'ask' || !!s.settling?.());
     const seq = s.holdSeq || 0;
     const bg = !running() && await bgBusyOrSettling(s);
     // 问后台的这会儿情况可能变了：收掉了的不用等，又干上活的等这一轮完，取消了切换的不收也不再写「等待切换」
@@ -443,7 +427,6 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
   // 服务退出前记下所有正在干活（run / ask）的对话：重启后主服务挨个打开，打开时提示被打断过并自动接着做（被打断时排着没发的几句一并发）
   function shutdown(reason = CUT_NOTE) {
     const interrupted = [];
-    const map = readInterrupted();
     const now = Date.now();
     const by = takeRestartBy(runtimeDir, now);
     for (const s of [...sessions.values()]) {
@@ -451,13 +434,12 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
         interrupted.push(s.id);
         const queued = s.queued?.() || [];
         const go = s.id === by ? [RESTARTED, ...queued].join('\n\n') : queued.length ? queued.join('\n\n') : CONTINUE;
-        map[s.id] = { text: reason, at: now, go };
+        files.set('cut', whos.get(s.id) || { id: s.id, uid: '' }, { text: reason, at: now, go });
         s.note('对话服务停了，这一轮被打断');
       }
     }
-    if (interrupted.length) writeInterrupted(map);
     for (const id of [...sessions.keys()]) close(id);
     return interrupted;
   }
-  return { modeOf, setMode, sweep, canChat, open, close, clearCache, reload, reloadAll, holdForBackground, shutdown, flush, pendingInterrupted, list, get, handle, platformNote, closeAll: () => { for (const id of [...sessions.keys()]) close(id); } };
+  return { modeOf, setMode, forgetChats: files.drop, sweep, canChat, open, close, clearCache, reload, reloadAll, holdForBackground, shutdown, flush, pendingInterrupted, list, get, handle, platformNote, closeAll: () => { for (const id of [...sessions.keys()]) close(id); } };
 }

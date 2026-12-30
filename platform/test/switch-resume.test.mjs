@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createAgentHost } from '../lib/agent/host.mjs';
 import { createSwitch } from '../lib/agent/switch.mjs';
+import { createAgents } from '../lib/agent/agents.mjs';
+import { createChats } from '../core/chats.mjs';
 import { chatPageServer, openBrowser } from './_browser.mjs';
 
 const until = async (check, what) => { for (const end = Date.now() + 10000; !check(); await new Promise(r => setImmediate(r))) if (Date.now() > end) assert.fail(`等不到：${what}`); };
@@ -343,4 +345,29 @@ test('跨 Agent 切换（handed = true）进行中调用 forget 后不再执行 
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
+});
+
+test('换 Agent 途中又改了强度：交接照样收尾，以后打开接着新 Agent 的那段，不每次重新交接', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sw-retune-')), node = { id: 'v', name: 'V', dir: top, parent: '' };
+  const tree = { nodes: async () => [node], find: async id => (id === 'v' ? node : null), trail: async () => [node] };
+  const agents = createAgents({ store: { read: async () => ({}), write: async () => {} }, models: async () => ({}), has: () => true });
+  const talks = createChats({ file: path.join(top, 'chats.json'), tree, agents });
+  const up = Promise.withResolvers(), started = Promise.withResolvers(), ok = body => ({ ok: true, json: async () => body });
+  let opens = 0;
+  const chat = {
+    term: async what => ok(what === 'sessions' ? { sessions: [{ id: 'v', kind: 'chat', agent: 'claude', phase: 'done' }] } : what === 'agent/snapshot' ? { agent: 'claude', native: 'n1', items: [{ k: 'me', text: 'hi' }, { k: 'ai', text: 'yo' }] } : {}),
+    ensure: async () => { if (!opens++) { started.resolve(); await up.promise; } return { ok: true }; },
+  };
+  try {
+    await talks.setAgent('v', 'claude');
+    const sw = createSwitch({ agents, chat, store: talks, dir: top, wait: 0, holdMs: 20 });
+    const moving = sw.move('v', 'codex');
+    await started.promise;
+    await sw.retune('v', { model: '', effort: 'high' });
+    up.resolve(); await moving;
+    const native = '11111111-1111-1111-1111-111111111111';
+    await talks.setNative('v', 'codex', native, top);
+    const { spec } = await talks.resolve('v');
+    assert.deepEqual([spec.agent, spec.resume, spec.handoff], ['codex', native, undefined]);
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); }
 });

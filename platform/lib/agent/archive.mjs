@@ -20,7 +20,7 @@ const hashOf = o => createHash('sha1').update(JSON.stringify(o)).digest('base64u
 function slim(item) {
   const { k, at } = item;
   const out = { k, ...(at ? { at: Number(at) } : {}) };
-  for (const key of ['text', 'pics', 'n', 'done', 'title', 'kind', 'plan']) if (item[key] !== undefined && item[key] !== '') out[key] = item[key];
+  for (const key of ['text', 'pics', 'n', 'done', 'title', 'kind', 'plan', 'page']) if (item[key] !== undefined && item[key] !== '') out[key] = item[key];
   if (Array.isArray(item.list)) out.list = item.list.slice(-30).map(x => String(x).slice(0, 300));
   if (Array.isArray(item.questions)) out.questions = item.questions.map(q => ({ q: String(q.q || ''), options: (q.options || []).map(o => (typeof o === 'string' ? o : String(o.label || ''))) }));
   return out;

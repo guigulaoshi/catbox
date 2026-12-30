@@ -30,6 +30,17 @@ export function whenText(w, now = Date.now()) {
   if (/^\d+ \* \* \* \*$/.test(w)) return '每小时';
   return w;
 }
+// 列在哪一栏：nightly 每晚（半夜顺序跑的、每天夜里 22 点到早上 6 点跑一次的），hourly 每小时（或更密），other 别的（一次的、每周、每月、白天每天一次、隔几小时）
+export function kindOf(w) {
+  const s = String(w || '').trim();
+  if (s.toLowerCase() === 'nightly') return 'nightly';
+  if (/^\S+ \* \* \* \*$/.test(s)) return 'hourly';
+  const m = /^\d+ (\d+) \* \* \*$/.exec(s);
+  return m && (+m[1] >= 22 || +m[1] <= 6) ? 'nightly' : 'other';
+}
+const icon = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const ICONS = { nightly: icon('M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z'), hourly: icon('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4.5V12l3 2') };
+const KINDS = [['nightly', '每晚'], ['hourly', '每小时'], ['other', '其他时间']];
 export function atText(t, now = Date.now()) {
   const d = new Date(t), ref = new Date(now);
   const day = new Date(d).setHours(0, 0, 0, 0), today = new Date(ref).setHours(0, 0, 0, 0), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
@@ -102,7 +113,7 @@ export function mountSched(host, id, hides = () => false) {
       hiddenGroups = new Set(tree.nodes.filter(n => isHid(n.id)).map(n => n.id));
       const f = readFold();
       let changed = false;
-      for (const k of Object.keys(f)) if (hiddenGroups.has(k)) { delete f[k]; changed = true; }
+      for (const k of Object.keys(f)) if (!k.includes('/') || hiddenGroups.has(k.split('/')[1])) { delete f[k]; changed = true; }
       if (changed) writeFold(f);
     }
     const summary = j ? summarizeSched(j.tasks, gone, { id, hides }) : null;
@@ -115,7 +126,7 @@ export function mountSched(host, id, hides = () => false) {
     // 没做成的（比如配对的设备不能写命令）在这一节顶上说一句，不弹系统框
     if (oops) host.append(el('div', 'empty schederr', oops));
     if (!j) { host.append(el('div', 'empty', '读不到定时任务')); return; }
-    const { visible, tasks, groups, groupCounts } = summary;
+    const { visible, tasks, groups } = summary;
     const broken = (j.broken || []).filter(x => !hides(x.id));
     for (const { name } of broken) {
       const line = el('div', 'empty schederr');
@@ -124,23 +135,34 @@ export function mountSched(host, id, hides = () => false) {
       host.append(line);
     }
     if (!tasks.length) { if (!broken.length) host.append(el('div', 'empty', '还没有定时任务')); return; }
-    const folded = readFold();
-    for (const [g, list] of groups) {
-      let box = host;
-      if (g) {
-        const isHidGroup = hiddenGroups.has(g);
-        const d = el('details', 'sgroup'); d.open = !(isHidGroup ? memFold[g] : folded[g]);
-        const sum = el('summary'), nm = el('b', '', names.get(g) || list[0]?.ownerName || g); nm.translate = false;
-        const cnt = groupCounts.get(g) || 0;
-        sum.append(nm, ...(cnt ? [el('small', '', String(cnt))] : []));
-        d.ontoggle = () => {
-          if (isHidGroup) { if (d.open) delete memFold[g]; else memFold[g] = 1; return; }
-          const f = readFold(); if (d.open) delete f[g]; else f[g] = 1; writeFold(f);
-        };
-        d.append(sum); host.append(d); box = d;
-      }
-      for (const t of list) (t.gone ? tomb : row)(t, box, g, visible);
+    const folded = readFold(), cols = el('div', 'schedcols');
+    host.append(cols);
+    for (const [kind, title] of KINDS) {
+      const mine = [...groups].map(([g, list]) => [g, list.filter(t => kindOf(t.when) === kind)]).filter(([, list]) => list.length), n = mine.reduce((sum, [, list]) => sum + list.filter(t => !t.gone).length, 0);
+      if (kind === 'other' && !mine.length) continue;
+      const col = el('section', 'schedcol'); col.dataset.kind = kind;
+      const top = el('h3', 'schedkind'); if (ICONS[kind]) top.innerHTML = ICONS[kind]; top.append(el('span', '', title), ...(n ? [el('small', '', String(n))] : []));
+      col.append(top); cols.append(col);
+      if (!mine.length) col.append(el('div', 'empty', '没有'));
+      for (const [g, list] of mine) group(kind, col, g, list, visible, folded);
     }
+  }
+  function group(kind, host, g, list, visible, folded) {
+    let box = host;
+    const foldAt = `${kind}/${g}`;
+    if (g) {
+      const isHidGroup = hiddenGroups.has(g);
+      const d = el('details', 'sgroup'); d.open = !(isHidGroup ? memFold[foldAt] : folded[foldAt]);
+      const sum = el('summary'), nm = el('b', '', names.get(g) || list[0]?.ownerName || g); nm.translate = false;
+      const cnt = list.filter(t => !t.gone).length;
+      sum.append(nm, ...(cnt ? [el('small', '', String(cnt))] : []));
+      d.ontoggle = () => {
+        if (isHidGroup) { if (d.open) delete memFold[foldAt]; else memFold[foldAt] = 1; return; }
+        const f = readFold(); if (d.open) delete f[foldAt]; else f[foldAt] = 1; writeFold(f);
+      };
+      d.append(sum); host.append(d); box = d;
+    }
+    for (const t of list) (t.gone ? tomb : row)(t, box, g, visible);
   }
   // 刚删的：一窄行「已删除 xxx」和「撤销」
   function tomb(t, box) {
@@ -154,7 +176,7 @@ export function mountSched(host, id, hides = () => false) {
       pending.set(key, busyLabel);
       paintBusy(back, busyLabel, label, busyLabel);
       oops = '';
-      try { await post('/api/schedules/save', { owner: t.owner, task: { id: t.id, name: t.name, when: t.when, ...(t.order != null ? { order: t.order } : {}), prompt: t.prompt, command: t.command, until: t.until, off: t.off, at: gone.get(key)?.at } }); gone.delete(key); }
+      try { await post('/api/schedules/save', { owner: t.owner, task: { id: t.id, name: t.name, when: t.when, ...(t.order != null ? { order: t.order } : {}), prompt: t.prompt, command: t.command, ...(t.pack ? { pack: t.pack } : {}), until: t.until, off: t.off, at: gone.get(key)?.at } }); gone.delete(key); }
       catch (err) { oops = T(err.message); }
       finally { pending.delete(key); }
       await draw();
@@ -218,7 +240,7 @@ export function mountSched(host, id, hides = () => false) {
     if (t.prompt) logs.delete(key);
     if (!t.prompt && logs.has(key)) {
       const wrap = el('div', 'schedlog'), pre = el('pre', 'schedpre'); pre.translate = false;
-      pre.append(el('span', 'cb-loading inline'));
+      pre.append(el('span', 'cb-loading'));
       getJson(`/api/schedules/log?owner=${encodeURIComponent(t.owner)}&id=${encodeURIComponent(t.id)}&run=${encodeURIComponent(logs.get(key))}`).then(res => {
         if (!res) { pre.textContent = T('没连上，稍后再试'); return; }
         const runs = (res.runs || []).filter(x => x.log);

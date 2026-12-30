@@ -57,6 +57,7 @@ before(async () => {
       };
       return send();
     }
+    if (u.pathname === '/hang.mp4') return;   // 连上了一直不回话
     if (u.pathname === '/progress/unknown.mp4') {
       const chunk = Buffer.alloc(64 * 1024, 0x42);
       const count = 3;
@@ -69,9 +70,11 @@ before(async () => {
       return send();
     }
     if (u.pathname === '/redirect') {
-      r.writeHead(302, { Location: `${base}/image?body=leaked` });
+      const to = u.searchParams.get('to');
+      r.writeHead(302, { Location: to === 'other' ? `http://localhost:${srv.address().port}/cookie` : to === 'loop' ? q.url : '/cookie' });
       return r.end();
     }
+    if (u.pathname === '/cookie') { r.writeHead(200, { 'Content-Type': 'image/png' }); return r.end(q.headers.cookie || 'none'); }
     if (u.pathname === '/cut') film.cut = true;
     r.writeHead(404); r.end();
   });
@@ -122,9 +125,11 @@ test('新版下到一半断线：旧的还在，没下完的不留', { skip }, a
   assert.equal(got[2], '没存上 → film.mp4=v1');
 });
 
-test('302 重定向不自动跟随，防止携带配对 Cookie 泄露给跳转目标', { skip }, async () => {
-  const got = await save(`${base}/redirect`);
-  assert.equal(got[0], '没存上 →');
+test('跳转的地址跟过去存：还在配过对的电脑上才带 Cookie，跳到别处不带；一直跳的不跟', { skip }, async () => {
+  assert.match((await save(`ours=${base}/redirect`))[0], /=pair=secret$/);
+  assert.match((await save(`ours=${base}/redirect?to=other`))[0], /=none$/, '配对 Cookie 不交给别的主机');
+  assert.match((await save(`${base}/redirect`))[0], /=none$/);
+  assert.equal((await save(`ours=${base}/redirect?to=loop`))[0], '没存上 →');
 });
 
 test('视频和图片写入 DATE_TAKEN 并主动通知媒体库与扫描；通用 MIME 按响应头和扩展名兜底进相册', { skip }, async () => {
@@ -173,6 +178,12 @@ test('未知 Content-Length 时 Progress 回调 total < 0 且已下载字节递�
     assert.ok(events[i][1] < 0, `未知大小时 total 应 < 0: ${raw}`);
     assert.ok(events[i][0] > events[i - 1][0], `已下载字节应严格递增: ${raw}`);
   }
+});
+
+test('叫停：还没连、连上了没回话、下到一半都当场停，写了一半的不留；存完了才点的不删', { skip }, async () => {
+  const url = `${base}/progress/known.mp4`, all = await Promise.all([['before', url], ['hang', `${base}/hang.mp4`], ['mid', url], ['end', url]].map(a => save('--stop', ...a)));
+  assert.deepEqual(all.slice(0, 3).map(x => x[0]), ['停了 →', '停了 →', '停了 →']);
+  assert.match(all[3][0], /^存了 known\.mp4 → known\.mp4=/);
 });
 
 test('formatProgress 中英文格式化正确', { skip }, async () => {

@@ -10,6 +10,7 @@ import path from 'node:path';
 import { deviceName, reachHosts } from './devices.mjs';
 import { computerName } from './os.mjs';
 import { frameCsp } from './csp.mjs';
+import { ticketed } from './svc-proxy.mjs';
 import { etagOf, gzipResponse, sameTag } from './slim.mjs';
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/manifest+json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
@@ -18,6 +19,8 @@ export const RAW = /^(?:\w*Error: )?(?:E[A-Z]{3,}\b|SQLITE_|ERR_|Cannot (?:read|
 // 写不进去的那几种（磁盘满、只读、没权限）单说一句，用户自己能处理
 const DISK = /^(?:\w*Error: )?(?:ENOSPC|EDQUOT|EROFS|EACCES|EPERM)\b/;
 const sysSay = text => (DISK.test(text) ? '文件读写失败，看看磁盘是不是满了、文件夹有没有权限' : '服务出错了');
+// 没配对的请求：内容只收这么多、这么久（登录、输配对码只有几十个字）
+const GUEST_MAX = 4096, GUEST_MS = 15e3;
 const LOCAL = /^(127\.0\.0\.1|localhost)(:\d+)?$/;
 
 // devices：createDevices 造的；term：对话服务的转发；
@@ -31,7 +34,7 @@ const LOST = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><met
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--ink)}
 main{padding:24px;text-align:center}h1{font-size:18px;margin:0 0 10px;white-space:nowrap}a{color:var(--mute);white-space:nowrap}</style><link rel="stylesheet" href="/theme.css"></head>
 <body><main><h1>页面不存在</h1><a href="/">回到首页</a></main></body></html>`;
-export function createPlatform({ devices, term, svc = null, handlers = [], files = [], pages = {}, root, pageHeaders = () => ({}), landing = () => '/', tls = null, sitePort = 4322, hosts = () => [], pairPage = '', open = {}, outPages = null, onError = () => {} }) {
+export function createPlatform({ devices, term, svc = null, handlers = [], files = [], pages = {}, root, pageHeaders = () => ({}), landing = () => '/', tls = null, sitePort = 4322, hosts = () => [], pairPage = '', open = {}, outPages = null, guestMs = GUEST_MS, onError = () => {} }) {
   // 各台设备现在开着的响应（长连接也在里面）：移除一台时当场断掉，不等它自己断
   const openBy = new Map();
   const cut = (id, except) => { for (const r of openBy.get(id) || []) if (r !== except) r.destroy(); };
@@ -51,6 +54,10 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
     // HEAD 照 GET 走：保留 req.isHead 供大文件下载接口跳过正文读取
     if (req.method === 'HEAD') { req.isHead = true; req.method = 'GET'; }
     if (remote) gzipResponse(req, res);
+    // 认出是配过对的才放开；没认出来的，回了话还没发完的就断开，不让它挂着占连接
+    let known = !remote;
+    if (remote) res.once('finish', () => { if (known || req.complete) return; req.resume(); setTimeout(() => { if (!req.complete) req.destroy(); }, 2000).unref(); });
+    const from = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
     // 不管哪条路由发的（/raw、说明页、转发的服务页）默认都不许别的网站嵌；自己写了 CSP 的以它为准
     res.setHeader('Content-Security-Policy', frameCsp(remote));
     let url;
@@ -66,7 +73,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       res.end(data);
     };
     const send = (status, value) => {
-      if (status >= 400 && status !== 403 && status !== 404 && status !== 429) {
+      if (status >= 400 && (known || status >= 500) && status !== 403 && status !== 404 && status !== 429) {
         try { onError(new Error(String(value?.error || `HTTP ${status}`)), { method: req.method, path: url.pathname, status, remote }); } catch { /* logging must not break the response */ }
       }
       // 系统的原始报错（带本机路径、英文堆栈）只进日志，不发给页面
@@ -76,11 +83,12 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
     // 请求体一律是对象：null、数组、数字这类当空对象，各接口不用自己防「读 null 的属性」；读不懂、太大的带上 400 / 413
     const bad = (msg, status) => Object.assign(new Error(msg), { status });
     const body = () => new Promise((resolve, reject) => {
-      const chunks = []; let size = 0, failed = false;
+      const chunks = [], max = known ? 12000000 : GUEST_MAX; let size = 0, failed = false;
+      if (!known) { const late = setTimeout(() => { if (!failed) { failed = true; chunks.length = 0; reject(bad('请求太久没发完', 408)); } }, guestMs); late.unref(); res.once('close', () => clearTimeout(late)); req.once('end', () => clearTimeout(late)); }
       req.on('data', c => {
         if (failed) return;
         size += c.length;
-        if (size > 12000000) { failed = true; reject(bad('请求太大', 413)); req.resume(); return; }
+        if (size > max) { failed = true; reject(bad('请求太大', 413)); req.resume(); return; }
         chunks.push(c);
       });
       req.on('end', () => {
@@ -117,7 +125,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         if (!devices.pairPassword) return send(403, { error: '网页版密码登录未开启' });
         const ua = req.headers['user-agent'] || '';
         const oldToken = /(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1] || '';
-        const r = await devices.pairPassword(String((await body()).password || ''), deviceName(ua), { fp: ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '', oldToken });
+        const r = await devices.pairPassword(String((await body()).password || ''), deviceName(ua), { fp: ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '', oldToken, from });
         if (r.locked) return send(429, { error: '密码错太多次，请稍后再试', retryAfter: r.retryAfter || 60 });
         if (!r.ok || !r.token) return send(403, { error: '密码不对' });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `catbox_dev=${r.token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict`, 'Cache-Control': 'no-store' });
@@ -128,7 +136,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         if (req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
         const ua = req.headers['user-agent'] || '';
         const oldToken = /(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1] || '';
-        const token = await devices.pairPin(String((await body()).pin || ''), deviceName(ua), { fp: ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '', oldToken });
+        const token = await devices.pairPin(String((await body()).pin || ''), deviceName(ua), { fp: ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '', oldToken, from });
         if (!token) return send(403, { error: '配对码不对或过期了' });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `catbox_dev=${token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict`, 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify({ ok: true, to: landing(ua) }));
@@ -139,11 +147,13 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       }
       const device = remote ? await devices.check(/(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1]) : null;
       const outside = remote && !device;
+      known = !outside;
       if (device?.id) {
         const set = openBy.get(device.id) || openBy.set(device.id, new Set()).get(device.id);
         set.add(res);
         res.once('close', () => { set.delete(res); if (!set.size && openBy.get(device.id) === set) openBy.delete(device.id); });
       }
+      if (outside && svc && ticketed(req, url)) return await svc(req, res, url, { guest: true });
       if (outside) {
         // 没配对：图标、manifest 这些照给（添加到主屏幕要用）；打开页面给配对页，不露 JSON 报错
         if (req.method === 'GET' && open[url.pathname]) return await serve(open[url.pathname], url.pathname);

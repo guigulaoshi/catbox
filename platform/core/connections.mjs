@@ -29,6 +29,8 @@ export const CATALOG = {
   'youtube-studio': { ...web('YouTube 后台', 'https://studio.youtube.com/', 'https://www.youtube.com', ['SID', '__Secure-3PSID'], ['youtube.com']), chrome: ['youtube.com', 'google.com'] },
   tiktok: web('TikTok', 'https://www.tiktok.com/login', 'https://www.tiktok.com', ['sessionid'], ['tiktok.com']),
 };
+// 英文界面上的叫法
+const NAMES_EN = { bilibili: 'Bilibili', douyin: 'Douyin', weixin: 'WeChat Channels', xiaohongshu: 'Xiaohongshu', 'youtube-studio': 'YouTube Studio' };
 // 平台自己用的：每日数据备份往 Drive 传（代码仓库、备份目标是平台的基础设置，不算连接，在设置「备份与仓库」）
 // 平台自己用的：备份选了存 Google Drive（没选过、Drive 授权了也算存 Drive）时用 Drive
 const PLATFORM_USES = [{ id: 'google', scopes: ['drive'], byName: '平台备份' }];
@@ -147,7 +149,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       const isIdle = row.connected && !users.length;
       if (isIdle && !idle[id]) { idle[id] = Date.now(); dirty = true; }
       if (!row.unknown && !isIdle && idle[id]) { delete idle[id]; dirty = true; }
-      return { id, kind: c.kind, name: scope ? GOOGLE_SCOPES[scope].title : c.name, ...(scope ? { scope } : {}), ...row, users, idleSince: idle[id] || 0, idle: isIdle, removable: c.kind === 'key' ? ig.saved : !!row.connected };
+      return { id, kind: c.kind, name: scope ? GOOGLE_SCOPES[scope].title : c.name, ...(!scope && NAMES_EN[id] ? { nameEn: NAMES_EN[id] } : {}), ...(scope ? { scope } : {}), ...row, users, idleSince: idle[id] || 0, idle: isIdle, removable: c.kind === 'key' ? ig.saved : !!row.connected };
     });
     if (dirty) await writeJson(stateFile, { ...state, idleSince: idle }, { pretty: true });
     return out;

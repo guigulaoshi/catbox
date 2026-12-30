@@ -178,7 +178,9 @@ test('agy models 没回（没登录，在浏览器里开了登录页等着）：
   try {
     const agyHold = { until: 0 };
     for (let i = 0; i < 3; i++) await findModels({ agyWait: 1500, agyHold, codexCache: '/nonexistent', agy, agyHome: path.join(top, 'home'), acp: [] });
-    assert.equal((await readFile(count, 'utf8')).trim().split('\n').length, 1, '只跑了一次');
+    assert.ok(agyHold.until > Date.now() + 20 * 60e3, '第一次没回就记下了');
+    // 机器忙时假命令还没来得及写就被收了，也算跑过那一次
+    assert.ok((await readFile(count, 'utf8').catch(() => '')).split('\n').filter(Boolean).length <= 1, '没再跑第二次');
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 

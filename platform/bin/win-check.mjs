@@ -45,6 +45,20 @@ if (-not (Test-Path (Join-Path $pw 'node_modules\\playwright'))) {
 }
 if (Test-Path (Join-Path $pw 'node_modules\\playwright')) { $env:CATBOX_TOOLS = $tools }
 if ($Prep) { exit 0 }
+# What the tests started and never stopped: command line points at the test folders (written with / or \\), or an orphan (its parent is gone) in this SSH logon's session, started after the tests began
+function Find-Left($marks, $start) {
+  $all = @(Get-CimInstance Win32_Process); $ids = @{}; foreach ($p in $all) { $ids[[int]$p.ProcessId] = $p.CreationDate }
+  $session = (Get-Process -Id $PID).SessionId; $ours = @(); $orphans = @()
+  foreach ($p in $all) {
+    if ($p.ProcessId -eq $PID -or $p.CreationDate -lt $start -or -not $p.CommandLine) { continue }
+    $cmd = $p.CommandLine.ToLower().Replace('/', '\\'); $born = $ids[[int]$p.ParentProcessId]
+    if (@($marks | Where-Object { $cmd.Contains($_) }).Count) { $ours += $p }
+    elseif ($p.SessionId -eq $session -and $p.Name -match '^(node|cmd|bash|sh|ffmpeg|chrome|chrome-headless-shell|python|py)\\.exe$' -and (-not $born -or $born -gt $p.CreationDate)) { $orphans += $p }
+  }
+  # An orphan may be a one-shot command that is just finishing: only the ones still there after 10 seconds count
+  for ($i = 0; $i -lt 20 -and $orphans.Count; $i++) { Start-Sleep -Milliseconds 500; $orphans = @($orphans | Where-Object { $now = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; $now -and [Math]::Abs(($now.StartTime - $_.CreationDate).TotalSeconds) -lt 2 }) }
+  $ours + $orphans
+}
 $env:CI = 'true'
 if (!(Get-Command node -ErrorAction SilentlyContinue)) { Write-Output 'NODE NOT FOUND'; exit 1 }
 if ($E2eEdit) {
@@ -65,7 +79,7 @@ if ($E2eEdit) {
   $rc = if ($?) { $LASTEXITCODE } else { 1 }
   Set-Location $base
   $marks = @($catboxRepo.ToLower(), $cupcatRepo.ToLower(), $tmp.ToLower())
-  $left = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CreationDate -ge $start -and $_.CommandLine -and ($_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[0]) -or $_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[1]) -or $_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[2])) })
+  $left = @(Find-Left $marks $start)
   foreach ($p in $left) {
     Write-Output ('LEFTOVER PROCESS (a test started it and never stopped it; killed now): ' + $p.CommandLine)
     taskkill /PID $p.ProcessId /T /F 2>&1 | Out-Null
@@ -91,7 +105,7 @@ $rc = if ($?) { $LASTEXITCODE } else { 1 }
 Set-Location $base
 # Processes the tests started and never stopped: they would keep this SSH session open forever (paths may be written with / or \\). Report, kill the whole tree, count as failed
 $marks = @($repo.ToLower(), $tmp.ToLower())
-$left = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CreationDate -ge $start -and $_.CommandLine -and ($_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[0]) -or $_.CommandLine.ToLower().Replace('/', '\\').Contains($marks[1])) })
+$left = @(Find-Left $marks $start)
 foreach ($p in $left) {
   Write-Output ('LEFTOVER PROCESS (a test started it and never stopped it; killed now): ' + $p.CommandLine)
   taskkill /PID $p.ProcessId /T /F 2>&1 | Out-Null

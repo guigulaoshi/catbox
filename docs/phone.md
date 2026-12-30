@@ -33,7 +33,7 @@ The app is in this repository's [Releases](https://github.com/guigulaoshi/catbox
    ```
    If `adb` is missing it prints the command to install it. Otherwise it downloads the latest app, installs it and pairs it with this computer. The app opens already connected.
 
-To update the app later, check and install over the air in the phone app under **Settings › General › Mobile App**, or run `phone.mjs` again to reinstall over USB. Your pairing stays either way.
+To update the app later, check and install over the air in the phone app under **Settings › General › Android app**, or run `phone.mjs` again to reinstall over USB. Your pairing stays either way.
 
 One phone can use several computers: run the same command on each computer that has CatBox. The app remembers all of them; tap the computer name at the top left of the screen to switch, add or remove one. If the current computer is off, the “can’t connect” screen and the offline bar both offer **Switch computer**.
 
@@ -45,6 +45,8 @@ One phone can use several computers: run the same command on each computer that 
 
 ## Good to know
 
+- It works offline: chats you have opened stay readable, and you can write drafts, start chats and send messages. They are kept on the phone and delivered once it reaches the computer.
+- A chat opens with its recent messages. Scroll up to load older ones.
 - Pairing codes last 10 minutes and work once.
 - Pages you have opened stay readable on the phone when the computer is off or out of reach (over Tailscale).
 - Pick how the Android app notifies you under CatBox › System › Settings › General › Notifications: **Only when needed** (a chat is waiting for your answer, finished, or stopped with an error; can be a few minutes late when the phone is saving power), **Never**, or **Always on** (one notification stays in the shade showing what CatBox is doing, and alerts arrive right away).

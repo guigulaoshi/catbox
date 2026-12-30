@@ -17,16 +17,16 @@ button { font: inherit; color: inherit; }
 .tobottom svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .tobottom:hover { border-color: var(--honey); color: var(--honey); }
 .older { display: contents; }
-.olderspin { display: flex; justify-content: center; padding: 8px 0; }
+.olderspin { min-height: 40px; }
 #log.drop { outline: 3px solid var(--honey); outline-offset: -3px; }
 .row { max-width: 760px; margin: 0 auto 12px; }
 .me { display: flex; justify-content: flex-end; }
 .me .sent { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 85%; }
 /* 刚发出去、还没确认的那句：淡一点，左边一个小转圈（不写字） */
 .me.sending .sent { opacity: .62; }
-:is(.me, .ask) .spin { display: inline-block; flex: none; width: 11px; height: 11px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; opacity: .7; animation: sendspin .8s linear infinite; }
-@keyframes sendspin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { :is(.me, .ask) .spin { animation: none; } }
+:is(.me, .ask) .spin { --cb-ring: currentColor; --cb-track: color-mix(in srgb, currentColor 24%, transparent); }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
+/* ▲ 共用输入框 */
 .me .thumbs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .me .thumb { width: 96px; height: 96px; border-radius: 10px; overflow: hidden; background: var(--wash); box-shadow: 0 0 0 1px var(--line); }
 .me .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -119,6 +119,8 @@ button { font: inherit; color: inherit; }
 .msgacts .copybtn { opacity: 0; transition: opacity .14s; }
 .row:hover .msgacts .copybtn, .row:focus-within .msgacts .copybtn, .msgacts .copybtn[data-copied="1"] { opacity: 1; }
 @media (hover: none) { .msgacts .copybtn { opacity: .65; } }
+/* 触屏：每条话下面的复制钮样子不变，能点中的地方放大到 40px */
+@media (pointer: coarse) { .msgacts .copybtn { position: relative; } .msgacts .copybtn::after { content: ""; position: absolute; inset: -7px; } }
 :root[data-phone] .msgacts .copybtn { opacity: .65; }
 
 .tools { color: var(--mute); font-size: 13px; }
@@ -129,6 +131,9 @@ button { font: inherit; color: inherit; }
 .tools summary b { flex: none; font-weight: 500; }
 .tools ol { margin: 4px 0 0; padding-left: 18px; }
 .note { text-align: center; color: var(--mute); font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
+.note .pagelink { position: relative; border: 0; padding: 2px 0; background: none; color: var(--ink); font: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--honey); text-underline-offset: 3px; cursor: pointer; }
+.note .pagelink::after { content: ""; position: absolute; inset: -9px -8px; }
+.note .pagelink:hover { color: color-mix(in oklab, var(--honey) 75%, var(--ink)); }
 
 .ask { border: 1.5px solid var(--honey); border-radius: 14px; padding: 12px 14px; background: color-mix(in srgb, var(--honey-deep) 35%, var(--paper)); }
 .ask h4 { margin: 0 0 8px; font-size: 15px; }
@@ -189,7 +194,9 @@ button { font: inherit; color: inherit; }
 .qlack { color: var(--mute); font-size: 13px; white-space: nowrap; }
 .qtitle { color: var(--mute); font: 500 13px/1.3 -apple-system, "PingFang SC", sans-serif; white-space: nowrap; margin-right: 2px; }
 
-.say { flex: none; position: relative; padding: 8px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--paper); }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
+.say { flex: none; position: relative; padding: 8px 14px calc(10px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px))); border-top: 1px solid var(--line); background: var(--paper); }
+/* ▲ 共用输入框 */
 .say .saydrag { position: absolute; left: 0; right: 0; top: -5px; height: 9px; cursor: row-resize; z-index: 3; }
 .say .saydrag::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 2px; background: transparent; }
 .say .saydrag:hover::after, .say.resizing .saydrag::after { background: var(--honey); }
@@ -197,11 +204,14 @@ body.resizing { user-select: none; cursor: row-resize; }
 /* 前台 / 后台运行状态条统一风格：同一套旋转环左对齐，前台暖金醒目、后台柔和灰蓝次级，均可点击弹出运行详情 */
 .say .workrow { display: none; max-width: 760px; margin: 0 auto 6px; }
 :root[data-phase=run] .say .workrow { display: block; }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 .say .runbar { display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto 6px; padding: 2px 10px; border-radius: 8px; overflow: hidden; background: color-mix(in oklab, var(--honey) 12%, var(--wash)); color: var(--mute); font: 12px/18px -apple-system, "PingFang SC", sans-serif; white-space: nowrap; cursor: pointer; }
+/* ▲ 共用输入框 */
 .say .workrow .runbar { margin: 0; }
 /* 离线时说的、还没发出去的话 */
 /* 离线时不知道那边做到哪了：不转圈、不计时；模型也取不到，不一直转 */
-:root[data-offline] .say .working .ring { animation: none; opacity: .4; }
+:root[data-offline] .say .working .ring { opacity: .4; }
+:root[data-offline] .say .working .ring::before { animation: none; }
 :root[data-offline] #worktime { visibility: hidden; }
 :root[data-offline] #tunewait { display: none; }
 .heldsay { max-width: 760px; margin: 0 auto 6px; padding: 2px 10px; border-radius: 8px; background: var(--wash); font: 13px/1.5 -apple-system, "PingFang SC", sans-serif; }
@@ -211,16 +221,17 @@ body.resizing { user-select: none; cursor: row-resize; }
 .heldwhy { flex: 1; min-width: 0; color: var(--mute); }
 .heldrow button { min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
 .say .runbar:hover { background: color-mix(in oklab, var(--honey) 18%, var(--wash)); }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 .say .runbar[hidden] { display: none; }
-.say .runbar .ring { flex: none; width: 10px; height: 10px; border: 1.7px solid var(--honey); border-right-color: transparent; border-radius: 50%; animation: sendspin .9s linear infinite; }
 .say .runbar .barlabel, .say .runbar .bglabel { flex: none; color: color-mix(in oklab, var(--honey) 70%, var(--ink)); font-weight: 500; }
 .say .runbar .barwhat { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
 .say .runbar .bartime { flex: none; color: var(--mute); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* ▲ 共用输入框 */
 .say .runbar .barmore, .say .runbar .bgmore { flex: none; opacity: .65; font-size: 14px; line-height: 1; }
 .say .runbar:hover .barmore, .say .runbar:hover .bgmore { opacity: 1; color: var(--ink); }
 .say .bgwait { background: color-mix(in oklab, var(--mute) 10%, var(--wash)); }
 .say .bgwait:hover { background: color-mix(in oklab, var(--mute) 16%, var(--wash)); }
-.say .bgwait .ring { border-width: 1.4px; border-color: color-mix(in oklab, var(--mute) 78%, var(--ink)); border-right-color: transparent; }
+.say .bgwait .ring { --cb-ring: color-mix(in oklab, var(--mute) 78%, var(--ink)); --cb-track: color-mix(in oklab, var(--mute) 28%, transparent); }
 .say .bgwait .bglabel { color: color-mix(in oklab, var(--mute) 78%, var(--ink)); }
 .say .bgwait.testing { background: color-mix(in oklab, var(--mute) 14%, var(--wash)); }
 .say .bgwait.testing:hover { background: color-mix(in oklab, var(--mute) 20%, var(--wash)); }
@@ -232,7 +243,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .bgwait .bgitem.link span { text-decoration: underline; text-decoration-color: color-mix(in oklab, var(--mute) 45%, transparent); text-underline-offset: 3px; }
 .say .bgwait .bgitem.link:hover span { color: var(--ink); text-decoration-color: currentColor; }
 .say .bgwait .bgmore { margin-left: auto; }
-@media (prefers-reduced-motion: reduce) { .say .runbar .ring { animation: none; opacity: .8; } }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 /* 一体化圆角输入框：上面附件、中间输入、底下一栏放 +、厂商模型额度、麦克风和发送 */
 .say .box { max-width: 760px; margin: 0 auto; border: 1px solid var(--line); border-radius: 16px; background: var(--wash); display: flex; flex-direction: column; }
 .say .box:focus-within { border-color: var(--honey); }
@@ -241,15 +252,20 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say textarea { width: 100%; min-height: 56px; max-height: 220px; resize: none; border: 0; padding: 11px 14px 4px; background: transparent; color: var(--ink); font: 15px/1.45 -apple-system, "PingFang SC", sans-serif; outline: none; }
 .say.custom textarea { min-height: 44px; max-height: none; }
 :root[data-phone] .say .saydrag { display: none; }
-:root[data-phone] .say { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
+:root[data-phone] .say { padding: 6px 10px calc(10px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px))); }
 :root[data-phone] .say .box { border-radius: 18px; }
 :root[data-phone] .say textarea { min-height: 44px; padding: 10px 14px 4px; font-size: 16px; }
 :root[data-phone] .say .toolsbar { flex-wrap: nowrap; gap: 6px; padding: 4px 8px 8px; }
+/* ▲ 共用输入框 */
 :root[data-phone] .say .tleft { flex-wrap: nowrap; gap: 6px; overflow: hidden; }
 :root[data-phone] .say .under { flex: 1; min-width: 0; flex-wrap: nowrap; gap: 0; overflow: hidden; }
+/* 矮到只剩输入框（横屏弹出键盘）：打字的地方自己滚，发送那一排一直露着 */
+@media (max-height: 300px) { :root[data-phone] .say textarea { min-height: 32px; max-height: max(32px, calc(100dvh - 74px)); } :root[data-phone] .qreplies { display: none; } }
 /* 手机录音或语音转写/失败态：收起左侧按钮与模型条，给波形/提示和重试取消按钮留足空间，防压盖和挤裁 */
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 :root[data-phone] .say .toolsbar:has(#recbusy:not([hidden]), #recwave:not([hidden]), #rectime:not([hidden])) .tleft { display: none; }
 :root[data-phone] .say .toolsbar:has(#recbusy:not([hidden]), #recwave:not([hidden]), #rectime:not([hidden])) .tright { flex: 1; justify-content: flex-end; }
+/* ▲ 共用输入框 */
 :root[data-phone] .say .pick { display: none !important; }
 .say .mpick {
   display: none;
@@ -277,6 +293,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .mpick .ring.solo i { inset: 0; -webkit-mask: none; mask: none; }
 .say .mpick .mchev { flex: none; width: 6px; height: 6px; margin-top: -2px; border: solid var(--mute); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); }
 :root[data-phone] .say .mpick { display: inline-flex; height: 30px; padding: 0 10px 0 11px; }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 :root[data-phone] .say .tbtn, :root[data-phone] .say .sendbtn { width: 36px; height: 36px; }
 :root[data-phone] .say .tbtn::before { width: 18px; height: 18px; }
 :root[data-phone] .say .sendbtn:not(.stop) { background: var(--honey); color: var(--honey-ink); }
@@ -289,13 +306,9 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .recbusy[hidden], .say .recbusy [hidden] { display: none; }
 .say .recbusy button { margin-left: 4px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--paper); color: var(--ink); font: 500 12.5px/1.2 inherit; font-family: inherit; white-space: nowrap; cursor: pointer; }
 .say .recbusy[data-failed] { color: var(--mute); }
-.say .recbusy[data-failed] i { display: none; }
-.say .recbusy i { width: 5px; height: 5px; border-radius: 50%; background: var(--honey); animation: rechop 1s ease-in-out infinite; }
-.say .recbusy i:nth-child(2) { animation-delay: .15s; }
-.say .recbusy i:nth-child(3) { animation-delay: .3s; margin-right: 3px; }
-@keyframes rechop { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-4px); opacity: 1; } }
+.say .recbusy[data-failed] .cb-loading { display: none; }
 .say .sendbtn.pending { animation: breathe 1s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .say .recbusy i, .say .sendbtn.pending, .say .sendbtn.stopping, .say .bgwait .ring, .say .switching .ring { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .say .sendbtn.pending, .say .sendbtn.stopping { animation: none; } }
 .say .toolsbar { display: flex; align-items: center; gap: 6px; padding: 4px 8px 8px; }
 .say .tleft { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .say .tright { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -318,10 +331,11 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .tbtn.add { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E"); }
 .say .tbtn.mic { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='2' width='6' height='12' rx='3'/%3E%3Cpath d='M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8'/%3E%3C/svg%3E"); }
 .say .tbtn.mic[data-rec="1"] { background: color-mix(in oklab, #d64541 18%, transparent); color: #d64541; animation: breathe 1s ease-in-out infinite; }
-.say .tbtn.mic[data-wait="1"] { opacity: .45; cursor: progress; }
+.say .tbtn.mic[data-wait="1"], .say .tbtn.mic[data-open] { opacity: .45; cursor: progress; }
 .say .sendbtn { flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--paper); display: grid; place-items: center; cursor: pointer; }
 .say .sendbtn:hover { background: var(--honey); color: var(--honey-ink); }
 .say .sendbtn::before { content: ""; width: 15px; height: 15px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat; }
+/* ▲ 共用输入框 */
 .say .sendbtn.stop::before { width: 10px; height: 10px; border-radius: 2px; -webkit-mask: none; mask: none; }
 .say .sendbtn.stop.stopping { opacity: .55; animation: breathe 1s ease-in-out infinite; }
 /* 离线：发不出去，发送钮暗下来 */
@@ -331,19 +345,23 @@ body.resizing { user-select: none; cursor: row-resize; }
 .cover[hidden] { display: none; }
 .cover .cb-loading { display: none; min-height: 0; }
 .cover.wait .cb-loading { display: flex; }
-.cover p { margin: 0; padding: 0 24px; max-width: 520px; text-align: center; line-height: 1.7; color: var(--mute); font-size: 14px; letter-spacing: .04em; }
+.cover p { white-space: pre-line; margin: 0; padding: 0 24px; max-width: 520px; text-align: center; line-height: 1.7; color: var(--mute); font-size: 14px; letter-spacing: .04em; }
 .cover.wait p { display: none; }
 .cover button { border: 0; border-radius: 12px; padding: 11px 30px; background: var(--honey); color: var(--honey-ink); font: 700 16px -apple-system, "PingFang SC", sans-serif; cursor: pointer; }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 @keyframes breathe { 50% { opacity: .35; } }
+/* ▲ 共用输入框 */
 :root[data-phone] #log { padding: 12px 14px 8px; }
 :root[data-phone] .ask .opt { min-height: 42px; padding: 9px 14px; }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 .popback { position: fixed; inset: 0; z-index: 35; background: rgb(0 0 0 / .42); }
 .popback[hidden] { display: none; }
 .menu-grip { width: 38px; height: 4px; border-radius: 99px; background: var(--line); margin: 2px auto 10px; }
 .menu-title { padding: 0 10px 8px; font-size: 13px; font-weight: 600; color: var(--mute); }
-:root[data-phone] .menu { left: 0 !important; right: 0 !important; bottom: 0 !important; top: auto !important; max-width: none; max-height: 76dvh !important; border-radius: 18px 18px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 10px 14px calc(18px + env(safe-area-inset-bottom)); z-index: 40; box-shadow: 0 -8px 30px rgb(0 0 0 / .28); }
+:root[data-phone] .menu { left: 0 !important; right: 0 !important; bottom: 0 !important; top: auto !important; max-width: none; max-height: 76dvh !important; border-radius: 18px 18px 0 0; border-left: 0; border-right: 0; border-bottom: 0; padding: 10px 14px calc(18px + max(env(safe-area-inset-bottom, 0px), var(--safe-bottom, 0px))); z-index: 40; box-shadow: 0 -8px 30px rgb(0 0 0 / .28); }
 :root[data-phone] .menu .item { min-height: 44px; padding: 9px 12px 9px 30px; font-size: 15px; border-radius: 11px; }
 :root[data-phone] .menu .item[aria-selected="true"]::before { left: 12px; }
+/* ▲ 共用输入框 */
 .msheet-sec { padding: 8px 4px 4px; }
 .msheet-sec + .msheet-sec { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .msheet-head { font-size: 12px; font-weight: 650; color: var(--mute); padding: 0 6px 8px; }
@@ -399,6 +417,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .pick .ring i.five { -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.3px), #000 calc(100% - 1.9px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.3px), #000 calc(100% - 1.9px)); }
 .say .pick .ring i.week { inset: 2.3px; }
 .say .pick .ring.solo i { inset: 0; -webkit-mask: none; mask: none; }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 .menu { position: fixed; z-index: 20; overflow-y: auto; max-width: 240px; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); box-shadow: 0 10px 32px rgba(0, 0, 0, .22); }
 .menu[hidden] { display: none; }
 .menu .item { display: block; width: 100%; padding: 6px 10px 6px 26px; border: 0; border-radius: 8px; background: none; color: var(--ink); font: 13.5px/1.35 -apple-system, "PingFang SC", sans-serif; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; position: relative; }
@@ -406,14 +425,17 @@ body.resizing { user-select: none; cursor: row-resize; }
 .menu .item:focus-visible { outline: 2px solid var(--honey); outline-offset: -2px; }
 .menu .item[aria-selected="true"] { font-weight: 600; }
 .menu .item[aria-selected="true"]::before { content: ""; position: absolute; left: 10px; top: 50%; width: 4px; height: 8px; margin-top: -6px; border: solid var(--honey); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+/* ▲ 共用输入框 */
 
 /* 额度：一个圆，外圈 5 小时（一道环），里面紧挨着是每周（实心的扇形），不写字；长短和颜色是还剩多少 */
 .tip { position: fixed; z-index: 50; padding: 5px 9px; border-radius: 7px; background: var(--ink); color: var(--paper); font: 12.5px/1.45 -apple-system, "PingFang SC", sans-serif; white-space: pre; pointer-events: none; }
 .tip[hidden] { display: none; }
 /* 菜单里每个模型旁边的两个小圆环 */
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 .menu { max-width: 300px; }
 .menu .item { display: flex; align-items: center; gap: 10px; }
 .menu .item .iname { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+/* ▲ 共用输入框 */
 .menu .irings { display: inline-flex; gap: 4px; }
 .menu .ring { width: 15px; height: 15px; }
 .menu .ring i.five { -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); }
@@ -430,6 +452,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .pick[hidden] { display: none; }
 .say .pick.draw { margin-left: 6px; }
 
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 /* 贴进来的图和文件：输入框里面最上面一排，右上角叉子拿掉；还在存的半透明，存不进去的红框 */
 .say .pics { display: flex; gap: 14px; padding: 10px 12px 2px; overflow-x: auto; scrollbar-width: none; }
 .say .pics[hidden] { display: none; }
@@ -440,7 +463,6 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .pic .fname { font-size: 12.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .say .pic[data-wait] > :not(.up):not(.x) { opacity: .45; }
 .say .pic .up { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--ink); text-shadow: 0 0 4px var(--paper); }
-.say .pic .up:empty::after { content: ""; width: 16px; height: 16px; border: 2px solid var(--honey); border-right-color: transparent; border-radius: 50%; animation: sendspin .8s linear infinite; }
 .say .pic[data-bad] { box-shadow: 0 0 0 2px var(--bad, #d64541); cursor: default; }
 .say .pic[data-bad][data-retry] { cursor: pointer; }
 .say .pic[data-bad][data-retry]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgb(214 69 65 / .55) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-2.64-6.36'/%3E%3Cpath d='M21 3v6h-6'/%3E%3C/svg%3E") center / 22px 22px no-repeat; pointer-events: none; }
@@ -449,6 +471,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .pic .x { position: absolute; top: -6px; right: -6px; z-index: 2; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--paper); cursor: pointer; display: grid; place-items: center; }
 .say .pic .x::before, .say .pic .x::after { content: ""; position: absolute; width: 9px; height: 1.6px; border-radius: 1px; background: currentColor; transform: rotate(45deg); }
 .say .pic .x::after { transform: rotate(-45deg); }
+/* ▲ 共用输入框 */
 
 /* 桌面端与手机端复用的三栏统一模型选择弹窗 */
 .menu.mpicker { z-index: 40; max-width: min(580px, calc(100vw - 16px)); padding: 12px; border-radius: 14px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
@@ -460,6 +483,8 @@ body.resizing { user-select: none; cursor: row-resize; }
 @media (max-width: 560px) {
   .menu.mpicker { left: 8px !important; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important; max-width: none; min-width: 0 !important; max-height: 78vh !important; }
 }
+/* 矮到只剩一窄条（横屏弹出键盘）：整张面板一起滚，不把选项挤没 */
+@media (max-height: 300px) { .menu.mpicker { max-height: calc(100dvh - 8px) !important; overflow-y: auto; } .menu.mpicker .mp-body { flex: none; overflow: visible; } }
 /* 打「/」弹出的命令与技能菜单（贴着输入框上沿）、选中的技能标签（框里、用户消息里一样） */
 .say .box { position: relative; }
 .slashmenu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); max-height: min(320px, 50vh); overflow-y: auto; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); box-shadow: 0 8px 28px rgb(0 0 0 / .14); z-index: 6; display: grid; gap: 1px; }
@@ -486,6 +511,25 @@ body.resizing { user-select: none; cursor: row-resize; }
 .welcome-intro { margin: 0; font-size: 18px; line-height: 1.5; }
 .welcome h2.welcome-intro { font-size: 22px; font-weight: 650; }
 .welcome-detail { margin: 6px 0 0; line-height: 1.6; }
+/* 第一次用的清单：空对话里排在欢迎词下面，聊起来以后收在输入框上面 */
+.start-spot { margin-top: 18px; }
+.start-spot:empty { margin: 0; }
+.start-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.start-head .welcome-label { margin: 0; }
+.start-off { min-height: 32px; padding: 0 6px; border: 0; background: none; color: var(--mute); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.start-list { margin: 0; padding: 0; list-style: none; }
+.start-list li { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: center; gap: 0 10px; padding: 7px 0; }
+.start-list small { grid-column: 2; color: var(--mute); font-size: 13px; line-height: 1.45; }
+.start-tick { width: 16px; height: 16px; box-sizing: border-box; border: 1.5px solid var(--mute); border-radius: 50%; }
+.start-list .done .start-tick { border-color: var(--honey); background: var(--honey) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8.4l2.7 2.6L12 5.6'/%3E%3C/svg%3E") center/100%; }
+.start-go { justify-self: start; min-height: 28px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; line-height: 28px; }
+button.start-go { cursor: pointer; text-decoration: underline; text-decoration-color: var(--honey); text-underline-offset: 4px; }
+.start-list .done .start-go { color: var(--mute); font-weight: 400; }
+.startbar { max-width: 760px; margin: 0 auto 6px; padding: 2px 10px; border-radius: 8px; background: var(--wash); font: 13px/1.5 -apple-system, "PingFang SC", sans-serif; }
+.startbar[hidden] { display: none; }
+.start-more { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.start-more small { color: var(--mute); font-size: 12px; font-weight: 400; }
+@media (pointer: coarse) { .start-off, .start-more, button.start-go { min-height: 44px; } button.start-go { line-height: 44px; } button.start-go + small { margin-top: -8px; } }
 .welcome-label { margin: 20px 0 4px; font-size: 14px; font-weight: 600; }
 .welcome-actions { margin: 0; padding: 0; list-style: none; }
 .welcome-action { --welcome-action-hit-height: 36px; display: flex; align-items: flex-start; gap: 10px; }
@@ -510,21 +554,22 @@ body.resizing { user-select: none; cursor: row-resize; }
 /* 对话服务持续断连（超过约 3 秒）时的顶部温和轻量提示，非阻塞且不遮盖草稿 */
 .reconnbar { position: relative; z-index: 7; flex: none; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 14px; border-bottom: 1px solid color-mix(in oklab, var(--honey) 40%, var(--line)); background: color-mix(in oklab, var(--honey) 14%, var(--paper)); color: var(--ink); font-size: 13px; line-height: 1.4; }
 .reconnbar[hidden] { display: none; }
+.reconnbar button { flex: none; padding: 2px 10px; border: 1px solid var(--honey); border-radius: 7px; background: var(--honey); color: var(--honey-ink); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
 /* Agent 起不来、退出了：顶上一条，写明原因、给「重新打开」；记录、输入框和换模型照常用 */
 .downbar { position: relative; z-index: 4; flex: none; display: flex; align-items: center; gap: 8px 12px; padding: 8px 14px; border-bottom: 1px solid color-mix(in oklab, var(--honey) 45%, var(--line)); background: color-mix(in oklab, var(--honey) 16%, var(--paper)); color: var(--ink); font-size: 13.5px; line-height: 1.45; }
-.downbar[hidden], .downbar .ring[hidden] { display: none; }
+.downbar[hidden] { display: none; }
 .downsay { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
 .downsay b { font-weight: 600; margin-right: 8px; }
 .downacts { flex: none; display: flex; align-items: center; gap: 8px; }
 .downacts > button { height: 32px; margin: 0; padding: 0 14px; border: 0; border-radius: 8px; background: var(--honey); color: var(--honey-ink); font: inherit; font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; }
 .downacts > button:disabled { opacity: .55; cursor: progress; }
 :root[data-phone] .downacts > button { height: 38px; }
-.reconnbar .ring, .downbar .ring { flex: none; width: 11px; height: 11px; border: 1.7px solid color-mix(in oklab, var(--honey) 85%, var(--ink)); border-right-color: transparent; border-radius: 50%; animation: sendspin .9s linear infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .reconnbar .ring, .downbar .ring, .say .tbtn.mic[data-rec="1"], .say .sendbtn.stop.stopping, .say .pic .up:empty::after { animation: none; }
-  .reconnbar .ring, .downbar .ring { opacity: .8; }
+  .say .tbtn.mic[data-rec="1"], .say .sendbtn.stop.stopping { animation: none; }
   .syncbar::after { animation: none; width: 100%; opacity: .6; }
 }
 
-.say .recbusy button, .say .recbusy i, .say .tright > :is(.tbtn, .sendbtn) { flex: none; }
+/* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
+.say .recbusy button, .say .tright > :is(.tbtn, .sendbtn) { flex: none; }
 #recsay { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* ▲ 共用输入框 */

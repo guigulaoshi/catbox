@@ -72,6 +72,13 @@ test('页面里的异步条件用 untilIn 等：waitForFunction 拿到 Promise �
   assert.deepEqual(bad, []);
 });
 
+test('轮询里要读文件、问服务的，每次隔一小会儿：一刻不停地读，Windows 上写的那边换不掉文件', () => {
+  const HOT = /\b(?:while|for) \([^{]*\(await\b.*setImmediate/, bad = [];
+  assert.match('while (!(await state()).ok) await new Promise(r => setImmediate(r));', HOT); assert.doesNotMatch('while (!done()) await new Promise(r => setImmediate(r));', HOT);
+  for (const f of testFiles()) { if (f === fileURLToPath(import.meta.url)) continue; readFileSync(f, 'utf8').split('\n').forEach((line, i) => { if (HOT.test(line)) bad.push(`${path.relative(root, f)}:${i + 1}`); }); }
+  assert.deepEqual(bad, [], '改成 setTimeout(r, 20)');
+});
+
 // 顶层 await 夹在测试中间：前面的测试先跑完时，Node 以为整个文件都测完了，提前跑根上的 test.after（删临时目录、关浏览器），后面的测试偶尔成片失败
 test('有根收尾钩子的测试文件，顶层 await 都写在第一条测试前面', () => {
   const bad = [];

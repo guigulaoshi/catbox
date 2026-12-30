@@ -4,7 +4,7 @@
 // 发现对话服务换了，就给记录里还在等的对话发一句，让它查做到哪了、接着做完。只重启主服务时对话服务没换，后台的东西还在，不发。
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { writeJson } from '../lib/agent/jsonfile.mjs';
+import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 
 const KINDS = new Set(['job', 'agent', 'wake']);
 const MAX_AGE = 24 * 3600e3;
@@ -19,9 +19,9 @@ export function resumeText(items) {
 
 // file：记录放哪；gen()：现在的对话服务是哪一个（没起来回空）；waitingAll()：{ 对话编号: [{ kind, name, task }] }；send(id, text)：发进那段对话
 // pendingWakes()（可选）：{ 对话编号: { at } }，检出后台任务已完成并写入记录但 Agent（如 agy acp）未自动续跑的对话，超时后自动发一句唤醒
-export function createBgResume({ file, gen, waitingAll, send, pendingWakes = null, busy = async () => false, wakeGraceMs = 15e3, now = Date.now }) {
-  const read = async () => { try { return JSON.parse(await readFile(file, 'utf8').catch(() => 'null') || 'null'); } catch { return null; } };
-  const save = j => writeJson(file, j);
+export function createBgResume({ file, gen, waitingAll, send, pendingWakes = null, busy = async () => false, wakeGraceMs = 15e3, now = Date.now, io = { read: readJson, write: writeJson } }) {
+  const read = () => io.read(file, null);
+  const save = j => io.write(file, j);
   // 一圈没走完（打开对话可能要等一会儿）不再起下一圈
   let busyTick = null;
   const tick = () => (busyTick ||= step().finally(() => { busyTick = null; }));

@@ -28,9 +28,13 @@ if (!['general', 'agent', 'conn', 'data'].includes(activeTab)) activeTab = 'gene
 async function waiting(c, fn) {
   if (c.getAttribute('aria-busy')) return;
   c.setAttribute('aria-busy', 'true');
-  try { await fn(); } finally { c.removeAttribute('aria-busy'); }
+  try { await fn(); } finally { c.removeAttribute('aria-busy'); drawHeld(); }
 }
-let mode = '', lang = window.catboxLang || 'zh';
+// 那一排里有按钮正在等：先不重画（一重画转圈就没了，还能再点一次），等它放开了再画
+const heldDraws = new Set();
+const heldBy = (id, draw) => !!$(id).querySelector('[aria-busy]') && !!heldDraws.add(draw);
+function drawHeld() { const all = [...heldDraws]; heldDraws.clear(); for (const draw of all) draw(); }
+let mode = '', issueCard = true, lang = window.catboxLang || 'zh';
 let chatModels = [];
 let hiddenSet = new Set();
 let agentInfo = null;
@@ -89,8 +93,18 @@ window.addEventListener('message', e => {
     activeTab = e.data.tab;
     try { localStorage.setItem('catbox-settings-tab', activeTab); } catch { /* 忽略 */ }
     syncTabs();
+    if (/^sec-[a-z-]+$/.test(e.data.at || '')) reveal(e.data.at);
   }
 });
+// 滚到这一块：上面几块的数据还在读、会把它往下推，头两秒里跟着
+function reveal(id) {
+  const box = $(id), until = Date.now() + 2000;
+  let y = -1;
+  const step = () => { const top = Math.round(box.getBoundingClientRect().top); if (top !== y) { box.scrollIntoView({ block: 'start' }); y = Math.round(box.getBoundingClientRect().top); } if (Date.now() < until) timer = setTimeout(step, 150); };
+  let timer = 0;
+  for (const ev of ['wheel', 'touchstart', 'pointerdown', 'keydown']) addEventListener(ev, () => clearTimeout(timer), { once: true, passive: true });
+  step();
+}
 
 $('subtabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-tab]');
@@ -101,6 +115,7 @@ $('subtabs').addEventListener('click', e => {
 });
 
 function drawPrefs() {
+  if (heldBy('modes', drawPrefs) || heldBy('langs', drawPrefs)) return;
   const now = mode || '';
   $('modes').replaceChildren(...MODES.map(m => {
     const b = el('button', 'pill'); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(now === m.key));
@@ -113,16 +128,26 @@ function drawPrefs() {
     });
     return b;
   }));
+  // 回复末尾要不要出「提交问题」的卡片
+  const ic = $('issuecard');
+  if (!ic.getAttribute('aria-busy')) ic.checked = issueCard;
+  ic.onchange = () => waiting(ic, async () => {
+    ic.disabled = true;
+    const r = await post('/api/theme', { issueCard: ic.checked }).catch(() => null);
+    if (!r || r.error) sayFail(r?.error); else { issueCard = r.issueCard !== false; wire.postMessage('changed'); }
+    ic.checked = issueCard; ic.disabled = false;
+  });
   $('langs').replaceChildren(...LANGS.map(l => {
     const b = el('button', 'pill'); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(lang === l.key));
     const t = el('span', '', l.name); t.translate = false;
     b.append(t);
     b.onclick = async () => {
       if (lang === l.key || b.getAttribute('aria-busy')) return;
-      b.setAttribute('aria-busy', 'true');   // 存上了整页重载，转圈一直到换掉
+      b.setAttribute('aria-busy', 'true');
       const r = await post('/api/theme', { lang: l.key }).catch(() => null);
-      if (!r || r.error) { b.removeAttribute('aria-busy'); sayFail(r?.error); return; }   // 没存上：按钮放开、语言不变，能再点
-      lang = l.key; wire.postMessage('lang'); if (window.top === window) location.reload();
+      if (!r || r.error) { b.removeAttribute('aria-busy'); drawHeld(); sayFail(r?.error); return; }   // 没存上：按钮放开、语言不变，能再点
+      lang = l.key; b.removeAttribute('aria-busy'); drawHeld(); drawPrefs();   // 存好了就放开：外壳可能要等对话里没处理完的录音、附件才重载
+      wire.postMessage('lang'); if (window.top === window) location.reload();
     };
     return b;
   }));
@@ -161,6 +186,7 @@ async function saveLimit(patch) {
   drawLimit();
 }
 function drawLimit() {
+  if (heldBy('limit-modes', drawLimit)) return;
   const { mode, fallbacks } = limitOf();
   $('limit-modes').replaceChildren(...LIMIT_MODES.map(m => {
     const b = el('button', 'pill', m.name); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(mode === m.key));
@@ -258,6 +284,7 @@ async function refreshChatModels(force = false) {
 function updateEvent(topic, data) {
   if (topic === 'agent-update') void loadUpdates();
   if (topic === 'self-update') void loadSelf();
+  if (topic === 'addons') void loadAddons();
   if (topic === 'android-update') void loadAppUpdate();
   if (topic === 'usage' && data?.agent === 'models') void refreshChatModels();
   if (topic === 'theme') void loadTheme().then(() => { $('theme').href = `/theme.css?t=${Date.now()}`; drawPrefs(); });
@@ -268,12 +295,13 @@ if (window.parent !== window && 'BroadcastChannel' in window) {
   const source = new EventSource('/api/events');
   source.addEventListener('agent-update', () => updateEvent('agent-update'));
   source.addEventListener('self-update', () => updateEvent('self-update'));
+  source.addEventListener('addons', () => updateEvent('addons'));
   source.addEventListener('android-update', () => updateEvent('android-update'));
   source.addEventListener('theme', () => updateEvent('theme'));
   source.addEventListener('usage', e => { try { updateEvent('usage', JSON.parse(e.data)); } catch { /* 忽略损坏的事件 */ } });
 }
 // 猫窝自己的版本：有新版显示提醒和更新按钮；代码换好、服务还没换新的给重启按钮
-let selfRequest = 0, selfStarting = false;
+let selfRequest = 0, selfStarting = false, selfPoll = 0;
 async function loadSelf() {
   const request = ++selfRequest, v = await read('/api/update');
   if (request !== selfRequest) return;
@@ -282,14 +310,24 @@ async function loadSelf() {
   if (v.source) { box.replaceChildren(el('span', '', '开发版')); return; }
   const now = el('b', 'storesize', v.current || '—'); now.translate = false;
   box.replaceChildren(now);
-  const busy = selfStarting || v.running;
-  if (busy || v.restarting) box.append(el('span', 'cb-loading inline'), el('span', '', busy ? '更新中' : '等对话空下来重启'));
+  const up = v.upgrade, busy = selfStarting || v.running, waits = v.restarting || (up?.active && up.phase === 'wait');
+  clearTimeout(selfPoll);
+  if (up?.active) selfPoll = setTimeout(() => void loadSelf(), 3000);   // Agent 边做边写到哪了
+  if (busy || waits) {
+    box.append(el('span', 'cb-loading inline'), el('span', '', waits ? '等对话空下来重启' : up?.phase === 'repair' ? '重启好了，在收尾' : '更新中'));
+    if (up?.active && up.by) {
+      const who = el('span', 'note'); who.append(plain(up.by), ' ', el('span', '', up.step ? '正在做：' : '正在查这台电脑的情况'));
+      if (up.step) who.append(plain(up.step));
+      box.append(who);
+    }
+  }
   else if (v.available) {
     const go = el('button', 'ag-update', '更新'), tip = el('span'), notes = el('a', '', '更新内容');
     go.type = 'button'; go.onclick = startSelfUpdate;
     tip.append(el('span', '', '有新版'), ' ', plain(v.latest));
     notes.href = v.url; notes.target = '_blank'; notes.rel = 'noopener';
     box.append(tip, go, notes);
+    if (v.hand) { const by = el('span', 'note'); by.append(el('span', '', '更新由它来做：'), plain(v.hand), el('span', '', '。先查清这台电脑的情况、写好方案再动手，中间不停下来问权限，会用一些额度')); box.append(by); }
   } else if (v.error) {
     // 代码换好了、后面没做完：再点一次接着做
     const go = el('button', 'pickbtn', '重试'); go.type = 'button'; go.onclick = startSelfUpdate; box.append(go);
@@ -298,9 +336,38 @@ async function loadSelf() {
     go.onclick = () => { try { void window.parent.catboxRelaunch('services'); } catch { /* 不在外壳里 */ } };
     box.append(el('span', '', '重启后用上新版'), go);
   } else if (v.latest && !v.stale) box.append(el('span', 'ag-version-status', '已是最新'));
-  if (busy || v.restarting) return;
-  if (v.error) { const bad = el('span', 'bad', '更新失败'); bad.title = T(v.error); box.append(bad); }
+  if (up?.hasPlan && (busy || waits || ['done', 'failed', 'ask'].includes(up.phase))) box.append(planBox(up, busy || waits));
+  if (busy || waits) return;
+  if (v.ask) { const q = el('span', 'note'); q.append(el('b', '', '要你定一件事'), ' ', plain(v.error)); box.append(q); }
+  else if (v.error) { const bad = el('span', 'bad', '更新失败'); bad.title = T(v.error); box.append(bad, helpButton(T(`更新猫窝没做完：${v.error}`)), el('span', 'note', v.error)); }
+  else if (v.appOld) {
+    // 猫窝本身是新的，只差外壳：照常能用，想换再点
+    const go = el('button', 'pickbtn', '重试'); go.type = 'button'; go.onclick = startSelfUpdate;
+    const why = el('span', 'note'); why.append(el('span', '', /^重启以后/.test(v.appOld) ? '猫窝已经是新版、能照常用，还有几步没做完' : '猫窝能照常用，只有桌面外壳没换新'), ' ', plain(v.appOld)); box.append(go, why);
+  }
   if (v.stale) box.append(el('span', 'bad', '版本来源暂不可用'));
+}
+// Agent 写的升级方案，点开看；做完了最上面是它说的结果
+let planOpen = false;
+function planBox(up, live) {
+  const d = el('details', 'selfplan'), text = el('pre', '', ''); text.translate = false;
+  d.append(el('summary', '', live ? '看升级方案' : '上次更新的记录'));
+  if (!live && up.summary) { const said = el('p', '', up.summary); said.translate = false; d.append(said); }
+  d.append(text);
+  const fill = async () => { if (!text.textContent) text.replaceChildren(el('span', 'cb-loading inline')); const j = await read('/api/update/plan'); text.textContent = j ? j.text : T('没连上，稍后再试'); };
+  d.ontoggle = () => { planOpen = d.open; if (d.open) void fill(); };
+  d.open = planOpen;
+  return d;
+}
+// 猫窝里叫不动 Agent 时：复制一段求助的话，用户贴给平时用的命令行 Agent（lib/rescue.mjs）
+function helpButton(problem) {
+  const b = el('button', 'pickbtn', '让 AI 来修'); b.type = 'button'; b.title = T('复制一段话，发给你平时用的命令行 Agent（Claude Code、Codex 这类）');
+  b.onclick = () => waiting(b, async () => {
+    const j = await read(`/api/rescue?${new URLSearchParams({ problem, lang: window.catboxLang === 'en' ? 'en' : 'zh' })}`);
+    const ok = !!j?.text && await navigator.clipboard.writeText(j.text).then(() => true, () => false);
+    b.textContent = T(ok ? '已复制，发给命令行 Agent' : '没复制上');
+  });
+  return b;
 }
 async function startSelfUpdate() {
   if (selfStarting) return;
@@ -311,6 +378,56 @@ async function startSelfUpdate() {
   if (!r?.ok) sayFail(r?.error);
   await loadSelf();
 }
+// 别人做的模板和技能：贴 GitHub 链接装；装着的列在下面，能更新、移除（第一下变「确认移除」，4 秒内再点才移除）
+let addonRequest = 0, addonAsked = null;   // 这一页点了、还没等到结果的那件事：{ key, taken }，taken 是电脑收下了
+async function loadAddons() {
+  const request = ++addonRequest, v = await read('/api/addons');
+  if (request !== addonRequest) return;
+  const box = $('addon-list'), add = $('addon-add'), busy = v?.job;
+  if (!v) { const again = el('button', 'pickbtn', '重试'); again.type = 'button'; again.onclick = () => { box.replaceChildren(el('span', 'cb-loading inline')); void loadAddons(); }; box.replaceChildren(el('span', '', '没连上'), again); return; }
+  const adding = busy?.what === 'install';
+  add.textContent = T(adding ? '正在安装…' : '安装'); add.disabled = !!busy; $('addon-url').disabled = !!busy;
+  if (adding) add.setAttribute('aria-busy', 'true'); else add.removeAttribute('aria-busy');
+  // 收下了、现在又没有在做的：就是完了。结果不是它的（服务重启过、别处又做了一件）说一声，不留着挡后面的
+  if (!busy && addonAsked?.taken) {
+    const { key } = addonAsked, last = v.last && `${v.last.what} ${v.last.target}` === key ? v.last : null;
+    addonAsked = null;
+    if (!last) sayFail('没拿到结果，看看下面的列表里有没有'); else if (!last.ok) sayFail(last.error); else if (last.what === 'install') $('addon-url').value = '';
+  }
+  box.replaceChildren(...v.items.map(x => {
+    const key = `${x.kind}:${x.id}`, mine = busy?.target === key ? busy.what : '';
+    const row = el('div', 'addon-row'), who = el('div', 'addon-who'), acts = el('div', 'addon-acts');
+    const name = el('b', '', (window.catboxLang === 'en' && x.nameEn) || x.name), from = el('a', '', x.slug);
+    name.translate = from.translate = false; from.href = x.url; from.target = '_blank'; from.rel = 'noopener';
+    who.append(name, el('span', 'addon-kind', x.kind === 'template' ? '模板' : '技能'), from);
+    if (x.official) acts.append(el('span', 'ag-version-status', '官方'));
+    else if (x.available || mine === 'update') {
+      const go = el('button', 'ag-update', mine === 'update' ? '更新中' : '有新版 · 更新'); go.type = 'button'; go.disabled = !!busy;
+      if (mine === 'update') go.setAttribute('aria-busy', 'true');
+      go.onclick = () => addonDo('update', key); acts.append(go);
+    }
+    const off = el('button', 'pickbtn', mine === 'remove' ? '正在移除…' : '移除'); off.type = 'button'; off.disabled = !!busy;
+    if (mine === 'remove') off.setAttribute('aria-busy', 'true');
+    off.onclick = () => {
+      if (off.classList.contains('sure')) return void addonDo('remove', key);
+      off.classList.add('sure'); off.textContent = T('确认移除');
+      setTimeout(() => { if (off.isConnected && !off.disabled) { off.classList.remove('sure'); off.textContent = T('移除'); } }, 4000);
+    };
+    acts.append(off); row.append(who, acts);
+    return row;
+  }));
+}
+async function addonDo(what, target) {
+  if (addonAsked) return;
+  addonAsked = { key: '', taken: false };
+  const at = what === 'install' ? $('addon-add') : document.activeElement;
+  at?.setAttribute?.('aria-busy', 'true');
+  const r = await post(`/api/addons/${what}`, what === 'install' ? { url: target } : { key: target });
+  if (r?.ok) addonAsked = { key: `${what} ${r.target}`, taken: true };   // 链接写法不一，认服务端认出来的仓库
+  else { addonAsked = null; at?.removeAttribute?.('aria-busy'); sayFail(r?.error); }
+  await loadAddons();
+}
+$('addon-form').onsubmit = e => { e.preventDefault(); const url = $('addon-url').value.trim(); if (url) void addonDo('install', url); else $('addon-url').focus(); };
 function updateButton(agent) {
   const button = el('button', 'ag-update');
   button.type = 'button';
@@ -597,7 +714,7 @@ function drawConnections() {
     const info = el('div', 'int-info');
     const top = el('div', 'int-top');
     const [dot, text] = connState(c);
-    const name = el('b', '', c.name); name.translate = false;
+    const name = el('b', '', (window.catboxLang === 'en' && c.nameEn) || c.name); name.translate = false;
     top.append(el('span', `int-dot${dot ? ` ${dot}` : ''}`), name, el('span', 'int-status', text));
     info.append(top);
     if (c.account) { const acc = el('div', 'int-val', `@${c.account}`); acc.translate = false; info.append(acc); }
@@ -658,7 +775,7 @@ if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChann
 else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); for (const t of ['connections', 'devices', 'inventory']) es.addEventListener(t, () => onTopic(t)); }
 
 // 皮肤和语言一取到就先画（这一步快）；Agent、连接要问各家命令行和账号，可能要好几秒，取到之前那几块转圈（data-wait）
-const loadTheme = () => read('/api/theme').then(t => { if (t) { mode = t.mode || ''; lang = t.lang || window.catboxLang || 'zh'; } });
+const loadTheme = () => read('/api/theme').then(t => { if (t) { mode = t.mode || ''; issueCard = t.issueCard !== false; lang = t.lang || window.catboxLang || 'zh'; } });
 async function load() {
   const [, am, ag, ig] = await Promise.all([
     loadTheme(),
@@ -823,7 +940,7 @@ function drawLocationSync() {
           try { void window.top?.catboxSyncLocation?.(true); } catch { /* 跨域忽略 */ }
         } else {
           nativeSync('kv.set', { key: 'location.sync', value: '0' });
-          await fetch('/api/location', { method: 'DELETE', headers: { 'X-Catbox': '1' } }).catch(() => null);
+          if (!(await window.top?.catboxClearLocation?.())) sayFail('已经关了；电脑上存的位置还没清掉，连上电脑后自动清');
         }
       });
     } finally {
@@ -855,6 +972,7 @@ drawLocationSync();
 drawWebDebug();
 void loadAppUpdate();
 void loadSelf();
+void loadAddons();
 // 由外壳确认并执行重启。不用等任何数据，放在下面那几个 await 前面，接口慢时按钮也马上在
 try {
   if (window.parent !== window && typeof window.parent.catboxRelaunch === 'function') {

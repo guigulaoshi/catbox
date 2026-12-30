@@ -59,8 +59,8 @@ test('对话页：加载记录的遮罩、往上翻读更早的记录都是转�
     push({ op: 'reset', items, phase: 'idle', now });
     await page.waitForFunction(() => document.getElementById('cover').hidden && document.body.innerText.includes('第 39 句'));
     // 手上的先补完（一打开只画最后一截），再滑到顶才去取更早的
-    await page.waitForFunction(() => { const l = document.getElementById('log'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); return !!document.querySelector('#log .olderspin .cb-loading.inline'); }, null, { polling: 100 });
-    assert.match(await svgOf(page, '#log .olderspin .cb-loading'), /cb-spin/);
+    await page.waitForFunction(() => { const l = document.getElementById('log'); l.scrollTop = 0; l.dispatchEvent(new Event('scroll')); return !!document.querySelector('#log .olderspin.cb-loading'); }, null, { polling: 100 });
+    assert.match(await svgOf(page, '#log .olderspin.cb-loading'), /cb-spin/);
     older.open();
     await page.waitForFunction(() => document.body.innerText.includes('更早的一句') && !document.querySelector('.olderspin'));
   } finally { older.open(); await page.close(); srv.close(); }

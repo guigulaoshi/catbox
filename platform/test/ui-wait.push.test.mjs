@@ -133,3 +133,28 @@ test('服务型页面：服务停掉后 SSE 与切走再切回都能切回等待
     await b.close();
   }
 });
+
+test('手机上存过的服务页，服务停了再打开：停在等待页，不跳回存着的旧页；电脑也连不上时存着的照旧能看', ui, async () => {
+  const svc = http.createServer((_q, r) => { r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); r.end('<h1 id="ok">ok</h1>'); });
+  await new Promise(ok => svc.listen(0, '127.0.0.1', ok));
+  const port = svc.address().port, target = `/svc/${port}/p`;
+  const b = await shellBox([{ id: 'aa', name: '甲', tabs: [{ id: 'p', name: '页', url: `http://127.0.0.1:${port}/p` }] }]);
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage(); page.setDefaultTimeout(15000);
+  const kept = () => page.evaluate(async t => !!(await caches.match(new URL(t, location.origin).href)), target);
+  try {
+    await page.goto(b.base);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.goto(b.base + target); await page.waitForSelector('#ok');
+    await until('服务页存下来', kept);
+    svc.closeAllConnections(); await new Promise(ok => svc.close(ok));
+    const wait = `${b.base}/raw/catbox/tabs/wait/index.html?id=aa&lang=zh&url=${encodeURIComponent(target)}`;
+    await page.goto(wait);
+    await page.waitForSelector('main:not([hidden])');
+    assert.match(page.url(), /tabs\/wait/);
+    b.box.server.closeAllConnections(); b.box.server.close();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForSelector('#ok');
+  } finally { await ctx.close(); await b.close(); svc.closeAllConnections(); svc.close(); }
+});

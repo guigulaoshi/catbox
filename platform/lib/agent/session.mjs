@@ -1,5 +1,5 @@
 // 一段 Agent 对话：底下是哪个 Agent 由驱动管，这里只管大家都一样的东西——对话条目、要你回答的、现在在干嘛、谁在看。
-// 条目：{ k: 'me' | 'ai' | 'tools' | 'note' | 'ask', … }（和手机对话页、Claude 记录解析出来的一样）。
+// 条目：{ k: 'me' | 'ai' | 'tools' | 'note' | 'ask', … }（和手机对话页、Claude 记录解析出来的一样）。「我」那条的 endAt：接这句话的那一轮什么时候完的，还没完、还排着的没有（turn-reply.mjs 用）。
 // 状态五种：idle 空闲、run 在干、ask 等你、done 干完了、error 出错；驱动退出了是 gone。
 // 不让它卡死：在干活时好几分钟没动静（电脑睡着的时间不算）就告诉页面（stuck），页面给停下、重开；停下等它应答，等不到就收掉，
 // 下一句接着原来那段。Agent 报的错归成几种说清楚（plain.mjs），原话和它的退出、认不出的消息都记进日志（CatBox日志）。
@@ -58,7 +58,10 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   const items = initial.slice(), listeners = new Set();
   let phase = options.prompt ? 'run' : 'idle', error = '', startedAt = Date.now(), outAt = Date.now(), doneAt = 0, driver = null;
   // waiting：这一轮在干时又发进来的话（不管是排在这边还是交给命令行自己排），这一轮结束就清；换 Agent 时带给新的那一段
-  const queue = [], warmQueue = [], waiting = [];
+  const queue = [], warmQueue = [], waiting = [], SETTLE_MS = 3000;
+  let settleAt = 0;   // 这一轮答的时候又发来过话：命令行自己排着的，答完要隔一下才接着做
+  // owed：说了、接它的那一轮还没完的话 { msg, cut }；cut：这一轮跑着时插进去的
+  const owed = [];
   // 日志不跟着对话删：无痕对话的不写编号，话里带的编号和目录也抹掉
   const hush = text => (secret ? [options.cwd, id].filter(Boolean).reduce((t, x) => t.split(x).join('…'), text) : text);
   const say = text => log(`[对话 ${secret ? '无痕' : id} ${agent}] ${hush(String(text)).slice(0, 2000)}`);
@@ -114,6 +117,23 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     if (items.length > KEEP + SPARE) { items.splice(0, items.length - KEEP); broadcast(snapshot()); persist(false); return; }
     put(items.length - 1, item);
   };
+  // 一轮完了：这一轮接到的话记上完的时间。还排着没送到的归下一轮；插进去的话后面一句回话都没有，说明这一轮没看到它，也归下一轮（all：停下或出错的，不再等）
+  // 这一轮给右栏加了新的一页：对话里留一行，点了就过去（页面不自动切，免得打断正在看的）
+  let hadPages = phase === 'run' ? options.pages?.() || null : null;
+  function tellPages() {
+    if (!hadPages) return;
+    const had = hadPages; hadPages = null;
+    for (const page of new Set(options.pages?.() || [])) if (!had.includes(page)) push({ k: 'note', text: `新页面：${page}`, page, at: Date.now() });
+  }
+  function endTurn(all = false) {
+    const at = Date.now(), lastAi = items.findLastIndex(x => x.k === 'ai');
+    for (const x of owed.splice(0)) {
+      const i = items.indexOf(x.msg);
+      if (queue.includes(x.msg.text) || (x.cut && !all && i > lastAi)) { owed.push({ ...x, cut: false }); continue; }
+      x.msg.endAt = at;
+      if (i >= 0) put(i, x.msg);
+    }
+  }
   const pendingAsks = () => items.filter(x => x.k === 'ask' && !x.done);
   // 正在回的权限卡片点的是哪个钮（提问编号 → 选项编号）：收起时记成已允许 / 已拒绝
   const replied = new Map();
@@ -128,11 +148,12 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     if (phase === 'gone') return;
     if (p === 'gone') { clearInterval(ticker); clearTimeout(stopTimer); }
     if (p !== 'run') { quiet = 0; if (stuck) setStuck(false); }
+    if (p === 'done' && waiting.length) settleAt = Date.now() + SETTLE_MS;
     if (p !== 'run' && p !== 'ask') waiting.length = 0;
     const next = pendingAsks().length && p !== 'gone' ? 'ask' : p;
     if (next === phase && err === error) return;
     const busy = x => x === 'run' || x === 'ask';
-    if (busy(next) && !busy(phase)) runAt = Date.now();
+    if (busy(next) && !busy(phase)) { runAt = Date.now(); hadPages = options.pages?.() || null; }
     else if (!busy(next)) { runAt = 0; stopping = false; }
     phase = next; error = err;
     broadcast({ op: 'phase', phase, error, runAt, stopping, now: Date.now() });
@@ -168,6 +189,8 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     listeners.clear();
   }
 
+  // 要接的那段新开以后一句都没说过：接不上就安静地再开一段，记录都在这边，没丢什么
+  const lostWasBlank = () => !!options.resume && options.blank?.get() === options.resume;
   function emit(ev) {
     outAt = Date.now();
     quiet = 0;
@@ -176,13 +199,18 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     // 已主动收掉（phase === 'gone'）后，底层进程迟到的 exit / 报错只记日志，绝不再往对话条目或缓存里塞「退出码 143」
     if (phase === 'gone') return;
     if (ev.t === 'alive') return;
+    // 驱动答应当场换、Agent 却不认：照不能当场换的办，重起接着
+    if (ev.t === 'retune-lost') {
+      if (phase === 'run' || phase === 'ask' || warming || swapping) { laterTune = true; setSwitching({ label: tuneLabel || options.model || '新模型', state: 'wait', reason: 'run' }); } else void swapWhenFree('', tuneLabel);
+      return;
+    }
     if (ev.t === 'wait') { holdUntil = Math.max(holdUntil, Date.now() + ev.ms + 60000); return; }
     if (ev.t === 'limit') { resetAt = ev.resetAt; if (limitAt) tellLimit(); return; }
     if (ev.t === 'retry') { say(`在重试：${ev.text}`); if (!retried) { retried = true; push({ k: 'note', text: '出错了，正在重试…', at: Date.now() }); } return; }
     if (ev.t === 'err') { seeLimit(ev.text, ev.kind); say(`出错：${ev.text}`); push({ k: 'note', text: plain(ev.text, ev.kind), at: Date.now() }); return; }
-    if (ev.t === 'id') { onNative(ev.id); return; }
+    if (ev.t === 'id') { if (ev.id && ev.id !== options.resume && !talked) options.blank?.set(ev.id); onNative(ev.id); return; }
     // 驱动自己接不上原来那段、新开了（Codex、ACP）
-    if (ev.t === 'fresh') { say(`接不上原来那段，新开了：${ev.text || ''}`); fresh = '原来那段对话接不上，新开了一段'; return; }
+    if (ev.t === 'fresh') { say(`接不上原来那段，新开了：${ev.text || ''}`); fresh = lostWasBlank() ? '' : '原来那段对话接不上，新开了一段'; return; }
     if (ev.t === 'ai') {
       inFlight = ''; recoverTried = 0;
       const lastOne = items.at(-1);
@@ -218,6 +246,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     }
     if (ev.t === 'turn') {
       let { phase: p, error: err = '' } = ev;
+      const broke = p === 'error' || stopping;
       // 发话期会话/轨迹失效（如 ACP 的 session/load 乐观返回成功，到 session/prompt 才报 trajectory not found）：
       // 自动清掉失效会话编号、新开一段并附上本地对话摘要重发刚才那句，不把原始错误露给用户
       if (p === 'error' && !stopping && SESSION_LOST.test(err) && recoverTried < 1) {
@@ -241,6 +270,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
         if (stopping) { stopping = false; clearTimeout(stopTimer); if (p === 'error') say(`停下时它说：${err}`); p = 'done'; err = ''; push({ k: 'note', text: '已停下', at: Date.now() }); }
       }
       if (p === 'error') { seeLimit(err, ev.kind); say(`这一轮出错：${err}`); err = plain(err, ev.kind); if (!(items.at(-1)?.k === 'note' && items.at(-1).text === err)) push({ k: 'note', text: err, at: Date.now() }); }
+      if (p !== 'run') { endTurn(broke); tellPages(); }
       setPhase(p, err);
       if (p !== 'run') persist(true);
       if (p !== 'run' && laterTune) { const lbl = tuneLabel; laterTune = false; laterReload = false; reloadReason = ''; void swapWhenFree('', lbl); }
@@ -262,7 +292,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   // 起来后第一次往 Agent 发话：前面附上按本地对话记录要补的（见 leadFrom），只附一次
   let lead = '', aside = '', lastLocFp = String(options.locationFingerprint || '');
   // aside：设置改了要当场让它知道的一句（换语言），随下一句话带给它
-  const toAgent = text => { inFlight = text; const pre = [aside && `【平台补充】\n${aside}`, lead].filter(Boolean).join('\n\n'); lead = ''; aside = ''; driver.send(pre ? `${pre}\n\n【用户这次说的】\n${text}` : text); };
+  const toAgent = text => { if (options.blank?.get()) options.blank.set(''); inFlight = text; const pre = [aside && `【平台补充】\n${aside}`, lead].filter(Boolean).join('\n\n'); lead = ''; aside = ''; driver.send(pre ? `${pre}\n\n【用户这次说的】\n${text}` : text); };
   // 本地对话记录里最后一次回复之后、还没人回的话：换过 Agent、上一家退出或被打断时，这家 Agent 多半没收到，原话补上；换过 Agent 的再写明交接稿在哪。
   // 它自己的记录（own）里已经有的不补：被打断的那一轮它收到过，再补一遍它会把那件事（比如一条重启命令）从头再做
   function leadFrom(history, own = [], { skipTexts = [], forceRecap = false } = {}) {
@@ -450,6 +480,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     // （预热、重起、等换模型时说的第一句只在 queue 里，那时它比 waiting 全；预热时要自动发的那句也算）
     queued: () => [...(warming && options.prompt ? [String(options.prompt).trim()] : []), ...(queue.length > waiting.length ? queue : waiting)],
     get asleep() { return !!asleep; },
+    settling: () => Date.now() < settleAt,
     limit: () => (limitAt ? { at: limitAt, resetAt: resetOf() } : null),
     async start() {
       warming = true;
@@ -459,7 +490,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
           if (!options.resume || !BOOT_LOST.test(String(e.message || e)) || phase === 'gone') throw e;
           say(`接不上 ${options.resume}：${e.message}；新开一段`);
           driver.close();
-          fresh = '原来那段对话找不到了，新开了一段';
+          fresh = lostWasBlank() ? '' : '原来那段对话找不到了，新开了一段';
           options.resume = '';
           await boot({ ...options, resume: '', sessionId: '', last: false });
           forgetLost();
@@ -518,7 +549,8 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
         const text = String(initPrompt).trim();
         if (text) {
           talked = true;
-          push({ k: 'me', text, at: Date.now() });
+          const msg = { k: 'me', text, at: Date.now() };
+          push(msg); owed.push({ msg, cut: false });
           queue.unshift(text);
         }
       }
@@ -545,13 +577,15 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       talked = true;
       if (limitAt) { limitAt = 0; tellLimit(); }
       push(msg);
+      const due = { msg, cut: false };
+      owed.push(due);
       // 平台代发的（定时、报错、执行待办……）不是用户在回答：排着，等用户答完、这一轮完了再送
       if (by === 'platform' && phase === 'ask') { waiting.push(text); queue.push(text); return true; }
       // 在等你回答时直接打字：驱动能拿它当回答的（Claude），就当回答，不另排一条（排着的要等提问答完才送得到）
       if (phase === 'ask' && !swapping && !warming && driver?.answerText) {
         // 拿打字当回答：挂着的权限请求等于没放行
         for (const x of pendingAsks()) replied.set(x.id, 'deny');
-        if (driver.answerText(text)) return true;
+        if (driver.answerText(text)) { due.cut = true; return true; }
         replied.clear();
       }
       if (phase === 'run' || phase === 'ask') waiting.push(text);
@@ -560,7 +594,9 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       if (asleep && !swapping) { queue.push(text); setPhase('run'); void swap(asleep); return true; }
       if (swapping) { queue.push(text); setPhase('run'); return true; }
       // 这一轮完了要重起（换模型、设置改了）：这句等起好了再送，免得交给马上要收掉的那个进程
-      if (dry || ((driver.kind === 'acp' || laterTune || laterReload) && busyNow())) { queue.push(text); return true; }
+      // 等着换 Agent 的也排着：答完这一轮马上接着做，做完再换
+      if (dry || ((driver.kind === 'acp' || laterTune || laterReload || switching?.external) && busyNow())) { queue.push(text); return true; }
+      due.cut = busyNow();
       toAgent(text);
       return true;
     },
@@ -577,12 +613,12 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       if (warming) {
         options.prompt = ''; queue.length = 0;
         if (warmQueue.length) { const note = { k: 'note', text: DROPPED, at: Date.now() }; push(note); warmQueue.push(note); keepWarm(); }
-        setPhase('idle');
+        endTurn(true); setPhase('idle');
         return;
       }
       if (phase !== 'run' && phase !== 'ask') return;
       // 底下正在重起：话还排着没送到，撤掉就是停下
-      if (swapping) { queue.length = 0; push({ k: 'note', text: DROPPED, at: Date.now() }); setPhase('done'); persist(true); return; }
+      if (swapping) { queue.length = 0; push({ k: 'note', text: DROPPED, at: Date.now() }); endTurn(true); setPhase('done'); persist(true); return; }
       // 已经在停、又按了一次（隔了一会儿，不是手抖连点）：不再等它应答，当场收掉
       if (stopping && Date.now() - stopAt > 1500) { hard('停不下来，收掉了；再说话接着原来那段'); return; }
       if (!stopping) stopAt = Date.now();
@@ -593,8 +629,8 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       stopTimer = setTimeout(() => { if (stopping && (phase === 'run' || phase === 'ask')) hard('停不下来，收掉了；再说话接着原来那段'); }, stopMs);
       stopTimer.unref?.();
     },
-    // 换模型、强度（同一个 Agent 里）：驱动能当场换的当场换（Codex、ACP），不能的在底下重起接着同一段；
-    // 在干活或预热时绝不打断当前回复，等这一轮完了再生效，并给前端明确提示。label：对话里说一句换成了什么
+    // 换模型、强度（同一个 Agent 里）：驱动能当场换的当场换，不能的在底下重起接着同一段。驱动回 'now' 是已经生效（Claude 换强度，干着活也算），
+    // 别的在干活或预热时绝不打断当前回复，等这一轮完了再生效，并给前端明确提示。label：对话里说一句换成了什么
     retune({ model = '', effort = '', label = '' } = {}) {
       if (phase === 'gone') return false;
       options.model = model; options.effort = effort;
@@ -613,9 +649,10 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
         tuneLabel = ''; setSwitching(null);
         return true;
       }
-      if (driver?.retune?.({ model, effort })) {
-        dry = false;
-        if (busy) {
+      const live = !swapping && driver?.retune?.({ model, effort });
+      if (live) {
+        dry = laterTune = false;
+        if (busy && live !== 'now') {
           if (label) push({ k: 'note', text: `将在本轮结束后换成 ${label}`, at: Date.now() });
           setSwitching({ label: tuneLabel || '新模型', state: 'wait', reason: 'run' });
         } else {

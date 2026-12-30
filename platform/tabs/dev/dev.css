@@ -38,6 +38,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .group { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 16px; }
 .gname { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 10px; padding: 8px 14px; background: var(--wash); font-size: 13px; font-weight: 600; }
+/* 组标题下面一行：这一组是干什么的 */
+.gwhy { margin: 0; padding: 8px 14px 6px; color: var(--mute); font-size: 12px; line-height: 1.5; }
 .gname small { color: var(--mute); font-weight: 500; font-variant-numeric: tabular-nums; }
 .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 7px 14px; border-top: 1px solid var(--line); }
 .row.commit-row { width: 100%; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; cursor: pointer; }
@@ -80,7 +82,7 @@ details.fold > summary::after { content: '▸'; color: var(--mute); font-size: 1
 details.fold[open] > summary::after { transform: rotate(90deg); }
 details.fold > summary small { margin-left: auto; margin-right: 10px; color: var(--mute); font-weight: 500; font-variant-numeric: tabular-nums; }
 
-.cards[hidden], .subtabs[hidden], .subtabs button[hidden], .btn[hidden] { display: none; }
+.cards[hidden], .subtabs[hidden], .subtabs button[hidden], .btn[hidden], .todo-doing[hidden] { display: none; }
 .tok-frame { width: 100%; height: calc(100vh - 132px); min-height: 520px; border: 0; display: block; background: transparent; }
 .gname-left { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; min-width: 0; }
 .compact-summary { display: inline-flex; flex-wrap: wrap; gap: 0 4px; }
@@ -123,6 +125,12 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .gact { border: 0; background: none; color: var(--mute); font-size: 12px; font-weight: 500; padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
 .gact:hover { background: var(--paper); color: var(--ink); }
 .gact[aria-busy="true"], #refresh[aria-busy="true"], .todo-del[aria-busy="true"] { background: var(--wash); color: var(--honey); opacity: .85; cursor: progress; }
+/* 触屏：字小的按钮样子不变，能点中的地方放大到 40px 左右（::after 留给转圈） */
+@media (pointer: coarse) {
+  .gact, .todo-del { position: relative; }
+  .gact::before, .todo-del::before { content: ""; position: absolute; inset: -10px -4px; }
+  .todo-del::before { right: -12px; }
+}
 .todo-err { margin-bottom: 12px; padding: 8px 12px; border-radius: 9px; border: 1px solid color-mix(in oklab, var(--bad) 40%, var(--line)); background: color-mix(in oklab, var(--bad) 10%, var(--paper)); color: var(--bad); font-size: 13px; }
 
 .svc { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 10px 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
@@ -233,6 +241,15 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .schedlog { grid-column: 1 / -1; display: grid; gap: 6px; }
 .schedlog select { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; }
 .schedpre { margin: 0; max-height: 320px; overflow: auto; padding: 10px; border-radius: 8px; background: var(--wash); font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 「每晚」「每小时」并排，放不下上下排；「其他时间」占整行 */
+.schedcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.schedcol { min-width: 0; border-top: 1px solid var(--line); }
+.schedcol[data-kind="other"] { grid-column: 1 / -1; }
+.schedcol + .schedcol:not([data-kind="other"]) { box-shadow: -1px 0 0 var(--line); }
+.schedkind { display: flex; align-items: center; gap: 7px; margin: 0; padding: 9px 14px; font-size: 16px; font-weight: 700; white-space: nowrap; background: color-mix(in oklab, var(--honey) 18%, var(--paper)); }
+.schedkind svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.schedcol[data-kind="other"] .schedkind { padding: 8px 14px; background: none; color: var(--mute); font-size: 13px; font-weight: 600; }
+.schedkind small { color: var(--mute); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .sgroup { border-top: 1px solid var(--line); }
 .sgroup > summary { display: flex; align-items: center; gap: 8px; padding: 8px 14px; cursor: pointer; list-style: none; font-size: 13px; color: var(--mute); white-space: nowrap; }
 .sgroup > summary::-webkit-details-marker { display: none; }

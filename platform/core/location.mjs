@@ -54,7 +54,9 @@ export function createLocation({ home, now = Date.now, onChange = () => {} }) {
     const t = now();
     const at = Number(data.at) || 0;
     const localTime = data.tz ? formatLocalTime(t, data.tz) : '';
-    const stale = !at || (t - at > STALE_MS);
+    // 定位时间比收到的时间早的按定位时间算：手机当场定不了位时会交上一次的旧点
+    const fixed = Math.min(at, Number(data.capturedAt) || at);
+    const stale = !at || (t - fixed > STALE_MS);
     return { ...data, localTime, stale };
   };
 
@@ -68,7 +70,9 @@ export function createLocation({ home, now = Date.now, onChange = () => {} }) {
     const place = cur.address
       || [cur.city, cur.region, cur.country].filter(Boolean).join(', ')
       || (cur.lat != null && cur.lng != null ? `${Number(cur.lat).toFixed(4)}, ${Number(cur.lng).toFixed(4)}` : '');
-    return [place, cur.localTime].filter(Boolean).join(' · ');
+    // 定位是一小时以前的：写明多久以前，别当成就在这
+    const hours = cur.lat != null && cur.capturedAt ? Math.floor((now() - cur.capturedAt) / 3600_000) : 0;
+    return [place && hours >= 1 ? `${place}（${hours} 小时前的定位）` : place, cur.localTime].filter(Boolean).join(' · ');
   };
 
   async function summary() {
@@ -120,16 +124,20 @@ export function createLocation({ home, now = Date.now, onChange = () => {} }) {
 
     const at = now();
     const rawTime = Number(j.time);
-    const capturedAt = Number.isFinite(rawTime) && rawTime > 0 ? Math.trunc(rawTime) : at;
+    let capturedAt = Number.isFinite(rawTime) && rawTime > 0 ? Math.min(Math.trunc(rawTime), at) : at;
+    // 一天以前的旧点不算当前位置：只留时区（时区是手机当场的）
+    const old = lat !== null && at - capturedAt > STALE_MS && !!tz;
+    if (old) { lat = null; lng = null; accuracy = null; capturedAt = at; }
+    const where = k => (old ? '' : k);
 
     const record = {
       lat,
       lng,
       accuracy,
-      address: str(j.address, 300),
-      city: str(j.city, 100),
-      region: str(j.region, 100),
-      country: str(j.country, 100),
+      address: where(str(j.address, 300)),
+      city: where(str(j.city, 100)),
+      region: where(str(j.region, 100)),
+      country: where(str(j.country, 100)),
       tz,
       offsetMin,
       device: str(ctx.device || j.device, 120),

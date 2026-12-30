@@ -5,19 +5,20 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 const code = await readFile(new URL('../web/sw.js', import.meta.url), 'utf8'), ORIGIN = 'https://box.test';
-async function worker(net, rows = new Map()) {
+// timers：给了就不真计时，由测试 tick(毫秒) 拨到那一刻
+async function worker(net, rows = new Map(), timers = null) {
   const on = {}, asked = [];
   const url = k => new URL(typeof k === 'string' ? k : k.url, ORIGIN).href;
   const read = [];
   const cache = { match: async k => { read.push(url(k)); return rows.get(url(k))?.clone(); }, put: async (k, r) => { const u = url(k); rows.delete(u); rows.set(u, r); }, delete: async k => rows.delete(url(k)), keys: async () => [...rows.keys()].map(u => ({ url: u })) };
   const self = { location: { origin: ORIGIN }, navigator: { onLine: true }, addEventListener: (t, f) => (on[t] ||= []).push(f), skipWaiting() {}, clients: { claim: async () => {}, matchAll: async () => [] } };
   const fetch = async r => { const u = new URL(typeof r === 'string' ? r : r.url, ORIGIN); asked.push(u.pathname); const res = await net(u); if (!res) throw new TypeError('断了'); Object.defineProperty(res, 'type', { value: 'basic' }); const clone = res.clone.bind(res); res.clone = () => { const c = clone(); Object.defineProperty(c, 'type', { value: 'basic' }); return c; }; return res; };
-  vm.runInNewContext(code, { self, caches: { open: async () => cache, match: cache.match }, fetch, URL, Response, Headers, AbortSignal, setTimeout: (f, ms) => setTimeout(f, ms).unref(), clearTimeout, console, Promise, Date });
+  vm.runInNewContext(code, { self, caches: { open: async () => cache, match: cache.match }, fetch, URL, Response, Headers, AbortSignal, setTimeout: (f, ms) => (timers ? timers.push({ f, ms }) : setTimeout(f, ms).unref()), clearTimeout, console, Promise, Date });
   const fire = async (type, e) => { const wait = []; for (const f of on[type]) f({ ...e, waitUntil: p => wait.push(p), ports: [] }); await Promise.all(wait); };
-  const get = async (p, dest = '', mode = 'cors') => {
+  const get = async (p, dest = '', mode = 'cors', after = true) => {
     let out; const wait = [];
     for (const f of on.fetch) f({ request: { url: ORIGIN + p, method: 'GET', mode, destination: dest, headers: new Headers() }, respondWith: r => { out = r; }, waitUntil: x => wait.push(x) });
-    const res = out ? await out : null; await Promise.all(wait); return res;
+    const res = out ? await out : null; if (after) await Promise.all(wait); return res;
   };
   return { rows, asked, read, get, cache, stamp: c => fire('message', { data: { catbox: 'stamp', code: c } }), keep: urls => fire('message', { data: { catbox: 'keep', urls } }), activate: () => fire('activate', {}) };
 }
@@ -185,4 +186,75 @@ test('汇总接口剔除无痕对话：覆盖 /api/sync(chat)、/api/runs(from)�
   assert.deepEqual(await (await w.cache.match('/api/sync')).json(), { items: [{ chat: 'n', text: '明' }] });
   assert.deepEqual(await (await w.cache.match('/api/runs')).json(), { runs: [{ id: 'r2', from: 'n', name: '明进程' }], orphans: [] });
   assert.deepEqual(await (await w.cache.match('/api/tokens')).json(), { grandTotal: { total: 300 }, byId: { n: { own: { total: 200 } } } });
+});
+
+// 让排着的异步都走完
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+// 网可以拨：fast 马上回，slow 挂着等 go()，hang 一直不回，cut 连不上；ping 单独拨
+async function dial() {
+  const at = { page: 'fast', ping: 'fast' }, timers = []; let n = 0, go;
+  const gate = new Promise(r => { go = r; });
+  const w = await worker(async u => {
+    const how = u.pathname === '/api/ping' ? at.ping : u.pathname.startsWith('/svc/') ? at.page : at.api || 'fast';
+    if (how === 'cut') return null;
+    if (how === 'hang') await new Promise(() => {});
+    if (how === 'slow') await gate;
+    return new Response(u.pathname === '/api/ping' ? '{}' : `v${++n}`, { headers: { 'Content-Type': 'text/html' } });
+  }, new Map(), timers);
+  // 拨到第几毫秒：这时候该响的都响
+  const tick = async ms => { for (const t of timers.splice(0)) if (t.ms <= ms) t.f(); else timers.push(t); await flush(); };
+  return { w, at, tick, go };
+}
+const got = p => { const x = { text: '' }; void p.then(async r => { x.text = await r.text(); }, () => { x.text = '出错'; }); return x; };
+
+test('模板服务的页慢、电脑还在：接口照样要新的，不拿存货；慢的那页也等到真的', async () => {
+  const { w, at, tick, go } = await dial();
+  await w.get('/svc/99/'); await w.get('/api/x');   // v1、v2
+  at.page = 'slow';
+  const page = got(w.get('/svc/99/', '', 'navigate'));
+  await flush(); await tick(4000);
+  assert.equal(page.text, '', '电脑在：接着等');
+  assert.equal(await (await w.get('/api/x')).text(), 'v3');
+  go(); await flush();
+  assert.equal(page.text, 'v4');
+});
+
+test('模板服务卡死、电脑还在：页面从头等到二十五秒就给存着的；接口不拿旧的', async () => {
+  const { w, at, tick } = await dial();
+  await w.get('/svc/99/'); await w.get('/svc/99/api/x');
+  at.page = 'hang';
+  const page = got(w.get('/svc/99/', '', 'navigate', false)), api = got(w.get('/svc/99/api/x', '', 'cors', false));
+  await flush(); await tick(12000);
+  assert.equal(page.text, '', '电脑在：先等着');
+  await tick(25000);
+  assert.deepEqual([page.text, api.text], ['v1', '']);
+});
+
+test('接口过了十二秒没回、电脑还在：接着等新的；只是这一次断了就再取一次', async () => {
+  const { w, at, tick, go } = await dial();
+  await w.get('/api/x');
+  at.api = 'slow';
+  const slow = got(w.get('/api/x'));
+  await flush(); await tick(12000);
+  assert.equal(slow.text, '');
+  go(); await flush();
+  assert.equal(slow.text, 'v2');
+  at.api = 'cut';
+  await assert.rejects(w.get('/api/x'), /断了/, '电脑在、接口没读到：照实说，不给旧的');
+});
+
+test('电脑真连不上：连接被拒的马上给存货；一直没回音的，页面等到四秒，后面的接口不再等；电脑回来马上是新的', async () => {
+  const { w, at, tick } = await dial();
+  await w.get('/svc/99/'); await w.get('/api/x');
+  Object.assign(at, { page: 'cut', api: 'cut', ping: 'cut' });
+  assert.equal(await (await w.get('/api/x')).text(), 'v2');
+  assert.equal(await (await w.get('/svc/99/', '', 'navigate')).text(), 'v1');
+  Object.assign(at, { page: 'fast', api: 'fast', ping: 'fast' });
+  await w.get('/svc/99/');
+  Object.assign(at, { page: 'hang', api: 'hang' });
+  const page = got(w.get('/svc/99/', '', 'navigate'));
+  await flush(); at.ping = 'cut'; await tick(4000);
+  assert.equal(page.text, 'v3', '电脑也没回音：四秒就给存着的页');
+  const api = got(w.get('/api/x', '', 'cors', false)); await flush();   // 后台那次还挂着，不等它
+  assert.equal(api.text, 'v2', '已经问出连不上：接口不用再等');
 });

@@ -249,3 +249,73 @@ test('低版本 CLI 提示在同一对话重开或重启后只记 1 条，不重
     await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 });
+
+test('正回着就归档：记一句这一轮没做完，恢复后再打开还看得到；空闲时收掉不记', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-archive-cut-'));
+  try {
+    const mk = () => (opts, emit) => ({
+      kind: 'acp', id: () => opts.resume || 'nat-a1',
+      async start() {}, async history() { return [{ k: 'me', text: '旧对话' }, { k: 'ai', text: '旧回复' }]; },
+      send() { emit({ t: 'turn', phase: 'run' }); emit({ t: 'ai', text: '说到一半' }); },
+      answer() { return false; }, interrupt() {}, close() {},
+    });
+    const host = () => createAgentHost({ runtimeDir: top, archiveDir: path.join(top, 'history'), drivers: { antigravity: mk() }, version: async () => '' });
+    const spec = { cwd: top, spec: { agent: 'antigravity', resume: 'nat-a1' } }, note = '归档时停下了，这一轮没做完';
+    const has = s => s.snapshot().items.filter(x => x.k === 'note' && x.text === note).length;
+    const a = host();
+    (await a.open('one', spec)).send('做件长事');
+    a.close('one', { note });
+    await a.flush();
+    const back = await a.open('one', spec);
+    assert.equal(has(back), 1);
+    a.close('one', { note });
+    await a.flush();
+    assert.equal(has(await a.open('one', spec)), 1, '空闲时收掉不多记');
+    a.closeAll();
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('归档那样收（清缓存、带说明）：说明和最后几句照样进档案；刚答完、答的时候又发来过话的不当成空闲收掉', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-archive-keep-'));
+  try {
+    let out;
+    const mk = () => (opts, emit) => { out = emit; return {
+      kind: 'claude', id: () => opts.resume || 'nat-k1', async start() {}, async history() { return []; },
+      send() { emit({ t: 'turn', phase: 'run' }); }, answer() { return false; }, interrupt() {}, close() {},
+    }; };
+    const host = createAgentHost({ runtimeDir: top, archiveDir: path.join(top, 'history'), drivers: { claude: mk() }, version: async () => '' });
+    const spec = { cwd: top, spec: { agent: 'claude', resume: 'nat-k1' } }, note = '归档时停下了，这一轮没做完';
+    const s = await host.open('one', spec);
+    s.send('写长文'); s.send('顺便算个数');
+    out({ t: 'turn', phase: 'done' });
+    assert.equal(await host.holdForBackground('one', { idle: true, label: '' }), 'run', '命令行正要接着做排着的那句');
+    s.send('最后一句');
+    host.close('one', { clear: true, note });
+    await host.flush(); await host.clearCache('one');
+    const said = (await host.open('one', { ...spec, spec: { agent: 'claude', resume: '' } })).snapshot().items.map(x => x.text);
+    assert.deepEqual(said, ['写长文', '顺便算个数', '正在干活，本轮结束后再换过去', '最后一句', note]);
+    host.closeAll();
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('新开以后一句没说过的那段接不上：安静地再开一段；说过话的照样告诉用户', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-blank-'));
+  try {
+    let n = 0;
+    const mk = () => (opts, emit) => { let id = opts.resume; return {
+      kind: 'codex', id: () => id,
+      async start() { if (opts.resume) emit({ t: 'fresh', text: 'no rollout found' }); id = `t${++n}`; emit({ t: 'id', id }); },
+      async history() { return []; }, send() { emit({ t: 'turn', phase: 'run' }); emit({ t: 'turn', phase: 'done' }); }, answer() { return false; }, interrupt() {}, close() {},
+    }; };
+    const dir = path.join(top, 'history'), host = createAgentHost({ runtimeDir: top, archiveDir: dir, drivers: { codex: mk() }, version: async () => '' });
+    const { createArchive } = await import('../lib/agent/archive.mjs');
+    await createArchive({ dir }).append('one', [{ k: 'me', text: '跟别家说的', at: 1000 }, { k: 'ai', text: '好', at: 1001 }], { agent: 'claude' });
+    const open = resume => host.open('one', { cwd: top, spec: { agent: 'codex', resume } }), told = s => s.snapshot().items.some(x => x.k === 'note' && /新开了一段/.test(x.text));
+    await open(''); host.close('one');
+    const again = await open('t1');
+    assert.equal(told(again), false);
+    again.send('说句话'); host.close('one'); await host.flush();
+    assert.equal(told(await open('t2')), true);
+    host.closeAll();
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});

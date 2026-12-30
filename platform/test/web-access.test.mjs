@@ -76,6 +76,45 @@ test('网页版密码逻辑：默认关闭、开启生成、大小写与连字�
   }
 });
 
+test('没配对的请求只收几 KB、限时收完；配过对的设备照样传大内容；密码锁定只锁试错的那个地址', { timeout: 30000 }, async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-guest-'));
+  const devices = createDevices({ file: path.join(top, 'devices.json') });
+  const { site, server } = createPlatform({ devices, term: () => {}, root: platRoot, tls: await selfTls(path.join(top, 'tls')), guestMs: 50,
+    handlers: [async ({ url, send, body }) => { if (url.pathname !== '/api/echo') return false; send(200, { size: (await body()).x.length }); return true; }] });
+  await new Promise(r => site.listen(0, '127.0.0.1', r));
+  t.after(async () => { server.close(); site.closeAllConnections(); site.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
+  const port = site.address().port, json = { 'Content-Type': 'application/json', 'X-Catbox': '1' };
+  for (const p of ['/api/devices/pin', '/api/devices/login']) {
+    assert.equal((await reqHttps(port, p, { method: 'POST', headers: json, body: JSON.stringify({ pin: '1'.repeat(5000), password: '1'.repeat(5000) }) })).status, 413, p);
+    // 说好有 100 字、只发一半就停住：到时限就回，不一直等
+    const half = await new Promise((resolve, reject) => {
+      const r = https.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers: { ...json, 'Content-Length': 100 }, rejectUnauthorized: false }, res => { res.resume(); resolve(res.statusCode); r.destroy(); });
+      r.on('error', reject);
+      r.write('{');
+    });
+    assert.equal(half, 408, p);
+  }
+  const Cookie = `catbox_dev=${await devices.pair(devices.newCode(), 'x')}`;
+  // 配过对的：分两截发，中间隔过没配对的时限
+  const got = await new Promise((resolve, reject) => {
+    const r = https.request({ host: '127.0.0.1', port, path: '/api/echo', method: 'POST', headers: { ...json, Cookie }, rejectUnauthorized: false }, res => { let d = ''; res.on('data', c => { d += c; }); res.on('end', () => resolve(d)); });
+    r.on('error', reject);
+    r.write(`{"x":"${'1'.repeat(1 << 20)}`);
+    const late = https.request({ host: '127.0.0.1', port, path: '/api/devices/pin', method: 'POST', headers: { ...json, 'Content-Length': 100 }, rejectUnauthorized: false }, res => { res.resume(); r.end(`${'1'.repeat(1 << 20)}"}`); late.destroy(); });
+    late.on('error', reject);
+    late.write('{');
+  });
+  assert.deepEqual(JSON.parse(got), { size: 2 << 20 });
+  const { password } = await devices.setWeb({ enabled: true });
+  for (let i = 0; i < 5; i++) await devices.pairPassword('wrong-pass-0000', 'x', { from: '10.0.0.9' });
+  assert.equal((await devices.pairPassword(password, 'x', { from: '10.0.0.9' })).locked, true);
+  assert.equal((await devices.pairPassword(password, 'x', { from: '10.0.0.7' })).ok, true, '别的地址照常登录');
+  // 从口子上进来的带着对方的地址
+  for (let i = 0; i < 4; i++) assert.equal((await reqHttps(port, '/api/devices/login', { method: 'POST', headers: json, body: '{"password":"wrong-pass-0000"}' })).status, 403);
+  assert.equal((await reqHttps(port, '/api/devices/login', { method: 'POST', headers: json, body: '{"password":"wrong-pass-0000"}' })).status, 429);
+  assert.equal((await devices.pairPassword(password, 'x', { from: '127.0.0.1' })).locked, true);
+});
+
 test('网页版端到端：外网拿不到密码、浏览器输密码登录进猫窝，本机设置页可开启/重置/关闭且中英文正常', { skip: browser ? false : '没有无头浏览器' }, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-web-e2e-'));
   const home = path.join(top, 'home'), root = path.join(top, 'root');

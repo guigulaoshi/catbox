@@ -142,3 +142,24 @@ test('预热时说的话：Agent 起不来、收掉、服务停了都还在；�
     assert.ok(!r.sent[0].includes('第三件'));
   } finally { h2.closeAll(); await h2.flush(); }
 });
+
+test('每句话记上接它的那一轮什么时候完的：插话跟着这一轮，排着的、这一轮没看到的归下一轮', async () => {
+  const ended = s => s.snapshot().items.filter(x => x.k === 'me').map(x => !!x.endAt);
+  for (const kind of ['claude', 'acp']) {
+    const r = rig({ kind }), s = session(r);
+    await s.start();
+    const on = e => r.boots[0].emit(e);
+    try {
+      s.send('一'); on({ t: 'ai', text: '在看', key: '1' });
+      s.send('二');
+      assert.deepEqual(ended(s), [false, false], `${kind}：一轮没完都不记`);
+      on({ t: 'ai', text: '好了', key: '2' }); on({ t: 'turn', phase: 'done' });
+      assert.deepEqual(ended(s), kind === 'acp' ? [true, false] : [true, true], `${kind}：${kind === 'acp' ? '排着的这才送过去' : '插进去的一起完'}`);
+      if (kind === 'acp') { on({ t: 'ai', text: '二也好了', key: '3' }); on({ t: 'turn', phase: 'done' }); assert.deepEqual(ended(s), [true, true]); continue; }
+      s.send('三'); on({ t: 'ai', text: '答三', key: '4' }); s.send('四'); on({ t: 'turn', phase: 'done' });
+      assert.deepEqual(ended(s), [true, true, true, false], '插进去以后这一轮没再说话：没看到它');
+      on({ t: 'turn', phase: 'run' }); on({ t: 'ai', text: '答四', key: '5' }); on({ t: 'turn', phase: 'done' });
+      assert.deepEqual(ended(s), [true, true, true, true]);
+    } finally { s.close(); }
+  }
+});

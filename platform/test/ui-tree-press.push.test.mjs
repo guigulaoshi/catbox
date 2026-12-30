@@ -88,3 +88,18 @@ test('离线新建的对话正在交给电脑时点删掉：提示交完再归�
     go();
   } finally { await ctx.close(); await b.close(); }
 });
+
+test('打开时没取到对话列表，重试取到了：选中的那段中栏也开出来，不留空白', ui, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]);
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  try {
+    let down = true;
+    await page.route('**/api/tree', r => (down ? r.fulfill({ status: 500, json: {} }) : r.continue()));
+    await page.goto(b.base);
+    await page.waitForSelector('.treefail-again');
+    down = false;
+    await page.click('.treefail-again');
+    await page.waitForSelector('.node[data-id="aa"]');
+    await page.waitForSelector('#talks iframe[src*="id=catbox"]:not([data-off])', { state: 'attached', timeout: 10000 });
+  } finally { await page.close(); await b.close(); }
+});

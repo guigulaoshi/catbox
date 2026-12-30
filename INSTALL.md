@@ -69,6 +69,12 @@ node $HOME/CupCat/install.mjs   # 自媒体（剪辑、直播、数据）
 git clone https://github.com/guigulaoshi/catmoney.git $HOME/CatBox/skills/play-money
 ```
 
+别人做的模板和技能：用户在「设置 › 通用 › 模板和技能」贴 GitHub 仓库链接就能装、更新、移除；让你装的，先说一句非官方、风险自负，再调同一个接口（开始了就回，隔几秒看 `GET /api/addons` 的 `last` 成没成、为什么）：
+
+```bash
+curl -s -X POST http://127.0.0.1:4500/api/addons/install -H 'X-Catbox: 1' -H 'Content-Type: application/json' -d '{"url":"https://github.com/<作者>/<仓库>"}'
+```
+
 装完在猫窝左栏「+ 新对话」，选对应的模板。用户要你接着用（比如规划一趟旅行）就在猫窝里新建那段对话去做；模板的页面（行程页这类）在猫窝里那段对话的右栏，做好了让用户切过去看，不要另开系统浏览器。模板要的工具（剪辑要 ffmpeg 这类）没装时，打开那段对话的页会先列出缺什么、一键装；也可以 `node $HOME/CatBox/platform/bin/tools.mjs ensure <编号>`（不带参数跑一遍看全部）。
 
 Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；CupCat 的直播暂时只支持 macOS，剪辑（`templates/vibecut`）单独跑，照它的 `SKILL.md` 做。
@@ -88,6 +94,7 @@ Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；C
 - ★ **用哪家 Agent、模型和强度**：只记在各段对话上，没有全局默认；全新安装自动用第一个可用且已登录的，新对话沿用上级的，一般不用动。要换某一段：`GET /api/chat/model?id=<对话编号>`（猫窝是 `catbox`）看能选的和现在用的，再 `POST /api/chat/model`，`{ "id": "catbox", "agent": "…", "model": "…", "effort": "" }`（`agent`、`model` 照清单里的填）。界面上在对话页底下的按钮换。
 - ★ **执行权限**：默认情况下 Agent 不逐步问就执行（和在终端里给它全部权限一样）。用户想每一步先确认，`POST /api/agents` 带 `{ "askBeforeAct": true }`，界面上是「执行权限 › 每步先问」；Codex 只在越界时才问（改工作目录以外的文件、联网）。交给用户时说一句默认是哪种。
 - ★ **出错自动排查**：默认关，平台自己出了问题只发通知、记进「待办」页，不会自己叫 Agent 花额度。用户想让它自动查，`POST /api/agents` 带 `{ "autoCheck": true }`，界面上是「出错自动排查」。不要替用户打开。
+- ★ **提示提交问题**：默认开，Agent 修好或碰到猫窝自己的问题时，回复末尾出一张卡片，由用户决定要不要报给作者。不想看到就 `POST /api/theme` 带 `{ "issueCard": false }`，界面上是「通用 › 提示提交问题」。
 - ★ **额度用完时**：`{ "onLimit": { … } }`，一般不用动：默认等额度恢复自动接着做；界面「额度用完时」还能选停下不动，或按用户勾的顺序换备用模型（没勾的不会用）。
 - **语言**：装的时候 `setup.mjs --lang` 已经设了；以后在「语言」里改。
 - **备份**：「设置 › 连接 › 备份与仓库」选 Google Drive、某个文件夹（外置盘、云盘的同步文件夹）或「整机备份」。没选这一行是红的；对话和文档只在这台电脑上，务必请用户选一个。
@@ -97,26 +104,74 @@ Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；C
 
 ## 升级（用户说有新版、升级一下）
 
-有新版时「设置 › 通用 › 版本」会显示提醒，用户点「更新」就行：猫窝和装过的官方模板、技能一起换新，等对话空下来自动重启。版本那里没有「更新」按钮的老版本，或用户让你来升，照下面做。猫窝和装过的模板是各自的仓库，一起升：
+升级由 Agent 来做：每台电脑从哪一版来、改过什么、装了哪些模板都不一样，先查清再动手，不要不看就 `git pull`。
 
-```bash
-git -C $HOME/CatBox pull
-```
+- **点按钮**：「设置 › 通用 › 版本」有新版时点「更新」，平台在猫窝服务之外叫起用户登录着的 Agent，照这一节做，做到哪、方案都看得到。
+- **用户在命令行里让你升**（版本那里没有「更新」、按钮更新失败、猫窝打不开）：你自己照下面从头做到尾，包括重启和核对。
 
-- 从老版本升上来的，先跑一次 `node $HOME/CatBox/platform/bin/chat-agents-migrate.mjs --write`：老版本把每段对话的长期上下文写在 `.catbox/context.md`，新版改用对话自己的 `AGENTS.md`，不跑这步会静默丢掉各段长期上下文。脚本会先原样备份再迁，空跑（不加 `--write`）只列出要改哪些；已经迁过的没有 `.catbox/context.md`，跑了也不会动。
-- 再把装过的模板和技能挨个 `git -C <目录> pull`：`$HOME/CatBox/templates/` 下自己带 `.git` 的（旅游 `trip-planner` 这类）；`$HOME/CatBox/skills/` 下自己带 `.git` 的（游戏钞 `play-money` 这类）；装过 CupCat 的是 `$HOME/CupCat`，升完再跑一次 `node $HOME/CupCat/install.mjs`（重跑不会重复建）。
-- 有本地改动或 `pull` 合不上：停下来告诉用户是哪个仓库、改了什么，别 `reset`、`stash` 或删掉。
-- 都升完 `node $HOME/CatBox/platform/bin/start.mjs restart`，把它打出的网址给用户。
-- 外壳代码（`platform/app/`）这次有变（`git -C $HOME/CatBox diff --stat ORIG_HEAD HEAD -- platform/app` 有输出）：跑 `node $HOME/CatBox/platform/scripts/build-app.mjs` 换新外壳。Windows 上外壳开着换不了（退出码 3），请用户在托盘右键「退出 CatBox」后你再跑，打好了请用户重新打开。对话、文档、归档都在 `~/CatBox/chats/`，升级不动它们。
+正在干活的对话不要打断；`chats/`、运行数据目录、`$HOME/.catbox/` 里的东西不删、不挪、不重置，要改其中的文件先原样拷一份。
+
+### 1. 查现状
+
+平台叫你来的，这些多半已经写在给你的 `survey.json` 里，缺什么再查：
+
+- 是不是源码安装：`$HOME/CatBox/.git` 在才照这里做；只有桌面应用的看「桌面发行版」。
+- 哪些仓库要升：猫窝自己，`templates/` 和 `skills/` 下自己带 `.git` 或链到别处仓库的官方模板、技能（装过 CupCat 的是 `$HOME/CupCat`）。用户自己的仓库不碰。
+- 每个仓库：现在的版本（`git describe --tags`）、最新的版本标签、没提交的改动、公开版里没有的提交、会被新版同名文件挡住的未跟踪文件、有没有合到一半的。
+- 从现在到最新隔着哪些版本：每版的说明在公开仓库的 Releases（`https://github.com/guigulaoshi/catbox/releases`），再看两边代码的差别，重点看数据搬家、依赖、端口、启动方式的改动。下面「各版要多做的」里起点以后的都要做。
+- 环境：先不合，用 `git archive <最新标签>` 解到临时目录，在那里跑 `platform/bin/setup.mjs --check` 看有没有新版多要的；服务起着没有、谁在忙（`curl --noproxy '*' http://127.0.0.1:4500/api/busy`）；装没装桌面外壳。
+
+### 2. 写方案
+
+写下来再动手（平台叫你来的写进 `plan.md`，自己做的给用户看）：这台电脑的情况；每一步做什么、为什么；哪一步可能出问题、怎么退；怎么算做完。会不会丢用户的东西查不清的，停下来问用户，给出选法和推荐。
+
+### 3. 换代码
+
+1. 记下每个仓库现在的提交，退的时候用。
+2. 没提交的改动先提交成一个单独的提交，别 `stash` 了忘掉，也别丢。挡路的未跟踪文件拷走，合完对照一遍，用户要的内容合回去；同名但内容不相干的，把用户那份改个名，用到它的地方跟着改。
+3. 取最新的版本标签来合（`git fetch <公开仓库的远端> tag <标签>`、`git merge <标签>`），不合没发布的主线。有冲突的看懂两边各为什么改再解：用户改的功能要留住，新版修的问题也要在；解完看一遍差别。
+4. 模板、技能的仓库同样做；自己带 `install.mjs` 的（CupCat），升完再跑一次它，重跑不会重复建。
+5. 做「各版要多做的」和新版多要的依赖。
+
+### 4. 重启和核对
+
+平台叫你来的，换好代码就停，等空闲、重启、换外壳由平台接着做；出了问题会再叫你。自己做的：
+
+1. 等对话空下来：`node $HOME/CatBox/platform/bin/start.mjs all --wait`。
+2. 逐个请求 `/api/ping`、`/term/api/sessions`、`/api/chat/resolve?id=catbox`、`/api/tree`，都要 200；对话数跟升级前一样（动手前先数一遍）。
+3. 不对就看日志找根因来修，照「出了问题」；一时修不好的，照「出了问题」第 5 条退回第 3 步记下的提交，再把用户没提交过的改动（第 3 步单独提交的那个）`cherry-pick` 回来，告诉用户卡在哪。
+4. 外壳的代码变了（`git diff --stat <原来的提交> HEAD -- platform/app` 有输出）又装着外壳的：`node $HOME/CatBox/platform/scripts/build-app.mjs`。Windows 上外壳开着换不了（退出码 3），请用户在托盘右键「退出 CatBox」后你再跑，打好了请用户重新打开。外壳没换成不影响使用。
+5. 告诉用户：从哪版到哪版、碰到什么怎么办的、还有什么要他做。
+
+### 各版要多做的
+
+- 数据换存法、换位置的，新版第一次起来时自己做，不用手动跑：对话的长期上下文从 `.catbox/context.md` 搬到对话自己的 `AGENTS.md`（原件在运行数据目录的 `before-agents-md/`），按对话记的数据改用 uid（旧的在 `before-uid/`）。平台的自动退回和 `self-update.mjs back` 会一起放回去。
+- 端口、运行数据目录改过的，所有命令都带上那一组环境变量（见「速查」）。
 
 ## 桌面发行版（dmg / zip）
 
-从 Releases 下载 `CatBox-macOS-arm64.dmg` 或 `CatBox-Windows-x64.zip` 装的，程序全在应用里面，没有 Git 仓库，上面的 `git pull` 和「更新」按钮都用不上：
+从 Releases 下载 `CatBox-macOS-arm64.dmg` 或 `CatBox-Windows-x64.zip` 装的，程序全在应用里面，没有 Git 仓库，上面「升级」那一节和「更新」按钮都用不上：
 
 - **升级**：不会自动提示新版（「版本」那里显示「开发版」），到 Releases 看。先退出 CatBox（Windows 在托盘右键），下载新包换掉旧应用（macOS 覆盖「应用程序」里的 `CatBox.app`，Windows 换掉解压出来的 `CatBox` 文件夹），再打开。
 - **数据在应用外面，换应用不动它**：对话和文档在 `$HOME/CatBox/chats/`；对话清单、归档、设置、钥匙、配对和日志在 `$HOME/.catbox/`。
 - **自己加的模板和技能也在外面**：放 `$HOME/CatBox/templates/`、`$HOME/CatBox/skills/`，升级不丢；应用自带的会自动链进去，同名时用你自己那份，删掉你那份、重开应用就换回自带的。工具在应用里面（macOS 是 `CatBox.app/Contents/Resources/catbox/tools/`，Windows 是 `CatBox\resources\catbox\tools\`），换应用后用到时重装。
 - **卸载**：退出后删掉应用；对话也不要了，再删 `$HOME/CatBox/chats/` 和 `$HOME/.catbox/`。
+
+## 出了问题
+
+用户说猫窝打不开、对话打不开、更新以后不对劲时，照这里查。**`chats/`、`runtime/` 和 `$HOME/.catbox/` 里的东西不许删、挪、重置**：对话、设置、钥匙都在里面；拿不准就先整个拷一份再动。
+
+1. **先看是哪种装法**：`$HOME/CatBox/.git` 在就是源码安装，照下面做；只有桌面应用的（dmg / zip）程序在应用里面，能做的是退出重开、换成 Releases 里最新的包，数据不受影响。
+2. **看服务和日志**：`curl --noproxy '*' http://127.0.0.1:4500/api/ping` 有回应就是主服务起着；再看 `curl --noproxy '*' "http://127.0.0.1:4500/api/chat/resolve?id=catbox"`，不是 200 的，回的 `error` 就是原因。日志在运行数据目录的 `logs/`：`main.log`、`chat.log`、`self-update.log`（Windows 另有 `*.err.log`），从最后一条报错往前看。
+3. **重起一次**：`node $HOME/CatBox/platform/bin/start.mjs restart`，它会说起没起来、为什么。
+4. **常见原因**：
+   - 端口被占（日志里 `EADDRINUSE`，或说被别的程序占着）：找出是谁，别的猫窝就停掉那一套，别的程序让用户关。
+   - 开着系统代理，本机的请求被拐进代理（日志里有 502、`bad gateway`）：把 `127.0.0.1,localhost` 加进环境变量 `NO_PROXY` 再重起。
+   - Node 太旧或换过位置：`node $HOME/CatBox/platform/bin/setup.mjs --check`，照它打 ✗ 的装。
+   - 更新换到一半：`git -C $HOME/CatBox status` 看有没有没合完的；猫窝还打得开的，请用户到「设置 › 通用 › 版本」再点一次「更新」，会从停的地方接着做。打不开的，先看运行数据目录 `upgrade/` 里的 `plan.md`、`progress.txt`（有的话），照「升级」第 3、4 节把合并解完、重启、核对；动手前的原样在各仓库的 `refs/catbox/before-upgrade`。本地改动不要 `reset`、`stash`。
+   - 只有桌面外壳没换新：不影响使用。跑 `node $HOME/CatBox/platform/scripts/build-app.mjs` 看它说什么；多半是 Electron 没下载下来（网络），Windows 上外壳开着换不了（托盘右键退出再跑）。
+5. **退回上一版**：新版确实有问题、一时修不好才退，先跟用户说一声。`git -C $HOME/CatBox log --oneline -5` 找到更新前的提交，跑 `node $HOME/CatBox/platform/bin/self-update.mjs back <那个提交>`：它停服务、退代码、把那版读得懂的数据放回去、再起来，退掉的留成一个 `catbox-undone-…` 分支。有没提交的改动它不动手，先提交成一个单独的提交，退好以后 `cherry-pick` 回来。不要自己 `reset`：数据换过存法，只退代码会让旧版读不到对话的记录。
+6. **修好以后**：告诉用户原因。是猫窝自己的毛病，请用户在「设置 › 通用 › 反馈问题」提一下，日志里的个人信息会先抹掉。
 
 ## 卸载（用户说不要了）
 
@@ -154,11 +209,35 @@ git -C $HOME/CatBox pull
 
 ## English (for agents)
 
-When the user asks you to install CatBox from GitHub: `git clone https://github.com/guigulaoshi/catbox.git $HOME/CatBox`, then run `node $HOME/CatBox/platform/bin/setup.mjs --check`, install whatever it marks ✗ using the hint it prints (Node.js 22.16+, Git — plus Git Bash on Windows — and at least one logged-in agent CLI such as Claude Code), then `node $HOME/CatBox/platform/bin/setup.mjs --lang en` (pass `zh` if the user is talking to you in Chinese; this sets the interface and agent reply language, don't go by the OS or browser locale) to start the services; on macOS and Windows it then builds and opens the CatBox desktop app, which owns the services (starts them on open, stops them on quit), so tell the user to use the app rather than a browser — on Linux hand over the printed URL instead (`--no-app` skips the app anywhere). When handing over, mention that chats and docs live only on this computer and the user should pick a backup in Settings › Connections › Backup & Repository (Google Drive, a folder on an external drive or a synced cloud folder, or "Whole-computer backup" if they already use Time Machine or similar); that row stays red until they do. Don't create test chats in CatBox to verify the install; a template's pages (such as a trip page) live in that chat's right panel inside CatBox, so point the user there instead of opening a separate browser window. Run password-free commands yourself; anything needing `sudo`, a browser login or a system dialog goes to the user. To upgrade: when a new version is out, Settings › General › Version shows it with an Update button that does everything; on older versions without that button, or when the user asks you to do it: `git -C $HOME/CatBox pull`; when coming from an older version run `node $HOME/CatBox/platform/bin/chat-agents-migrate.mjs --write` once (older versions kept each chat's long-term context in `.catbox/context.md`, the new one uses the chat's own `AGENTS.md`; skipping this silently drops that context; it backs up first and leaves already-migrated chats alone); then `git -C <dir> pull` every installed template and skill repo (folders under `$HOME/CatBox/templates/` and `$HOME/CatBox/skills/` that have their own `.git`, and `$HOME/CupCat` followed by `node $HOME/CupCat/install.mjs`); if a repo has local changes or the pull fails, stop and tell the user instead of resetting; finally `node $HOME/CatBox/platform/bin/start.mjs restart` and hand over the printed URL; if `platform/app/` changed, also run `node $HOME/CatBox/platform/scripts/build-app.mjs` (on Windows, exit code 3 means the app is open: ask the user to quit it from the tray, then run it again). Chats live in `$HOME/CatBox/chats/` and are not touched. Works on macOS, Windows and Linux; on Windows only the chat mode is available and the app lives in the tray when its window is closed. The full guide above is in Chinese and is the reference for everything else — settings (step 6, including the settings API you can call yourself: `POST http://127.0.0.1:4500/api/agents` with header `X-Catbox: 1`, e.g. `{ "askBeforeAct": true }` to make agents ask before each step; Codex then asks only when it changes files outside the working folder or uses the network), templates and the CatMoney skill (step 4), phone (step 5), uninstall and the quick reference table; every command there is the same in any language.
+When the user asks you to install CatBox from GitHub: `git clone https://github.com/guigulaoshi/catbox.git $HOME/CatBox`, then run `node $HOME/CatBox/platform/bin/setup.mjs --check`, install whatever it marks ✗ using the hint it prints (Node.js 22.16+, Git — plus Git Bash on Windows — and at least one logged-in agent CLI such as Claude Code), then `node $HOME/CatBox/platform/bin/setup.mjs --lang en` (pass `zh` if the user is talking to you in Chinese; this sets the interface and agent reply language, don't go by the OS or browser locale) to start the services; on macOS and Windows it then builds and opens the CatBox desktop app, which owns the services (starts them on open, stops them on quit), so tell the user to use the app rather than a browser — on Linux hand over the printed URL instead (`--no-app` skips the app anywhere). When handing over, mention that chats and docs live only on this computer and the user should pick a backup in Settings › Connections › Backup & Repository (Google Drive, a folder on an external drive or a synced cloud folder, or "Whole-computer backup" if they already use Time Machine or similar); that row stays red until they do. Don't create test chats in CatBox to verify the install; a template's pages (such as a trip page) live in that chat's right panel inside CatBox, so point the user there instead of opening a separate browser window. Run password-free commands yourself; anything needing `sudo`, a browser login or a system dialog goes to the user. To upgrade, follow “Upgrading” below. Chats live in `$HOME/CatBox/chats/` and are not touched. Works on macOS, Windows and Linux; on Windows only the chat mode is available and the app lives in the tray when its window is closed. The full guide above is in Chinese and is the reference for everything else — settings (step 6, including the settings API you can call yourself: `POST http://127.0.0.1:4500/api/agents` with header `X-Catbox: 1`, e.g. `{ "askBeforeAct": true }` to make agents ask before each step; Codex then asks only when it changes files outside the working folder or uses the network), templates and the CatMoney skill (step 4), phone (step 5), uninstall and the quick reference table; every command there is the same in any language.
+
+### Upgrading
+
+An agent does the upgrade: every computer starts from a different version with different local changes and templates, so look first and never just `git pull`. Either the user clicks **Update** under Settings › General › Version and CatBox starts their agent outside its own services to follow this section, or the user asks you directly (no Update button, the button failed, CatBox won't open) and you do all of it. Never interrupt a chat that is working. Never delete, move or reset anything in `chats/`, the data folder or `$HOME/.catbox/`; copy a file before changing it.
+
+1. **Look.** Is it a source install (`$HOME/CatBox/.git` exists)? Which repositories need it: CatBox itself, official templates and skills under `templates/` and `skills/` that are their own Git repositories, `$HOME/CupCat` if installed; leave the user's own repositories alone. For each: current version, newest version tag, uncommitted changes, local commits, untracked files a new file would overwrite, half-finished merges. Read the release notes in between (GitHub Releases) and the code differences for data moves, dependencies, ports and startup changes. Check new requirements before merging: extract the new tag with `git archive` into a temporary folder and run its `platform/bin/setup.mjs --check` there. Count the chats now so you can compare later. If CatBox started you, most of this is in `survey.json`.
+2. **Write the plan** before touching anything (`plan.md` if CatBox started you): the situation, each step and why, what could go wrong and how to undo it, how you will know it is done. If you cannot rule out losing something of the user's, stop and ask.
+3. **Change the code.** Note each repository's current commit. Commit uncommitted changes as their own commit; copy blocking untracked files aside and put back what the user needs (same name but unrelated content: rename the user's file and update what uses it). Merge the newest version **tag**, not the unreleased main branch. For conflicts, understand both sides: keep what the user changed and what the new version fixed. Re-run `install.mjs` in repositories that have one. Install anything `setup.mjs --check` newly asks for.
+4. **Restart and check.** If CatBox started you, stop here: it waits for chats to finish, restarts, and calls you back if something is wrong. Otherwise run `node $HOME/CatBox/platform/bin/start.mjs all --wait`, then request `/api/ping`, `/term/api/sessions`, `/api/chat/resolve?id=catbox` and `/api/tree`: all must return 200 with the same chats as before. If not, find the cause in the logs and fix it; if you cannot, go back as described in step 5 of “If something breaks” and cherry-pick the commit that holds the user's uncommitted changes. If `platform/app/` changed and the desktop app is installed, run `node $HOME/CatBox/platform/scripts/build-app.mjs` (on Windows, exit code 3 means the app is open: ask the user to quit it from the tray, then run it again). Tell the user what changed, what you ran into, and what is left for them.
+
+Data moves run by themselves the first time the new version starts: each chat's long-term context moves from `.catbox/context.md` to its own `AGENTS.md`, and per-chat records switch to permanent ids. The originals stay in `before-agents-md/` and `before-uid/` in the data folder. The automatic rollback and `self-update.mjs back` put them back.
+
+If this install uses its own ports or data folder, pass the same `CATBOX_PORT`, `CATBOX_CHAT_PORT`, `CATBOX_SITE_PORT` and `CATBOX_HOME` with every command; otherwise you will act on the default install.
+
+### If something breaks
+
+When CatBox or its chats won't open, or something is off after an update. **Never delete, move or reset anything in `chats/`, `runtime/` or `$HOME/.catbox/`**: chats, settings and keys live there. When unsure, copy the folder first.
+
+1. **Which install is it?** If `$HOME/CatBox/.git` exists it is a source install; follow the steps below. With the desktop package only, the program is inside the app: quit and reopen it, or replace it with the latest package from Releases. Data is not affected.
+2. **Services and logs**: `curl --noproxy '*' http://127.0.0.1:4500/api/ping` answers when the main service is up. Then `curl --noproxy '*' "http://127.0.0.1:4500/api/chat/resolve?id=catbox"`: anything but 200 carries the reason in `error`. Logs are in `logs/` of the runtime data folder: `main.log`, `chat.log`, `self-update.log` (plus `*.err.log` on Windows). Start from the last error.
+3. **Restart**: `node $HOME/CatBox/platform/bin/start.mjs restart` says whether the services came up and why not.
+4. **Common causes**: a port is taken (`EADDRINUSE`); a system proxy catches local requests (502 in the log: add `127.0.0.1,localhost` to `NO_PROXY` and restart); Node is too old or moved (`node $HOME/CatBox/platform/bin/setup.mjs --check`); an update stopped halfway (if CatBox still opens, ask the user to click **Update** again under Settings › General › Version and it resumes; if not, read `plan.md` and `progress.txt` in `upgrade/` of the data folder, finish the merge and restart following “Upgrading” steps 3–4; the state from before is kept in each repository at `refs/catbox/before-upgrade`; never `reset` or `stash` local changes); only the desktop shell was not rebuilt (harmless: run `node $HOME/CatBox/platform/scripts/build-app.mjs` and read what it says, usually Electron could not be downloaded, or on Windows the app is still open).
+5. **Go back one version** if the new one is really broken: tell the user first, find the commit from before the update with `git -C $HOME/CatBox log --oneline -5`, and run `node $HOME/CatBox/platform/bin/self-update.mjs back <commit>`. It stops the services, goes back, restores data that version can read, starts again, and keeps what was undone in a `catbox-undone-…` branch. It refuses when there are uncommitted changes: commit them on their own first and cherry-pick them afterwards. Do not `reset` by hand; an older version cannot read records stored in the new format.
+6. **Afterwards** tell the user the cause. If it is a CatBox bug, ask them to report it from Settings › General › Report a problem; personal details in the log are removed first.
 
 ### Desktop packages (dmg / zip)
 
-If CatBox was installed from `CatBox-macOS-arm64.dmg` or `CatBox-Windows-x64.zip`, the program lives inside the app and there is no Git repository, so neither `git pull` nor the Update button applies:
+If CatBox was installed from `CatBox-macOS-arm64.dmg` or `CatBox-Windows-x64.zip`, the program lives inside the app and there is no Git repository, so neither the “Upgrading” steps nor the Update button applies:
 
 - **Update**: new versions are not announced (Version shows "Development build"); check Releases. Quit CatBox (on Windows, from the tray), download the new package, replace the old app (`CatBox.app` in Applications, or the unzipped `CatBox` folder on Windows) and open it again.
 - **Data lives outside the app and is left alone**: chats and docs are in `$HOME/CatBox/chats/`; the chat list, archived chats, settings, keys, pairing and logs are in `$HOME/.catbox/`.

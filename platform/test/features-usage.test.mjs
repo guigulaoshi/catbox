@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { renameRetry } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -163,7 +164,7 @@ test('Token Meter 数据库（core/tokens.mjs）：三家日志增量统计、Cl
     // 日志换了地方（被挪走、归档）要从头再读：累计不变，按天统计也不能把读过的再记一遍
     await mkdir(path.join(codexRoot, 'archived'), { recursive: true });
     const { rename } = await import('node:fs/promises');
-    await rename(cxFile, path.join(codexRoot, 'archived', path.basename(cxFile)));
+    await renameRetry(cxFile, path.join(codexRoot, 'archived', path.basename(cxFile)));
     const moved = await tokens.scan(true);
     assert.equal(moved.byId['life.trip'].own.byAgent.codex.total, 650, '挪走的 Codex 日志累计不变');
     assert.equal(moved.monthly.reduce((a, b) => a + b.total, 0), moved.grandTotal.total, '按月汇总之和仍等于总计，没有重复记');

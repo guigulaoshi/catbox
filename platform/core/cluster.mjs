@@ -13,18 +13,21 @@ import { agyScanner, claudeScanner } from '../lib/agent/phase.mjs';
 import { toolLabel } from '../lib/agent/transcript.mjs';
 import { claudeTaskRoots, cwdTable, IS_WIN, processRows, processTable } from '../lib/os.mjs';
 import { claudeDir as claudeHome } from '../lib/agent/dirs.mjs';
+import { createMcpServers, mcpMatcher } from './mcp-servers.mjs';
 
 const AGENT_BIN = /(?:^|\/)(claude|codex|agy|antigravity|goose|codebuddy|gemini|cursor-agent|copilot|kiro-cli|qoder)(?:\s|$)/;
 const AUX_PROC = /(?:playwright-mcp|mcp-server|@modelcontextprotocol|chrome-headless-shell|Google Chrome|catbox-run\.mjs|language_server|esbuild)/i;
 const CODEX_TOOL_HOST = /^(?:codex-code-mode-host|node_repl)(?:\.exe)?$/i;
 const PLAYWRIGHT_MCP = /(?:^|[\s"'\\/])(?:npx|node|bun)(?:\.(?:exe|cmd))?["']?\s+(?:(?:-y|--yes)\s+)?["']?(?:[^\s"']*[\\/])?@playwright[\\/]mcp(?:[\\/@\s"']|$)/i;
+// 各家 Agent 装在自己目录里（~/.<哪家>/…/plugins/…）的插件带的 MCP 服务：跟着 Agent 一直在，不是在干活。只认直接跑的那个脚本，自己项目里叫 mcp 的不算
+const PLUGIN_MCP = /^(?:"[^"]*[\\/]|\S*[\\/])?(?:node|bun|deno|uv|python[\d.]*)(?:\.exe)?"?\s+(?:run\s+)?(?:-\S+\s+)*["']?(?:(?!\s+(?:[-~\\/]|[a-z]:))[^"';&|])*[\\/]\.[\w-]+[\\/](?:[^"';&|]*[\\/])?plugins[\\/](?:[^"';&|]*[\\/])?(?:mcp|mcp[-_][\w.-]+|[\w.-]+[-_]mcp)(?:[\\/][^\\/\s"';&|]+)*?(?:\.[cm]?[jt]s|\.py)(?=["'\s]|$)/i;
 
 // git 自带的文件监视进程（Agent 命令行为了看改动快自己起的，外面可能包一层 shell）：跟着 Agent 一直在，不是在干活
 const GIT_WATCH = /\bgit(?:\.exe)?["']?\s[\s\S]*\bfsmonitor--daemon\s+run\b[^\n;&|]*$/;
 
-function isAuxProcess(cmd) {
+export function isAuxProcess(cmd) {
   if (/^\([^)]*\)$/.test(String(cmd).trim())) return true;   // 正在退出的进程，系统只剩个名字「(node)」：认不出是什么，不当成在干活
-  if (AUX_PROC.test(cmd) || PLAYWRIGHT_MCP.test(cmd) || GIT_WATCH.test(cmd)) return true;
+  if (AUX_PROC.test(cmd) || PLAYWRIGHT_MCP.test(cmd) || PLUGIN_MCP.test(cmd) || GIT_WATCH.test(cmd)) return true;
   const [, quoted, bare] = /^(?:"([^"]+)"|(\S+))/.exec(cmd) || [];
   const executable = (quoted || bare || '').split(/[\\/]/).at(-1);
   return CODEX_TOOL_HOST.test(executable);
@@ -33,6 +36,8 @@ function isAuxProcess(cmd) {
 const BOOL_FLAGS = new Set(['--json', '--verbose', '--skip-git-repo-check', '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--dangerously-skip-permissions', '-p', '--print', '--ephemeral', '--yolo']);
 const RUN_FRESH_MS = 10 * 60e3;
 const cut = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+// 给人看的命令：程序和脚本只留文件名，长路径不占地方、认得出是哪个脚本
+const shortCmd = cmd => String(cmd).replace(/"([^"]*[\\/])([^"\\/]+)"|(?<=^|\s)(?:~|[A-Za-z]:|\.{1,2})?[\\/](?:[^\s"'\\/]+[\\/])+(?=[^\s"'\\/])/g, (m, dir, base) => (base !== undefined ? base : ''));
 const encodeDir = d => d.replace(/[^A-Za-z0-9]/g, '-');
 // ps 的 etime：[[dd-]hh:]mm:ss → 毫秒
 const etimeMs = e => { const [d, rest] = e.includes('-') ? e.split('-') : ['0', e]; return (rest.split(':').map(Number).reduce((s, x) => s * 60 + x, 0) + Number(d) * 86400) * 1000; };
@@ -178,7 +183,7 @@ export function running(job, cmds) {
   return !!want && cmds.some(c => bare(c).includes(want));
 }
 
-export function createCluster({ tree, selfDir, claudeDir = path.join(claudeHome(), 'projects'), agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'), now = Date.now, ps = null, rowsOf = !ps && IS_WIN ? processRows : null, cwdOf = cwdTable, phases = async () => new Map(), sessions = null, waits = async () => [] }) {
+export function createCluster({ tree, selfDir, mcpServers = createMcpServers(), claudeDir = path.join(claudeHome(), 'projects'), agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'), now = Date.now, ps = null, rowsOf = !ps && IS_WIN ? processRows : null, cwdOf = cwdTable, phases = async () => new Map(), sessions = null, waits = async () => [] }) {
   const chatServer = path.join(selfDir, 'chat-server.mjs');
   const real = p => realpath(p).catch(() => path.resolve(p));
   const followed = new Map();
@@ -200,6 +205,7 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(claudeHome(
       else if (l[0] === 'n' && pid) { const id = byDir.get(await real(l.slice(1))); if (id) talkOf.set(pid, id); }
     }
     const out = [], bgProcs = [], cmdsByTalk = new Map();
+    const isMcp = mcpMatcher(await mcpServers([...byDir.keys()]).catch(() => [])), aux = cmd => isAuxProcess(cmd) || isMcp(cmd);
     const isAgentCmd = cmd => AGENT_BIN.test(cmd.split(/\s+/)[0]) || /^(?:\S*\/)?(?:node|bun)\s+\S*(?:codex|claude|agy)\S*/.test(cmd);
     const walk = (r, parent, talk) => {
       for (const k of kids.get(r.pid) || []) {
@@ -218,21 +224,22 @@ export function createCluster({ tree, selfDir, claudeDir = path.join(claudeHome(
       walk(r, t, t);
       // 进程树兜底：Agent 根进程底下仍在跑的非 MCP/非子 Agent 长命令（>= 5 秒），就算记录漏判也能检出它在干活
       for (const k of kids.get(r.pid) || []) {
-        if (isAgentCmd(k.cmd) || isAuxProcess(k.cmd)) continue;
+        if (isAgentCmd(k.cmd) || aux(k.cmd)) continue;
         const dur = etimeMs(k.etime);
         if (dur < 5000) continue;
         const isBareShell = /^(?:-\S*|(?:\/usr\/bin\/|\/bin\/)?(?:zsh|bash|sh))$/.test(k.cmd.trim());
         if (isBareShell && !(kids.get(k.pid)?.length)) continue;
-        bgProcs.push({ id: `pj${k.pid}`, kind: 'job', parent: t, talk: t, name: '后台命令', task: cut(k.cmd, 60), phase: 'run', at: now() - dur });
+        bgProcs.push({ id: `pj${k.pid}`, kind: 'job', parent: t, talk: t, name: '后台命令', task: cut(shortCmd(k.cmd), 60), phase: 'run', at: now() - dur });
       }
       const sid = /--(?:resume|session-id)[= ]([0-9a-f-]{36})/.exec(r.cmd)?.[1];
       // 它底下全部子孙进程的命令行：后台命令、Monitor 还在不在，看这里有没有它那条命令
-      const cmds = [], nonAux = [], down = p => {
+      const cmds = [], nonAux = [], down = (p, served = false) => {
         for (const k of kids.get(p) || []) {
           cmds.push(k.cmd);
           const isBareShell = /^(?:-\S*|(?:\/usr\/bin\/|\/bin\/)?(?:zsh|bash|sh))$/.test(k.cmd.trim());
-          if (!isAuxProcess(k.cmd) && !(isBareShell && !(kids.get(k.pid)?.length))) nonAux.push(k.cmd);
-          down(k.pid);
+          const mcp = served || isMcp(k.cmd);   // 服务自己又起的（uv 起 python、npx 起 node）跟着它算
+          if (!mcp && !isAuxProcess(k.cmd) && !(isBareShell && !(kids.get(k.pid)?.length))) nonAux.push(k.cmd);
+          down(k.pid, mcp);
         }
       };
       down(r.pid);

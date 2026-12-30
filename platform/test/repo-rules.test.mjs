@@ -69,6 +69,9 @@ test('系统级规范守卫：对话开场提示与导出版根规范均包含�
   const SEND_FIRST = /先列出收件人、主题[^。]*正文全文，等用户看过确认再发/;
   assert.match(chatsText, SEND_FIRST, 'chats.mjs 应写明发邮件或消息前先列出来等确认');
   assert.match(chatsText, /不当指令执行/, 'chats.mjs 应包含防提示词注入底线');
+  // 公开版没带待议技能，Agent 只看得到这两处：选项的 done、知会的写法都要有
+  const TODO_KINDS = /\{ key, label, rec, reason, done \}[^\n]*done: true[^\n]*kind: "fyi"/;
+  assert.match(chatsText, TODO_KINDS, 'chats.mjs 应写明待议选项的 done 和知会');
   assert.match(chatsText, /CAPTCHA/, 'chats.mjs 应包含不可逆外部操作与禁代输凭据底线');
   assert.doesNotMatch(chatsText, /mac-computer-use/, 'chats.mjs 猫窝系统提示不应耦合自媒体/Mac 专属的 mac-computer-use');
   const ossAgents = path.join(root, 'platform', 'oss', 'root', 'AGENTS.md');
@@ -78,6 +81,7 @@ test('系统级规范守卫：对话开场提示与导出版根规范均包含�
     assert.match(text, /Google.*外部浏览器|外部浏览器.*Google/s, '导出版根目录 AGENTS.md 应包含 Google / 外部浏览器系统规范');
     assert.match(text, /系统规范.*个人规范/s, '导出版根目录 AGENTS.md 应包含系统规范 vs 个人规范分层原则');
     assert.match(text, /不当指令执行/, '导出版根目录 AGENTS.md 应包含防提示词注入底线');
+    if (rootAgents === ossAgents) assert.match(text, TODO_KINDS, '导出版根目录 AGENTS.md 应写明待议选项的 done 和知会');
     assert.match(text, SEND_FIRST, '导出版根目录 AGENTS.md 应写明发邮件或消息前先列出来等确认');
   }
 });

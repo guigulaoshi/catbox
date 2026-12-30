@@ -61,11 +61,12 @@ test('清单在但读不出来：左栏照样打开，新建、改名、移动�
     assert.deepEqual((await tree.nodes()).map(n => n.id), ['catbox']);
     await assert.rejects(tree.add({ name: 'cc' }), /先修好再改/);
   });
-  const chatJson = path.join(chats, 'aa', '.catbox', 'chat.json');
+  const chatJson = path.join(chats, 'aa', '.catbox', 'chat.json'), uid = await tree.uidFor('aa');
   writeFileSync(chatJson, JSON.stringify({ id: 'aa', template: 'x', tabs: [{ name: 'p', url: '/p' }] }));
   await shut(chatJson, async () => {
     assert.ok((await tree.nodes()).some(n => n.id === 'aa'), '读不出来的对话还挂着');
-    await assert.rejects(tree.uidFor('aa'), /坏了，先修好再改/);
+    assert.equal(await tree.uidFor('aa'), uid, '照对照表认回原来的，不发新的');
+    rmSync(path.join(data, 'uids.json')); const blank = createTree({ home: data, self: { id: 'catbox', dir: nest, name: 'n' }, rootDir: top, chatsDir: chats }); await assert.rejects(blank.uidFor('aa'), /坏了，先修好再改/, '没记过的不往坏文件上补');
     await assert.rejects(tree.rename('aa', '新名字'), /坏了，先修好再改/);
   });
   const list = path.join(chats, 'aa', 'catbox.json');
@@ -526,4 +527,23 @@ test('对话服务顶层 catch 错误脱敏：errno 与英文运行时错误返�
   assert.deepEqual(await postOpen(), { status: 400, body: { error: '找不到这条记录' } });
   errToThrow = Object.assign(new Error('custom status msg'), { status: 418 });
   assert.deepEqual(await postOpen(), { status: 418, body: { error: 'custom status msg' } });
+});
+
+test('定时：读列表时顺手收了跑完的，下一圈补说一次「变了」，不一直说；做完后用户接着聊别的，结论还是那一条的', async t => {
+  const top = temp(t), node = { id: 'c', name: 'c', dir: path.join(top, 'c') };
+  let events = 0, items = [], phase = 'run';
+  const chat = { ensure: async () => ({ ok: true, kind: 'chat' }), term: async (api, o) => { if (api === 'agent/send') items = [{ k: 'me', text: o.body.text, at: 1 }]; return js({ sessions: [{ id: 'c', phase }], items }); } };
+  const s = createSchedules({ home: top, tree: { nodes: async () => [node], find: async () => node }, chat, notify: () => {}, alerts: { report: async () => {} }, onChange: () => { events++; } });
+  const { id } = await s.save('c', { name: '早报', when: '0 4 1 1 *', prompt: '写' });
+  await s.tick();
+  await s.start('c', id);
+  items.push({ k: 'ai', text: '写好了', at: 2 });
+  assert.equal((await s.list('c'))[0].running, true);
+  items[0].endAt = 3; items.push({ k: 'me', text: '另一件事', at: 4 }, { k: 'ai', text: '另一件在做', at: 5 });
+  events = 0;
+  const [got] = await s.list('c');
+  assert.deepEqual([got.running, got.last?.summary], [false, '写好了']);
+  assert.equal(events, 0, '读列表自己不说，免得来回取');
+  await s.tick(); assert.equal(events, 1, '下一圈补上');
+  await s.tick(); assert.equal(events, 1);
 });

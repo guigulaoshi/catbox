@@ -36,3 +36,42 @@ export function assertIsolated(got) {
   const bad = leak(got);
   if (bad) { console.error(`试用版不能用正式版的数据，没起：${bad} 在正式版里。用 node platform/bin/staging.mjs 起一套干净的。`); process.exit(78); }
 }
+
+// 试用版、测试起的服务：数据目录整个没了（测试被掐断、临时目录删了）就自己退，不留一个没人管的占着端口
+export function quitWhenGone(home, { every = 20000, exists = existsSync, quit = () => process.exit(0) } = {}) {
+  let gone = 0;
+  const t = setInterval(() => { gone = exists(home) ? 0 : gone + 1; if (gone >= 2) { clearInterval(t); quit(); } }, every);
+  t.unref?.();
+  return t;
+}
+// 试用版、测试起的主服务：一小时没人用（没有页面开着、没人请求，也没有对话在干活）就自己退。
+// 走 staging.mjs 起的记在对话名下由平台收；直接起的、测试掐断留下的没人登记，靠这个。自家对话服务来问的、看在不在的不算有人用
+const NOT_USE = /^\/api\/(?:ping|busy|chat\/(?:waiting|resolve|uid|location|native))(?:[?/]|$)/;
+export function quitWhenIdle(server, { idleMs = 3600e3, every = 60e3, now = Date.now, busy = async () => false, quit = () => process.exit(0) } = {}) {
+  let open = 0, last = now(), asking = false;
+  server.on('request', (req, res) => {
+    if (NOT_USE.test(req.url || '') && !/Mozilla/.test(req.headers['user-agent'] || '')) return;
+    open++; last = now();
+    res.once('close', () => { open--; last = now(); });
+  });
+  const t = setInterval(async () => {
+    if (asking || open || now() - last < idleMs) return;
+    asking = true;
+    try { if (await busy()) last = now(); else if (!open && now() - last >= idleMs) { clearInterval(t); quit(); } }
+    catch { last = now(); }   // 问不出来：过一轮再看
+    finally { asking = false; }
+  }, every);
+  t.unref?.();
+  return t;
+}
+// 试用版的对话服务：主服务不在了（退了、被收了）几分钟，自己也退；单独重启主服务那一会儿不算
+export function quitWithMain(main, { every = 30e3, times = 6, quit = () => process.exit(0) } = {}) {
+  let gone = 0;
+  const t = setInterval(async () => {
+    const up = await fetch(`${main}/api/ping`, { signal: AbortSignal.timeout(5000) }).then(() => true, e => e?.name === 'TimeoutError');   // 忙得没答上来不算不在
+    gone = up ? 0 : gone + 1;
+    if (gone >= times) { clearInterval(t); quit(); }
+  }, every);
+  t.unref?.();
+  return t;
+}

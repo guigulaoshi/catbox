@@ -155,3 +155,12 @@ test('对话页：文件链接和指着本机 /raw 网页的网址都交给外�
     assert.deepEqual([got[1].out, got[1].url], [true, '/raw/a/report/r.html']);
   } finally { await page.close(); srv.close(); }
 });
+
+test('链接里写的是对话的 uid（Agent 照接口里看到的拼）：照样打开', async () => {
+  const uid = '11111111-2222-4333-8444-555555555555', s = await shellBox([{ id: 'a', name: '甲', uid, tabs: [{ id: 'trip', name: '行程', file: 'trip/index.html' }] }]);
+  await mkdir(path.join(s.top, 'a', 'trip')); await writeFile(path.join(s.top, 'a', 'trip', 'index.html'), '<h1>行程</h1>');
+  try {
+    assert.equal((await fetch(`${s.base}/raw/${uid}/trip/index.html`)).status, 200);
+    assert.equal((await fetch(`${s.base}/raw/${uid.replace('1111', '0000')}/trip/index.html`)).status, 404);
+  } finally { await s.close(); }
+});

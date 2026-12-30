@@ -1,14 +1,21 @@
-/* 等数据的加载动画（平台规矩：读的不是页面本地就有的信息，等的时候一律显示）。
-   用法：在要填数据的地方先放 <div class="cb-loading"></div>（行内小的加 inline），数据来了整个换掉；读完是空的再显示空白默认态。
-   和外壳、右栏等待页同一个样子：蜂蜜色的转圈（整块底图用 /loading.svg）。 */
+/* 等数据的加载动画，全平台只有这一份（平台规矩：读的不是页面本地就有的信息，等的时候一律显示）。模板用同步过去的拷贝（platform/lib/portable.json）。
+   用法：在要填数据的地方先放 <div class="cb-loading"></div>（一行里的小位置加 inline），数据来了整个换掉；读完是空的再显示空白默认态；读失败放 .cb-fail（一句「没连上」加「重试」），不画成「没有」。
+   按钮、勾选框点了在等：写 aria-busy="true"，字后面自己转同一个小圈（只有一个图标的按钮不加圈；自己的图标在转的写 data-spins，图标用 animation: cb-spin .9s linear infinite。按钮里图标旁边的字要包一层标签；蜂蜜色底又不叫 .main、.primary 的按钮自己设 --cb-ring、--cb-track）。
+   大小只有两种：一块 22px、行内 13px。页面可以改它占多高、放哪，不改圈的大小；圈压在同色底上看不清时，在外层改 --cb-ring（弧）和 --cb-track（底环）。
+   框还没打开时的底图、样式表还没到的那一刻用 /loading.svg，写 26px（画出来的圈一样大）。 */
 .cb-loading { display: flex; align-items: center; justify-content: center; min-height: 96px; }
 /* 收起来就真收起来：上面、下面的 display 会盖过 hidden 属性自带的隐藏 */
 .cb-loading[hidden] { display: none !important; }
 /* 用 transform 转（显卡自己转，页面忙的时候也不卡）；不用会动的 svg 当背景：那种每一帧都要整块重画 */
-.cb-loading::before { content: ""; box-sizing: border-box; width: 22px; height: 22px; border: 2.4px solid rgb(245 185 46 / .24); border-top-color: #f5b92e; border-radius: 50%; animation: cb-spin .9s linear infinite; }
+.cb-loading::before { content: ""; box-sizing: border-box; flex: none; width: 22px; height: 22px; border: 2.4px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite; }
 @keyframes cb-spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) {
-  .cb-loading::before { animation: none; border-color: rgb(245 185 46 / .45); border-top-color: #f5b92e; }
-}
 .cb-loading.inline { display: inline-flex; min-height: 0; vertical-align: middle; }
 .cb-loading.inline::before { width: 13px; height: 13px; border-width: 1.7px; }
+button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { content: ""; display: inline-block; box-sizing: border-box; flex: none; width: 13px; height: 13px; margin-left: 6px; vertical-align: -2px; border: 1.7px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite; }
+/* 主要按钮多半是蜂蜜色底，蜂蜜色的圈看不见：跟着字色 */
+:is(.main, .primary, .btn-primary)[aria-busy="true"] { --cb-ring: currentColor; --cb-track: color-mix(in srgb, currentColor 24%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  .cb-loading::before, button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { animation: none; border-color: var(--cb-track, rgb(245 185 46 / .45)); border-top-color: var(--cb-ring, #f5b92e); }
+}
+.cb-fail { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 96px; color: var(--muted, var(--mute, #8a8a8a)); font-size: 13px; }
+.cb-fail button { white-space: nowrap; font: inherit; padding: 3px 12px; border-radius: 6px; border: 1px solid var(--line, #ccc); background: transparent; color: inherit; cursor: pointer; }

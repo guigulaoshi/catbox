@@ -115,7 +115,9 @@ export function createFeedback({ root, nodes = async () => [], logFile = '', ver
       chats: who.chats ?? chatWords(await nodes().catch(() => [])),
     };
     // 先抹再截，截断不会把一个号码或钥匙切成认不出的半截
-    const clean = s => scrub(s, names);
+    // 程序装在哪也不带出去（装在主目录外面的，主目录那条规矩抹不掉）：只留 CatBox 里面的相对路径
+    const roots = [root, root.replaceAll('\\', '/')].filter(x => x && x.length > 3);
+    const clean = s => scrub(roots.reduce((t, r) => t.replaceAll(r, 'CatBox'), String(s ?? '')), names);
     const errors = clipTail(clean(log || (recent ? await recentErrors() : '')), 3000).replace(/`{3,}/g, "'''");
     const known = /^(?:claude|codex|antigravity|agy|gemini)$/i.test(agent) ? agent : '';
     const body = [

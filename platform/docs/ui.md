@@ -6,8 +6,13 @@
 
 - **弹窗**：右栏页面不自己画弹窗，发 `{ catbox: 'popup', title, url }`（`url` 是本站路径），外壳在所有栏之上开（Esc、✕、点外面关；页面里可发 `{ catbox: 'popup-close' }`）。`url` 是文件预览（`tabs/file/`）、看的又是对话目录里没声明的网页时，外壳自动改交系统浏览器；要看代码的带行号或 `&code=1`，点明要在浏览器里开的带 `out: true`。
 - **露没露出来**：外壳发 `{ catbox: 'shown', on }`，载入后先发一次、之后变了才发；切走的页面只是 `visibility` 藏起来，自己看不出，要知道就听它。切走的、手机上滑到屏幕外的页面会停画（动画、`requestAnimationFrame` 停；滚动位置、计时器、网络、录音照旧）；切走也不能停画的，开始时发 `{ catbox: 'working', on: true }`，做完发 `on: false`。
-- **全屏**：右栏每一页都有全屏钮（手机在顶栏右边、刷新钮左边，只在「页面」栏），盖满整个屏幕、跟着手机方向转，退出钮、Esc、返回键退出；页面要自己进出发 `{ catbox: 'fullscreen', on: true|false }`。安全区由外壳发给全屏的那一页（`web/shell.js` 的 `safeTell`），外壳自己带页签的由外壳让开。
-- **返回**（安卓返回键、边缘手势）：先一层层关浮层（弹窗里页面的、外壳的弹窗和菜单、露着的那页里的），关完才翻栏和退出（`web/shell.js` 的 `catboxBack`）。同源页面外壳直接关它开着的 `dialog`、`popover` 或调 `window.catboxPageBack()`；别的端口的模板页面开着浮层时发 `{ catbox: 'overlay', open: true | false }`，收到 `{ catbox: 'back' }` 关最上面那层（用原生 `dialog`、`popover` 的照抄 `templates/media/media/web/lang.js` 末尾那段，没装这个模板的看 github.com/guigulaoshi/cupcat 的同一路径）。
+- **全屏**：右栏每一页都有全屏钮（手机在顶栏右边、刷新钮左边，只在「页面」栏），盖满整个屏幕、跟着手机方向转，退出钮、Esc、返回键退出；页面要自己进出发 `{ catbox: 'fullscreen', on: true|false }`；要去看列表或对话的（点通知、系统分享、往输入框填字）先退出全屏，在 `web/shell.js` 的 `slide` 里统一做。安全区由外壳发给全屏的那一页（`web/shell.js` 的 `safeTell`），外壳自己带页签的由外壳让开。
+- **返回**（安卓返回键、边缘手势）：先一层层关浮层（弹窗里页面的、外壳的弹窗和菜单、露着的那页里的），关完才翻栏和退出（`web/shell.js` 的 `catboxBack`）。同源页面外壳直接关它开着的 `dialog`、`popover` 或调 `window.catboxPageBack()`；别的端口的模板页面开着浮层时发 `{ catbox: 'overlay', open: true | false }`，收到 `{ catbox: 'back' }` 关最上面那层（用原生 `dialog`、`popover` 的，和拿别的元素画、写了 `data-overlay` 用 `hidden` 开关、收到 `catboxback` 事件自己关的，照抄 `templates/media/media/web/lang.js` 末尾那段，没装这个模板的看 github.com/guigulaoshi/cupcat 的同一路径）。
+- **返回（手机浏览器）**：没有原生外壳接返回键，外壳自己垫几步历史（`armBack`）接到同一套 `catboxBack`。框里换页一律走 `goFrame`（`location.replace`），不直接改 iframe 的 `src`：那样会多塞一条历史，返回先退的是框里那一页。
+- **新页面的链接**：一轮里 `chat.json` 的 `tabs` 多出一页、文件也在，做完时对话里留一行「新页面：名字」（`lib/agent/new-pages.mjs`、`session.mjs` 的 `tellPages`），点了切到右栏那一页；右栏不自动切。对话里点到的网页文件正是右栏的一页时也去那一页（`web/shell.js` 的 `pageLink`）。
+- **没载进来的页面**：服务停着时打开的框标 `data-broken`，由 `.stack::after` 写一句「没连上，连上后自己打开」，连上后外壳自己重载，不留空白。
+- **点两下才做的按钮**：第一下加类名 `sure`（或 `data-sure="1"`）变成确认；双击的第二下由 `web/i18n.js` 统一拦掉，页面不用自己防。
+- **存进手机、浮窗提词**：进度由页面自己显示的 `save-here`、`download`、`save-cancel` 和 `prompter`，见 [android.md](android.md)。
 - **记日志**：往平台日志里记一条，发 `{ catbox: 'log', level, source, message, detail }`。
 
 ## 画面
@@ -19,6 +24,7 @@
 - 慢网也要能用：外网口的文字类回应一律压缩，脚本、样式、图标带版本号、没变回 304（`lib/slim.mjs`；实时推送和分段取的不压）；`web/` 和对话页目录里的脚本、样式不在清单里也照发，新网页引用新文件时旧服务不回 404。图标的版本只跟图标文件走，全部重载和重启都不让设备重下。
 
 - **左滑删除**（`web/swipe.js` 的 `swipeDelete`）：列表里一行上有一点就删的删除按钮，才同时支持左滑露出同一个删除；按钮在手机上也一直看得见。要先确认的、收在菜单里的删除不加左滑，也不加别的左滑动作。删掉的要能找回来（撤销或废纸篓）。模板页面用同步过去的拷贝（`lib/portable.json` 的 `pages`）。
+- **输入框**：模板页面里要打字、说话、附素材的地方，用跟对话页一样的输入框，不另画。样式只有 `lib/agent/chat.css` 一份，标着「共用输入框」的几段由 `bin/portable-sync.mjs` 抄成拷贝（`lib/portable.json` 里带 `part` 的那条）；改了那几段就跑一遍同步。
 
 ## 左栏
 
@@ -30,18 +36,22 @@
 - **状态条**：输入框上方两类单行条（`.runbar`）：上面前台（当前步骤和计时），下面后台（各项后台任务，来自 `GET /api/chat/waiting?id=`；打开、重连、切回、测试状态变动和每轮干完时取，还有在等的隔 10 秒再看）。点开是同一个运行详情窗（`tabs/dev/waiting.html`，`GET /api/chat/waiting/detail?id=`）：本轮每步动作、后台任务、测试进展、命令实时输出。
 - **Agent 起不来或自己退出**：不盖住对话页，顶上一条写明原因、给「重新打开」（没登录的另给登录钮），记录、输入框、换模型照常用。
 - **欢迎区**：猫窝首页和有公开版的模板在空对话里显示介绍和快捷操作，聊过一句就收起；读的时候转圈，没读到下次连上再读；没有匹配文案的直接显示输入框。文案本地版和公开版共用 `web/chat-welcome.json`（英文在 `web/i18n.js`），对话可在 `chat.json` 用 `welcomeKey` 选。快捷操作带 `template` 的直接新建对话，没装时把安装的话填进输入框；其余只填文字，不替用户发。推荐项用 `project` 引用另一组配置的标志和仓库地址，缩略图随平台提供，装了模板的优先用左栏图标。
-- **快捷回复**：Agent 回复里的选项由 `quickRepliesFor` 认；能对回正文里那一行的（`placeReplies`），整行就地点选、可以改，选完按贴在底边的发送条发出，不在底下重复列；对不上的（问行不行、一句话里二选一）用底部按钮，单独一题的一点就发。答过的那条在正文里留 ✓。误报、漏报先补 `quick-replies` 的样例再改识别。
+- **新手引导**：一张清单加头一回用到时说一句，不做一步步的弹窗教学。
+  - 清单（`core/start-steps.mjs`，`GET/POST /api/start`）只在猫窝：登录 Agent、建第一段对话、连手机、选备份，空对话里排在介绍下面，聊起来以后收成输入框上面一条。做完自动打勾，记在个人数据目录的 `start.json`，勾过的不收回；全做完或点「不用了」就不再出现。
+  - 看不出来的用法说一句：左栏底下（`web/shell.js` 的 `TIPS`，写什么时候该说、说什么，一次只说一句，点「知道了」或自己用过就不再说），选模型的弹窗里换 Agent 那句。每台设备各记各的。
+  - 新功能先做到看得出来；做不到的（长按、右键、只在特定时候出现的样子）才往 `TIPS` 加，一直该看得到的说明直接写在那一组标题下面（待办页的 `.gwhy`）。输入框连着时不写灰字提示。
+- **快捷回复**：Agent 回复里的选项由 `quickRepliesFor` 认；能对回正文里那一行的（`placeReplies`），整行就地点选、可以改，选完按贴在底边的发送条发出（几道题时写着还差哪几题），不在底下重复列；每题另有「其他」框可以自己写，写了就取代选项；对不上的（问行不行、一句话里二选一）用底部按钮，单独一题的一点就发。答过的那条在正文里留 ✓。误报、漏报先补 `quick-replies` 的样例再改识别。
 - **本机图片**（`/term/api/agent/image`、文件预览页）：同名文件会被 Agent 盖成新的，而同一页里同一个地址浏览器只取一次。对话里的图带消息时间 `t`，点开放大另取一遍并把小图一起换上；文件预览的地址带文件版本 `v`。新加显示本机图片的地方照此带上，服务端用 `ETag` 判断变没变。
-- **语音输入**（`lib/term/voice.mjs`，`POST /api/voice`）：在电脑上离线识别，不传外面。边说边出字：录音在停顿处切成段（没停顿最长 28 秒），录完一段就定稿；正在说的那段每隔约一秒带 `X-Voice-Partial: 1` 先认一遍写进输入框，之后用更准的换掉。字一进框就存进草稿；断网、没转成时只留没定稿的几段，连上接着转，取消只丢还没转的录音、不收回已有的字。用户同时打字、改字时位置跟着挪，改过的那截不再覆盖。只有 whisper 时不边说边认，一段说完再出。先用 ffmpeg 转码，装了 Qwen3-ASR（工具清单的 `qwen3-asr`）优先用它，第一次用时载入、闲 15 分钟释放；没装或出错退回 `whisper-cli`（模型在 `tools/whisper-ggml/`），都没有（或缺 ffmpeg）时回话带 `need`（工具清单的编号）：录音留着，弹「需要工具」页（`tabs/need/?tools=`）在电脑上装，装好自己接着转。新加「缺了工具才不行」的功能照此接，不只弹一句缺什么。没听出内容就当没录过，不提示、不给重试和取消；麦克风开不了就说原因，不换成手机系统的语音输入。
+- **语音输入**（`lib/term/voice.mjs`，`POST /api/voice`）：在电脑上离线识别，不传外面。边说边出字：录音在停顿处切成段（没停顿最长 28 秒），录完一段就定稿；正在说的那段每隔约一秒带 `X-Voice-Partial: 1` 先认一遍写进输入框，之后用更准的换掉。字一进框就存进草稿；断网、没转成时只留没定稿的几段，连上接着转，取消只丢还没转的录音、不收回已有的字；没转成时先打字发出去也不丢，还能重试。用户同时打字、改字时位置跟着挪，改过的那截不再覆盖。只有 whisper 时不边说边认，一段说完再出。先用 ffmpeg 转码，装了 Qwen3-ASR（工具清单的 `qwen3-asr`）优先用它，第一次用时载入、闲 15 分钟释放；没装或出错退回 `whisper-cli`（模型在 `tools/whisper-ggml/`），都没有（或缺 ffmpeg）时回话带 `need`（工具清单的编号）：录音留着，弹「需要工具」页（`tabs/need/?tools=`）在电脑上装，装好自己接着转。新加「缺了工具才不行」的功能照此接，不只弹一句缺什么。没听出内容就当没录过，不提示、不给重试和取消；麦克风开不了就说原因，不换成手机系统的语音输入。
 
 ## 「系统」页签
 
 每个对话右栏末尾都有，子页：
 
 - **设置**（只有猫窝有）、**Token**。
-- **待办**（`tabs/dev/?view=todo`）：只放要用户处理的；记在本级和下级的、别处选了交给这里（`target`）的都列。上面是待议（停下来等回答的对话、要拍板的；标题写几件，没有就不显示），中间是知会（`kind: "fyi"`，只要用户知道一下的，没有执行，点「知道了」算完；正文里的网址和 `[名字](网址)` 都能点开），下面是待办（页名就是标题，不再写一遍；挂着待办却停了的对话排在前面；等别人处理、已完成收着，展开过的记住；派出去的只留一行「进行中 N」，点了去「任务」）。要用户动手的新东西一律进这两栏，不另做页面。待议点选项当场变成待办，不经过 Agent；选项带 `done: true` 的（不处理、忽略这类）点了直接算已完成。等别人处理（`status: "waiting"`）「执行」不派，默认 7 天到期（记的时候用 `waitDays` 另定），到期自动转成待议，让用户选现在解决、丢弃，或只延一次。
+- **待办**（`tabs/dev/?view=todo`）：只放要用户处理的；记在本级和下级的、别处选了交给这里（`target`）的都列。上面是待议（停下来等回答的对话、要拍板的；标题写几件，没有就不显示），中间是知会（`kind: "fyi"`，只要用户知道一下的，没有执行，点「知道了」算完；正文里的网址和 `[名字](网址)` 都能点开），下面是待办（页名就是标题，不再写一遍；挂着待办却停了的对话排在前面；等别人处理、已完成收着，展开过的记住；派出去、在「任务」页看得到的只留一行「进行中 N」，点了过去，停了的不算）。要用户动手的新东西一律进待议或待办，不另做页面。待议点选项当场变成待办，不经过 Agent；选项带 `done: true` 的（不处理、忽略这类）点了直接算已完成。等别人处理（`status: "waiting"`）「执行」不派，默认 7 天到期（记的时候用 `waitDays` 另定），到期自动转成待议，让用户选现在解决、丢弃，或只延一次。有比这台设备上次看「待办」更新的待议或知会（含下级的），「系统」页签和「待办」子页签亮小黄点，打开「待办」就灭；普通待办不亮。
 - **任务**（`tabs/dev/?view=run`）：已经在做的：进行中（前台、后台、派出去的待办，按对话一张卡）、定时。
 - **开发**：代码、后台（在跑的 Agent、服务、临时进程）、资源（独享资源和共用服务）、数据库、日志、依赖（外部工具与技能）。
-- **文档**：「简介」把有 GitHub 同款 README 的按 README 排版渲染、配图随深浅色切换，下面接页面、专属下级模板、本级文档；「规范」按继承顺序列出这段对话生效的规范（各级 `AGENTS.md`、模板 `SKILL.md`、点名的共享技能，`GET /api/context/rules`）；「文件」是文件视图。
+- **文档**：「简介」把有 GitHub 同款 README 的按 README 排版渲染、配图随深浅色切换，下面接页面、专属下级模板、本级文档；存 README 带动笔时那份的 `hash`（`baseHash`），别处改过的回 409、不盖掉；「规范」按继承顺序列出这段对话生效的规范（各级 `AGENTS.md`、模板 `SKILL.md`、点名的共享技能，`GET /api/context/rules`）；「文件」是文件视图。
 
-相关测试：`ui-rest`、`ui-perf`、`ui-fullscreen`、`safe-area`、`ui-rules`、`ui-tables`、`chat-phones`、`slow-net`、`activity`、`ui-bg-busy`、`waiting`、`ui-chat-down`、`ui-chat-welcome`、`quick-replies`、`ui-quick-inline`、`voice-transcribe`、`ui-voice-offline`、`ui-voice-cancel`、`todo-waiting`、`ui-context-rules`、`ui-tree-sync`、`ui-chat-autoreload`。
+相关测试：`ui-rest`、`ui-perf`、`ui-fullscreen`、`safe-area`、`ui-rules`、`ui-tables`、`chat-phones`、`slow-net`、`activity`、`ui-bg-busy`、`waiting`、`ui-chat-down`、`ui-chat-welcome`、`start-steps`、`ui-start-guide`、`quick-replies`、`ui-quick-inline`、`voice-transcribe`、`ui-voice-offline`、`ui-voice-cancel`、`todo-waiting`、`todo-target`、`ui-todo-fyi`、`ui-triage-dot`、`ui-swipe-delete`、`ui-context-rules`、`ui-tree-sync`、`ui-chat-autoreload`、`ui-theme-sync`、`ui-context-links`、`ui-newchat`。

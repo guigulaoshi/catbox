@@ -60,6 +60,10 @@ Want to install all three at once? Just tell CatBox:
 
 > Install github.com/guigulaoshi/travelcat, github.com/guigulaoshi/cupcat and github.com/guigulaoshi/catmoney into my CatBox.
 
+You can also install templates and skills made by others: paste a GitHub link in Settings › General › Templates and skills (not official, use at your own risk). Put your own on GitHub and others can install it the same way; see the [template guide](platform/docs/templates.md).
+
+For topics you don't want to keep, check Incognito when creating a chat: it stays out of backups, can be hidden from the list in one tap, and is gone for good when deleted.
+
 ## Access from your phone or any browser
 
 <picture>

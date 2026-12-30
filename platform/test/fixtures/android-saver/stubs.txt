@@ -26,7 +26,7 @@ public class URLUtil {
 }
 // file: android/webkit/CookieManager.java
 package android.webkit;
-public class CookieManager { public static CookieManager getInstance() { return new CookieManager(); } public String getCookie(String u) { return null; } }
+public class CookieManager { public static CookieManager getInstance() { return new CookieManager(); } public String getCookie(String u) { return "pair=secret"; } }
 // file: android/database/ContentObserver.java
 package android.database;
 public class ContentObserver { }
@@ -158,9 +158,20 @@ public class Run {
     if (a.length > 0 && "--progress".equals(a[0])) {
       for (int i = 1; i < a.length; i++) {
         java.util.List<String> events = new java.util.ArrayList<>();
-        Saver.Saved s = Saver.save(c, a[i], "", "", false, "", (done, total) -> events.add(done + "/" + total));
+        Saver.Saved s = Saver.save(c, a[i], "", "", false, "", (done, total) -> events.add(done + "/" + total), new Saver.Stop());
         out.println((s.existed ? "已有 " : "存了 ") + s.name + " | " + String.join(",", events));
       }
+      return;
+    }
+    // 存到一半叫停：--stop <什么时候：before 还没连 / hang 连上了没回话 / mid 下到一半 / end 存完以后> <地址>
+    if (a.length > 0 && "--stop".equals(a[0])) {
+      Saver.Stop stop = new Saver.Stop();
+      if (a[1].equals("before")) stop.now();
+      if (a[1].equals("hang")) new Thread(() -> { try { Thread.sleep(300); } catch (InterruptedException e) { } stop.now(); }).start();
+      String got;
+      try { Saver.Saved s = Saver.save(c, a[2], "", "", false, "", (done, total) -> { if (a[1].equals("mid") && done > 0 && done < total) new Thread(stop::now).start(); }, stop); got = "存了 " + s.name; if (a[1].equals("end")) stop.now(); }
+      catch (Saver.Stopped e) { got = "停了"; } catch (Exception e) { got = "没存上"; }
+      out.println(got + " → " + c.r.show());
       return;
     }
     boolean detail = a.length > 0 && "--detail".equals(a[0]);
@@ -170,7 +181,8 @@ public class Run {
       c.r.notified.clear();
       android.media.MediaScannerConnection.scanned.clear();
       String got;
-      try { Saver.Saved s = Saver.save(c, u, mime, "", false, ""); got = (s.existed ? "已有 " : "存了 ") + s.name; } catch (Exception e) { got = "没存上"; }
+      boolean ours = u.startsWith("ours="); if (ours) u = u.substring(5);
+      try { Saver.Saved s = Saver.save(c, u, mime, "", ours, ""); got = (s.existed ? "已有 " : "存了 ") + s.name; } catch (Exception e) { got = "没存上"; }
       if (detail) {
         android.content.ContentResolver.Row last = c.r.rows.isEmpty() ? null : c.r.rows.get(c.r.rows.size() - 1);
         out.println(got + " | rel=" + (last != null ? last.rel : "") + " | mime=" + (last != null ? last.mime : "") + " | taken=" + (last != null && last.dateTaken != null && last.dateTaken > 0) + " | notified=" + c.r.notified.size() + " | scanned=" + android.media.MediaScannerConnection.scanned.size());

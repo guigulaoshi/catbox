@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { createLocation } from '../core/location.mjs';
 import { createCatbox } from '../server.mjs';
 import { createTerm } from '../lib/term/service.mjs';
+import { openBrowser } from './_browser.mjs';
 
+const browser = await openBrowser();
+test.after(() => browser?.close());
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const tmpDir = prefix => {
@@ -19,6 +22,7 @@ const tmpDir = prefix => {
 const listen = server => new Promise(resolve => {
   server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
 });
+
 
 test('createLocation：参数校验、时区实时计算、24h 过期、实质变化回调与摘要优先级', async t => {
   const home = tmpDir('loc-unit');
@@ -186,10 +190,10 @@ test('HTTP /api/location 与 chats.notes() 注入及 X-Catbox 校验', async t =
   assert.equal(got.location.address, '1600 Amphitheatre Pkwy, Mountain View, CA');
   assert.equal(got.location.device, 'TestPhone');
 
-  // catbox 默认 location: false，notes() 不注入位置说明与摘要
+  // 手机开了同步，每段对话都带上
   const catboxNotes = await box.chats.notes('catbox');
-  assert.ok(!catboxNotes.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'));
-  assert.ok(!catboxNotes.includes('1600 Amphitheatre Pkwy'));
+  assert.ok(catboxNotes.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'));
+  assert.ok(catboxNotes.includes('1600 Amphitheatre Pkwy'));
 
   // DELETE 清除后 GET 为 null
   const delRes = await fetch(`${base}/api/location`, {
@@ -209,17 +213,13 @@ test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入
   const hasRealTpls = existsSync(path.join(realTpls, 'life', 'template.json')) && existsSync(path.join(realTpls, 'trip-planner', 'template.json'));
   let templatesDir = realTpls;
   if (hasRealTpls) {
-    const lifeCfg = JSON.parse(readFileSync(path.join(realTpls, 'life', 'template.json'), 'utf8'));
-    const tripCfg = JSON.parse(readFileSync(path.join(realTpls, 'trip-planner', 'template.json'), 'utf8'));
-    assert.equal(lifeCfg.location, true, 'templates/life/template.json 应声明 location: true');
-    assert.equal(tripCfg.location, true, 'templates/trip-planner/template.json 应声明 location: true');
   } else {
     templatesDir = path.join(home.dir, 'templates');
     mkdirSync(path.join(templatesDir, 'life'), { recursive: true });
     mkdirSync(path.join(templatesDir, 'trip-planner'), { recursive: true });
     mkdirSync(path.join(templatesDir, 'dev'), { recursive: true });
-    writeFileSync(path.join(templatesDir, 'life', 'template.json'), JSON.stringify({ name: '生活', location: true, tabs: [] }));
-    writeFileSync(path.join(templatesDir, 'trip-planner', 'template.json'), JSON.stringify({ name: '旅游', location: true, tabs: [] }));
+    writeFileSync(path.join(templatesDir, 'life', 'template.json'), JSON.stringify({ name: '生活', tabs: [] }));
+    writeFileSync(path.join(templatesDir, 'trip-planner', 'template.json'), JSON.stringify({ name: '旅游', tabs: [] }));
     writeFileSync(path.join(templatesDir, 'dev', 'template.json'), JSON.stringify({ name: '开发', tabs: [] }));
   }
 
@@ -276,8 +276,8 @@ test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入
   const treeJson = await treeRes.json();
   const byId = new Map(treeJson.nodes.map(n => [n.id, n]));
 
-  assert.equal(byId.get('catbox').location, false);
-  assert.equal(byId.get(plainId).location, false);
+  assert.equal(byId.get('catbox').location, true);
+  assert.equal(byId.get(plainId).location, true);
   assert.equal(byId.get(lifeId).location, true);
   assert.equal(byId.get(lifeSubId).location, true);
   assert.equal(byId.get(lifeHiddenId).location, true);
@@ -287,28 +287,28 @@ test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入
   assert.equal(byId.get(tripSubId).location, true);
   assert.equal(byId.get(plainOnId).location, true);
 
-  // chats.notes()：location: true 的对话（含无痕子对话、手动覆写 true）注入位置说明与摘要
-  for (const id of [lifeId, lifeSubId, lifeHiddenId, tripId, tripSubId, plainOnId]) {
+  // chats.notes()：默认每段对话都注入位置说明与摘要
+  for (const id of ['catbox', plainId, lifeId, lifeSubId, lifeHiddenId, tripId, tripSubId, plainOnId]) {
     const text = await box.chats.notes(id);
     assert.ok(text.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'), `${id} 应注入位置接口说明`);
     assert.ok(text.includes('1600 Amphitheatre Pkwy, Mountain View, CA'), `${id} 应注入当前位置摘要`);
   }
 
-  // chats.notes()：location: false 的对话（猫窝、空白/开发、手动覆写 false）不注入
-  for (const id of ['catbox', plainId, lifeOffId]) {
+  // chats.notes()：写了 location: false 的对话不注入
+  for (const id of [lifeOffId]) {
     const text = await box.chats.notes(id);
     assert.ok(!text.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'), `${id} 不应注入位置接口说明`);
     assert.ok(!text.includes('1600 Amphitheatre Pkwy'), `${id} 不应注入位置摘要`);
   }
 
-  // 清除位置后，location: true 的对话仍保留接口说明但不再带摘要
+  // 没有存着位置（没开同步、清掉了）：不提位置这回事
   const delRes = await fetch(`${base}/api/location`, {
     method: 'DELETE',
     headers: { 'X-Catbox': '1' },
   });
   assert.equal(delRes.status, 200);
   const lifeNotesAfterDel = await box.chats.notes(lifeId);
-  assert.ok(lifeNotesAfterDel.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'));
+  assert.ok(!lifeNotesAfterDel.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'));
   assert.ok(!lifeNotesAfterDel.includes('1600 Amphitheatre Pkwy'));
 });
 
@@ -400,7 +400,9 @@ test('POST /api/tree/location 持久化切换与运行中会话实时位置注�
   assert.equal(hidNode.location, true);
   assert.equal(JSON.parse(readFileSync(path.join(hidNode.dir, '.catbox', 'chat.json'), 'utf8')).location, true);
 
-  // 打开普通对话（此时 location: false）
+  // 关掉普通对话的再打开
+  assert.equal((await box.tree.find(plainId)).location, true, '没写过的默认是开');
+  assert.equal((await fetch(`${base}/api/tree/location`, { method: 'POST', headers: mainHdr, body: JSON.stringify({ id: plainId, on: false }) })).status, 200);
   const openPlain = await fetch(`${termBase}/api/open?id=${encodeURIComponent(plainId)}`, {
     method: 'POST',
     headers: termHdr,
@@ -505,4 +507,53 @@ test('POST /api/tree/location 持久化切换与运行中会话实时位置注�
   await sendMsg(initOnId, '刚到新城市');
   assert.match(sentToDriver.get(initOnId)[1], /Paris, IDF, France/);
   assert.match(sentToDriver.get(initOnId)[1], /Europe\/Paris/);
+});
+
+test('手机定不了位交来的旧点：一小时以上写明多久以前，一天以上只留时区', async () => {
+  const home = tmpDir('loc-old');
+  try {
+    const at = Date.UTC(2026, 6, 15, 8, 30), loc = createLocation({ home: home.dir, now: () => at });
+    const send = h => loc.update({ lat: 1.5, lng: 2.5, address: '旧地方', tz: 'Asia/Tokyo', time: at - h * 3600_000 });
+    await send(3);
+    assert.match(await loc.summary(), /^旧地方（3 小时前的定位） · /);
+    const old = await send(120);
+    assert.deepEqual([old.lat, old.address, old.stale], [null, '', false]);
+    assert.match(await loc.summary(), /^2026-07-15 17:30/);
+  } finally { home.clean(); }
+});
+
+test('安卓：定位途中关掉同步就不写回电脑；同时要的跟着等同一次；清不掉的记着，下次打开补清', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = tmpDir('loc-ui'), home = path.join(top.dir, 'home');
+  mkdirSync(home, { recursive: true }); writeFileSync(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: path.join(repoRoot, 'platform'), catboxDir: path.join(top.dir, 'nest'), agentOptions: { models: async () => ({}) } });
+  const base = await listen(box.server), page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const sent = []; let cut = false;
+  try {
+    await page.route('**/term/**', r => r.fulfill({ contentType: 'text/html', body: '<p>话</p>' }));
+    await page.route('**/api/location', r => { sent.push(r.request().method()); return cut ? r.abort() : r.fulfill({ json: { ok: true } }); });
+    await page.addInitScript(() => {
+      window.__catboxKey = 'k'; window.__asks = [];
+      const kv = k => localStorage.getItem(`kv:${k}`);
+      window.CatboxAndroid = {
+        capabilities: () => JSON.stringify({ version: 1, methods: ['kv.get', 'kv.set', 'location.get'] }),
+        callSync: (m, raw) => { const p = JSON.parse(raw); if (m === 'kv.set') localStorage.setItem(`kv:${p.key}`, p.value); return JSON.stringify({ ok: true, data: m === 'kv.get' ? kv(p.key) : true }); },
+        call: (id, m) => { if (m === 'location.get') window.__asks.push(id); },
+      };
+      window.__fix = () => window.__catboxBridgeReply(window.__asks.shift(), JSON.stringify({ ok: true, data: { lat: 1, lng: 2, tz: 'Asia/Tokyo' } }));
+      window.__set = (k, v) => localStorage.setItem(`kv:${k}`, v);
+    });
+    await page.goto(base); await page.waitForFunction(() => window.catboxSyncLocation && document.querySelector('#home .hname')?.textContent);
+    await page.evaluate(() => { window.__set('location.sync', '1'); window.__a = window.catboxSyncLocation(true); window.__b = window.catboxSyncLocation(true); });
+    await page.waitForFunction(() => window.__asks.length === 1);
+    assert.deepEqual(await page.evaluate(async () => { window.__fix(); return Promise.all([window.__a, window.__b]); }), [true, true]);
+    assert.deepEqual(sent, ['POST']);
+    // 定位途中关掉
+    await page.evaluate(() => { window.__a = window.catboxSyncLocation(true); }); await page.waitForFunction(() => window.__asks.length === 1);
+    cut = true;
+    assert.equal(await page.evaluate(async () => { window.__set('location.sync', '0'); const cleared = await window.catboxClearLocation(); window.__fix(); return cleared || await window.__a; }), false);
+    assert.deepEqual(sent, ['POST', 'DELETE']);
+    // 断网没清成：下次打开补清，清完不再清
+    cut = false; await page.reload(); await page.waitForFunction(() => localStorage.getItem('kv:location.clear') === '0');
+    assert.deepEqual(sent, ['POST', 'DELETE', 'DELETE']);
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); top.clean(); }
 });

@@ -307,3 +307,34 @@ test('服务重启换了端口：全屏中的 iframe 自动切到新端口加载
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('全屏时从通知打开同一段对话、分享进来、页面往输入框填字：都退出全屏，看得见对话；翻栏手势和窗口变窄不退', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await setup(), page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await page.addInitScript(() => { Element.prototype.requestFullscreen = () => Promise.reject(new TypeError('不给')); });   // 真进了浏览器全屏就改不了窗口大小
+  const full = () => page.evaluate(() => document.body.classList.contains('full')), enter = async () => { await page.evaluate(() => window.catboxGo('game', '游戏')); await waitFrame(page); await slid(page, 'right'); await page.tap('#mtop-full'); assert.equal(await full(), true); };
+  try {
+    await page.goto(s.base);
+    await page.waitForSelector('.node[data-id="game"]', { state: 'attached' });
+    for (const open of [() => window.catboxOpenChat('game'), () => window.catboxIncomingShare({ text: '分享' }), () => window.postMessage({ catbox: 'draft', text: '填进来' }, '*')]) {
+      await enter();
+      await page.evaluate(open);
+      await slid(page, 'mid');
+      assert.equal(await full(), false);
+      assert.ok(await page.evaluate(() => !!document.elementFromPoint(innerWidth / 2, innerHeight / 2).closest('#mid')), '对话没被盖住');
+    }
+    await enter();
+    await page.evaluate(() => { window.postMessage({ catbox: 'swipe', dir: 'prev' }, '*'); return new Promise(ok => { addEventListener('message', e => { if (e.data === 'after') ok(); }); window.postMessage('after', '*'); }); });
+    assert.deepEqual([await full(), await page.evaluate(() => document.body.dataset.pane)], [true, 'right'], '全屏的页里横滑不翻栏');
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForFunction(() => innerWidth === 1200);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => innerWidth === 390);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await full(), true, '宽窄来回变不退全屏');
+    // 宽屏上全屏的页填字，一样看得见输入框
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForFunction(() => innerWidth === 1200);
+    await page.evaluate(() => window.postMessage({ catbox: 'draft', text: '填进来' }, '*'));
+    await page.waitForFunction(() => !document.body.classList.contains('full'));
+  } finally { await page.close(); await s.close(); }
+});

@@ -3,13 +3,14 @@
 //   stale：代码（.mjs / .cjs，不算测试、外壳和安卓）有没有比在跑的服务新（每次起服务在 run/<名>.started 留个时间）
 //   staleHolders：端口上在听的旧进程，脚本路径已经不在了（目录挪过、工作树删了）——该收掉换成这一份
 //   downRunning：上一次收工（bin/down.mjs）还没做完
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { commandOf, portPids, processRows } from './os.mjs';
 import { IS_WIN } from './portable.mjs';
+import { serverFiles } from './restart-scope.mjs';
 
-// 这段在后台等的东西里有没有收掉 Agent 会断的（只等别的对话回话的不算：回话来了平台照样发进去）
-export const holdsBack = items => (Array.isArray(items) ? items : []).some(x => x?.kind !== 'relay');
+// 这段在后台等的东西里有没有收掉 Agent 会断的（只等别的对话回话的不算：回话来了平台照样发进去；等着重启的也不算：那条命令不在它底下，两段都在等重启时会互相等）
+export const holdsBack = items => (Array.isArray(items) ? items : []).some(x => !['relay', 'restart'].includes(x?.kind));
 
 // self：发起重启的那段对话（命令带的 CATBOX_EDIT_ID）不算：它忙就是因为在等这条命令，等它空下来就互相等死；
 // 它记在 restart-by.json 里，对话服务起来后会被告知已经重启好了
@@ -39,18 +40,12 @@ export async function busySessions({ home, port, self = '', tries = 3, waitMs = 
   return busy;
 }
 
+// 代码比在跑的服务新没有：只看服务会加载的文件（restart-scope.mjs）
 export function stale({ plat, home }) {
-  const skip = new Set(['node_modules', 'app', 'test', 'android'].map(d => path.join(plat, d)));
-  const newer = (dir, t) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      const f = path.join(dir, e.name);
-      if (e.isDirectory()) { if (!skip.has(f) && !e.name.startsWith('.') && newer(f, t)) return true; } else if (/\.(mjs|cjs)$/.test(e.name) && statSync(f).mtimeMs > t) return true;
-    }
-    return false;
-  };
+  const newest = Math.max(0, ...serverFiles(plat).map(f => { try { return statSync(f).mtimeMs; } catch { return 0; } }));
   for (const s of ['main', 'chat']) {
     const f = path.join(home, 'run', `${s}.started`);
-    if (!existsSync(f) || newer(plat, statSync(f).mtimeMs)) return true;
+    if (!existsSync(f) || newest > statSync(f).mtimeMs) return true;
   }
   return false;
 }

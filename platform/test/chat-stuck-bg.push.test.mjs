@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agyScanner } from '../lib/agent/phase.mjs';
-import { createCluster } from '../core/cluster.mjs';
+import { createCluster, isAuxProcess } from '../core/cluster.mjs';
 import { chatPageServer, openBrowser } from './_browser.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -60,6 +60,7 @@ test('cluster 进程树兜底：Agent 根进程下运行 >= 5s 的非 MCP 子进
     `100 1 10:00 node ${chatServer}`,
     '200 100 05:00 /opt/homebrew/bin/antigravity acp --dangerously-skip-permissions',
     '201 200 05:00 node /tmp/playwright-mcp --headless',
+    '203 200 05:00 node /home/a/.codebuddy/plugins/cache/x/mcp/start.mjs',
     '202 200 02:30 node templates/media/bin/wrap-up.mjs media.demo',
   ].join('\n');
   const fakeCwd = async () => 'p200\nn/tmp/demo-chat\n';
@@ -73,6 +74,12 @@ test('cluster 进程树兜底：Agent 根进程下运行 >= 5s 的非 MCP 子进
   const jobs = snap.nodes.filter(n => n.kind === 'job');
   assert.equal(jobs.length, 1, '识别出 1 个非 MCP 长命令子进程');
   assert.match(jobs[0].task, /wrap-up\.mjs/, '任务摘要包含实际命令');
+});
+
+test('各家 Agent 插件目录里的 MCP 服务是常驻的，不当后台命令；自己项目里的、拿它当参数的照样算', () => {
+  for (const c of ['node ~/.codebuddy/plugins/cache/builtin/sheet/1.0/mcp/start.mjs', '/opt/homebrew/bin/node --no-warnings /Users/a b/.claude/plugins/cache/x/sheet-mcp/dist/index.js --stdio', 'python3 /home/a/.codex/plugins/x/mcp/server.py',
+    '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\.codebuddy\\plugins\\x\\mcp\\start.mjs"', 'uv run /home/a/.x/plugins/y/mcp.py']) assert.equal(isAuxProcess(c), true, c);
+  for (const c of ['node /home/a/proj/mcp/start.mjs', 'node build.mjs /home/a/.x/plugins/y/mcp/start.mjs', 'node /home/a/.x/plugins/y/build.mjs', 'npm test; node /home/a/.x/plugins/y/mcp/start.mjs']) assert.equal(isAuxProcess(c), false, c);
 });
 
 test('cluster 进程存活校验：Antigravity 后台命令进程已死（无非 MCP 子进程）时不再长期挂假任务', async () => {

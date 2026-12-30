@@ -77,3 +77,27 @@ test('清扫临时进程（runs.sweep）调用 busyOrWaiting 正确 await activi
     await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test('等着重启的命令算发起那段对话的后台：写明在等谁，命令没了就不算；两段都在等重启时不互相等', async () => {
+  const { noteRestartWait, restartWaits } = await import('../core/restart-waits.mjs'), { holdsBack } = await import('../lib/start-plan.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const home = await mkdtemp(path.join(tmpdir(), 'cb-rwait-'));
+  try {
+    assert.deepEqual(restartWaits(home), []);
+    const act = createActivity({ cluster: { snapshot: async () => ({ nodes: [] }) }, more: () => restartWaits(home) });
+    const note = noteRestartWait({ home, chat: 'catbox' });
+    note.set(['示例甲', '示例乙']);
+    const [item] = await act.itemsFor('catbox');
+    assert.deepEqual([item.kind, item.name, item.task], ['restart', '等对话忙完再重启', '示例甲、示例乙']);
+    assert.equal((await act.busyChats([])).has('catbox'), true, '左栏也亮');
+    assert.deepEqual(await act.itemsFor('别的'), []);
+    assert.equal(holdsBack([item]), false);
+    note.set(['示例乙']); assert.equal((await act.itemsFor('catbox'))[0].task, '示例乙');
+    note.end(); assert.deepEqual(await act.itemsFor('catbox'), []);
+    // 命令被收掉、没来得及删记录
+    const gone = spawnSync(process.execPath, ['-e', '']).pid;
+    noteRestartWait({ home, chat: 'catbox', pid: gone }).set(['示例甲']); assert.deepEqual(restartWaits(home), []);
+    noteRestartWait({ home, chat: 'catbox', at: 1 }).set(['示例甲']); assert.deepEqual(restartWaits(home), [], '号被别的程序拿去了');
+    noteRestartWait({ home, chat: '' }).set(['示例甲']); assert.deepEqual(restartWaits(home), [], '不是在对话里调的不记');
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

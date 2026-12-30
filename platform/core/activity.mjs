@@ -3,7 +3,7 @@
 // 供左栏闪烁、对话页底条、详情弹窗、防误报卡住与手机通知统一读取，避免各处各自拼装导致漏报或不同步。
 import { busyInBackground, waitingDetail, waitingOf } from './waiting.mjs';
 
-export function createActivity({ cluster, liveTests = () => ({}), locks = () => [], namedLocks = locks, onChange = () => {}, cacheMs = 4000, now = Date.now }) {
+export function createActivity({ cluster, liveTests = () => ({}), locks = () => [], namedLocks = locks, more = () => [], onChange = () => {}, cacheMs = 4000, now = Date.now }) {
   const claimed = new Map();
   let nodesCache = [], cacheAt = 0, inflight = null;
 
@@ -18,7 +18,8 @@ export function createActivity({ cluster, liveTests = () => ({}), locks = () => 
     onChange();
   }
 
-  const claimedList = () => [...claimed.values()];
+  // more：不在这个进程里的后台任务（等着重启的命令）
+  const claimedList = () => [...claimed.values(), ...more()];
 
   // skip：不算进来的登记（按 claim 的 key），后台任务等别人空下来时不能把自己算成「忙」
   async function busyChats(nodes = null, { skip = [] } = {}) {

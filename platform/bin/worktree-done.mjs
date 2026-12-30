@@ -12,7 +12,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { IS_WIN, alive, ancestors, cwdMap, processRows, shellArgv } from '../lib/os.mjs';
 import { codeStamp, recordTestRun, testHome } from '../core/dev.mjs';
-import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, calmMedian, chatServerFiles, consumePendingRun, findPendingRun, patchStamp, platformTouched, templateTests } from '../core/test-plan.mjs';
+import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, TEMPLATE_GUARDS, calmMedian, consumePendingRun, findPendingRun, patchStamp, platformTouched, templateTests } from '../core/test-plan.mjs';
+import { restartScope } from '../lib/restart-scope.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const main = (() => { try { return realpathSync.native(path.resolve(root, execFileSync('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim(), '..')); } catch { return root; } })();
@@ -72,6 +73,12 @@ if (merge) {
       const median = a.label === '平台' ? calmMedian(done && !recorded ? [done, ...lastRuns(a.file)] : lastRuns(a.file)) : null;
       if (median > COMMIT_LIMIT_MS) console.log(`⚠️ 平台提交档核心那批最近不忙时的中位数 ${Math.round(median / 1000)} 秒，超过 ${COMMIT_LIMIT_MS / 1000} 秒：合完照规范优化到 ${COMMIT_GOAL_MS / 1000} 秒以下`);
     }
+    const guards = TEMPLATE_GUARDS.filter(f => existsSync(path.join(wplat, f)));
+    if (guards.length && !platformTouched(touched) && touched.some(f => f.startsWith('templates/'))) {
+      console.log('改了模板：跑平台里查模板的几份测试');
+      const r = spawnSync(process.execPath, ['bin/test.mjs', ...guards], { cwd: wplat, stdio: 'inherit' });
+      if (r.status !== 0) { console.error('平台里查模板的测试没过：先修好再合回（什么都没合、没删）'); process.exit(1); }
+    }
     // 新增或改到了模板里只在推送档才跑的测试文件：合并前先跑过它，不等到推送才发现挂了
     for (const t of templateTests(wt)) {
       const extra = touched
@@ -79,7 +86,7 @@ if (merge) {
         .filter(f => !t.command.includes(path.basename(f)));
       if (!extra.length) continue;
       console.log(`模板「${t.name}」改动了推送档测试，合回前先跑：${extra.map(f => path.basename(f)).join('、')}`);
-      const r = spawnSync(process.execPath, ['--test', ...extra.map(f => path.join(wt, f))], { cwd: t.cwd, stdio: 'inherit' });
+      const r = spawnSync(process.execPath, ['bin/test.mjs', '--template', t.template, ...extra.map(f => path.join(wt, f))], { cwd: wplat, stdio: 'inherit' });   // 环境跟推送档一样，不会合回时过、推送时挂
       if (r.status !== 0) { console.error(`模板「${t.name}」的推送档测试没过：先修好再合回（什么都没合、没删）`); process.exit(1); }
     }
   }
@@ -154,7 +161,5 @@ if (merge && existsSync(path.join(main, 'platform', 'core', 'android-update.mjs'
   } catch (e) { console.error(`本地刷新安卓正式包未完成：${e.message}`); }
 }
 // 6. 网页一合回就生效，服务要重启才换：改到服务端的写明要跑哪条，不然新网页配旧服务，新接口都是 404
-const chatFiles = chatServerFiles(path.join(main, 'platform'));
-const chatSide = changed.some(f => /^platform\/lib\/(?:agent|term)\/.*\.mjs$/.test(f) || chatFiles.has(f));
-const mainSide = changed.some(f => /^platform\/(?:server\.mjs|core\/.*|lib\/[^/]+\.mjs)$/.test(f));
+const { main: mainSide, chat: chatSide } = restartScope(path.join(main, 'platform'), changed);
 if (merge && (chatSide || mainSide)) console.log(`⚠️ 改到了服务端，正式版还在跑旧代码，现在就重启：platform/scripts/start.sh ${chatSide ? 'all --wait' : 'main'}`);

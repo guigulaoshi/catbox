@@ -1,6 +1,7 @@
 // 反馈问题：回复里的 catbox-issue 块画成卡片（没写完整的照代码块显示）；预览页改得动，按钮指向预填好的公开 issue
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { themeCss } from '../core/theme.mjs';
 import { chatPageServer, openBrowser, untilIn } from './_browser.mjs';
 
 const browser = await openBrowser();
@@ -32,6 +33,21 @@ test('对话页：卡片、点开带上内容；格式不对照代码块显示',
     const url = new URL(await page.evaluate(() => window.opened), srv.base);
     assert.equal(url.pathname, '/raw/catbox/tabs/feedback/index.html');
     assert.deepEqual(JSON.parse(decodeURIComponent(url.hash.slice(1))), { title: '导出 <b>按钮</b> 没反应', problem: '第一行\n第二行', fixed: '重启后好了', log: 'Error: boom', chat: 'k' });
+  } finally { await page.close(); srv.close(); }
+});
+
+test('设置里关了「提示提交问题」：以前的卡片、没写完整的代码块都不露出来，别的代码块照旧', { skip }, async () => {
+  const items = [{ k: 'ai', at: Date.now(), text: block('title: 没反应\nproblem: 点了没动静') }, { k: 'ai', at: Date.now(), text: block('这几个键都没写') }, { k: 'ai', at: Date.now(), text: '```\n普通代码\n```' }];
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/theme.css') { res.writeHead(200, { 'Content-Type': 'text/css' }); return res.end(themeCss({ lang: 'zh', issueCard: false })); }
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items, phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=k&lang=zh`);
+    await page.getByText('普通代码').waitFor();
+    assert.deepEqual([await page.locator('.issuecard').isVisible(), await page.locator('.issueraw').isVisible(), await page.locator('.codebox:visible').count()], [false, false, 1]);
   } finally { await page.close(); srv.close(); }
 });
 

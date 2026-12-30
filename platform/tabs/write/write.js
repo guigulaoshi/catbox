@@ -76,7 +76,8 @@ addEventListener('pagehide', () => void save());
 document.addEventListener('visibilitychange', () => { if (document.hidden) void save(); });
 
 // —— 合 ——
-let view = 'merged', editing = false;
+let view = 'merged', editing = false, draft = null;   // draft：改到一半的合并稿 { id, text }，切去看别的几份时留着，定下来或取消才丢
+const mayDrop = c => draft?.id !== c.id || confirm('改过的还没存，不要了？');
 const SIDE = { server: '电脑版', client: '离线版', agree: '两边' };
 function list(title, items, cls = '') {
   const s = el('section', cls), ul = el('ul');
@@ -95,7 +96,7 @@ function drawMerge(c) {
   if (!ready && view === 'merged') view = 'client';
   const run = (path, body, after) => async e => {
     const all = main.querySelectorAll('button'); for (const b of all) b.disabled = true;
-    try { const r = await ask(path, { chat: c.chat, id: c.id, ...body?.() }); editing = false; after?.(r); await load(true); }
+    try { const r = await ask(path, { chat: c.chat, id: c.id, ...body?.() }); if (after) draft = null; editing = false; after?.(r); await load(true); }
     catch (x) { for (const b of all) b.disabled = false; say.textContent = x.status ? x.message : '没连上电脑，连上后再定'; say.classList.add('bad'); if (x.status !== 409) return;
       if (!editing) { setTimeout(() => void load(true), 1500); return; }
       // 正在改合并稿：字留着，只把别的几份换成最新的，看过再点一次
@@ -104,13 +105,16 @@ function drawMerge(c) {
       if (now && !now.done) Object.assign(c, now); }
   };
   const use = (which, text) => run('/api/sync/resolve', () => ({ use: which, hash: c.hash, clientHash: c.clientHash, ...(which === 'merged' ? { mergedHash: c.mergedHash } : {}), ...(text ? { text: text() } : {}) }), () => { undo = { chat: c.chat, id: c.id }; try { window.parent.catboxWriteHold?.(id); } catch { /* 单独打开的 */ } });
+  // 改到一半去选了现成的一份：先问一句
+  const pickUse = which => { const go = use(which); return e => { if (mayDrop(c)) return go(e); }; };
+  const editIn = ready ? 'merged' : 'client';
   bar.append(say);
-  const nav = picks([...(ready ? [['merged', '合并稿']] : []), ['client', '离线版'], ['server', '电脑版'], ['base', '原稿']], view, k => { view = k; editing = false; drawMerge(c); });
+  const nav = picks([...(ready ? [['merged', '合并稿']] : []), ['client', '离线版'], ['server', '电脑版'], ['base', '原稿']], view, k => { view = k; editing = k === editIn && draft?.id === c.id; drawMerge(c); });
   let body = own('div', 'text', view === 'merged' ? '' : c[view]);
   const acts = el('div', 'bar'), more = [];
   if (editing) {
-    body = el('textarea'); body.value = c.merged ?? c.client; body.translate = false; body.setAttribute('aria-label', '合并稿');
-    acts.append(btn('用改好的', use('text', () => body.value), 'main'), btn('取消', () => { editing = false; drawMerge(c); }));
+    body = el('textarea'); body.value = draft?.id === c.id ? draft.text : c.merged ?? c.client; body.oninput = () => { draft = { id: c.id, text: body.value }; }; body.translate = false; body.setAttribute('aria-label', '合并稿');
+    acts.append(btn('用改好的', use('text', () => body.value), 'main'), btn('取消', () => { if (!mayDrop(c)) return; draft = null; editing = false; drawMerge(c); }));
   } else {
     if (view === 'merged') {
       for (const t of c.trace.text) body.append(t.from ? Object.assign(el('mark', t.from), { textContent: t.text }) : t.text);
@@ -121,8 +125,8 @@ function drawMerge(c) {
       if (c.notes?.length) more.push(list('没照原样用的', c.notes.map(n => ['', n.text, n.why])));
       if (c.trace.gone.length) more.push(list('不要了的原句', c.trace.gone.map(g => [g.side, g.text])));
     }
-    if (ready) acts.append(btn('采用合并稿', use('merged'), 'main'));
-    acts.append(btn('改一下再用', () => { editing = true; view = ready ? 'merged' : 'client'; drawMerge(c); }), btn('用离线版', use('client')), btn('用电脑版', use('server')));
+    if (ready) acts.append(btn('采用合并稿', pickUse('merged'), 'main'));
+    acts.append(btn('改一下再用', () => { editing = true; view = editIn; drawMerge(c); }), btn('用离线版', pickUse('client')), btn('用电脑版', pickUse('server')));
     // Agent 迟迟没交稿：十分钟后能重来
     if (c.state !== 'merging' || c.old || Date.now() - (c.askedAt || 0) > 600e3) acts.append(btn('重新合并', run('/api/sync/merge')));
   }

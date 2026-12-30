@@ -3,7 +3,7 @@
 import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killTree, renameRetry, which, withFileLock } from './portable.mjs';
@@ -13,6 +13,7 @@ const WHEN = /^(?:nightly|[0-5]?\d (?:1?\d|2[0-3]) \* \* (?:\*|[0-7]))$/;   // �
 const RUNNER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pack-run.mjs');
 const text = v => String(v ?? '').trim();
 const oops = (message, status = 400, more = {}) => Object.assign(new Error(message), { status, more });
+const words = v => (Array.isArray(v) ? v.map(text).filter(Boolean) : []);
 const both = x => ({ name: text(x?.name), en: { name: text(x?.en?.name) } });
 
 // 一个目录里的功能：<目录>/<编号>/{ card.json, card.js, api.mjs, lang.json, 预览图 }。写得不对的不列、写进 problems，别的照常
@@ -23,15 +24,16 @@ export async function readCards(dir, { local = false } = {}) {
   const names = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory() && !e.name.startsWith('.') && !without.includes(e.name)).map(e => e.name).sort();
   for (const id of names) {
     let c = null;
-    try { c = JSON.parse(await readFile(path.join(dir, id, 'card.json'), 'utf8')); } catch { problems.push(`${id}：card.json 读不了`); continue; }
+    try { c = JSON.parse(await readFile(path.join(dir, id, 'card.json'), 'utf8')); } catch { /* 下面说 */ }
+    if (!c || typeof c !== 'object') { problems.push(`${id}：card.json 读不了`); continue; }
     const has = f => existsSync(path.join(dir, id, f));
     const tasks = (Array.isArray(c?.tasks) ? c.tasks : []).map(t => ({ id: text(t?.id), ...both(t), when: text(t?.when), prompt: text(t?.prompt), minutes: Math.min(85, Number(t?.minutes) || 30) }));
     const service = Array.isArray(c?.service) && c.service.length && c.service.every(x => typeof x === 'string' && x) ? c.service : null;
     const card = {
-      id, ...both(c), description: text(c?.description), preview: text(c?.preview), data: Array.isArray(c?.data) ? c.data.map(text).filter(Boolean) : [],
+      id, ...both(c), description: text(c?.description), preview: text(c?.preview), data: words(c.data),
       on: c?.on === true, order: Number.isFinite(c?.order) ? c.order : 100, title: c?.title !== false, local,
       ui: has('card.js'), api: has('api.mjs'), lang: has('lang.json'), tasks, service,
-      needs: { tools: (c?.needs?.tools || []).map(text), connections: (c?.needs?.connections || []).map(text) },
+      needs: { tools: words(c.needs?.tools), connections: words(c.needs?.connections) },
       idle: Math.min(60, Math.max(1, Number(c?.idle) || 2)), timeout: Math.min(120, Math.max(1, Number(c?.timeout) || 15)),
     };
     card.en.description = text(c?.en?.description);
@@ -40,6 +42,7 @@ export async function readCards(dir, { local = false } = {}) {
       !ID.test(id) && '编号只能用小写字母、数字和短横线', local !== id.startsWith(LOCAL) && (local ? `本机写的编号要以 ${LOCAL} 开头` : `编号不能以 ${LOCAL} 开头，那是留给本机写的`),
       !card.name && '缺 name', !card.description && '缺 description', !card.en.name && '缺 en.name', !card.en.description && '缺 en.description',
       !/^[\w-]+\.(?:svg|png|webp)$/.test(card.preview) ? '缺 preview（同目录的 svg、png、webp）' : !has(card.preview) && '预览图不在',
+      [c.needs?.tools, c.needs?.connections].some(x => x != null && !Array.isArray(x)) && 'needs 里的 tools、connections 要写成数组',
       !card.ui && !tasks.length && '缺 card.js', c?.service && !service && 'service 要写成 ["命令", "参数", …]', service && !card.api && '有 service 就要有 api.mjs',
       on(c) && (tasks.length || service || local) && '有后台任务、常驻服务的和本机写的不能默认打开',
       ...tasks.map(t => (!ID.test(t.id) || t.id.length > 20 || !t.name || !t.en.name ? '后台任务缺 id（20 字以内）、name 或 en.name' : !WHEN.test(t.when) ? `${t.id} 的 when 只能写 nightly、每天几点或每周几几点` : !t.prompt && !card.api && `${t.id} 既没有 prompt 也没有 api.mjs`)),
@@ -50,7 +53,7 @@ export async function readCards(dir, { local = false } = {}) {
 }
 const on = c => c?.on === true;
 
-// file：存用户选择的文件（对话里是 .catbox/cards.json），几页共用一份，各记各的：{ <页>: { on: { 编号: 开关 }, order: [编号…], seen: [编号…], tasks: { "<编号>.<任务>": 登记时的样子 } } }
+// file：存用户选择的文件（对话里是 .catbox/cards.json），几页共用一份，各记各的：{ <页>: { on: { 编号: 开关 }, order: [编号…], seen: [编号…], tasks: { "<编号>.<任务>": 登记时的样子，空的是还没登记成 } } }
 // shared：给功能包用的公共接口（一个模块的路径，只导出读数据的函数）；chat：在 CatBox 里跑时写对话目录，独立运行不写
 export function createCards({ dir, file, page, shared = '', chat = '', platform = process.env.CATBOX_API || `http://127.0.0.1:${process.env.CATBOX_PORT || 4500}`, fetchImpl = fetch, now = Date.now, log = m => console.error(m) }) {
   if (!ID.test(page)) throw new Error('页编号不对');
@@ -88,7 +91,7 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
       ui: c.ui, lang: c.lang, v: c.v, local: c.local, tasks: c.tasks.map(t => ({ ...t, prompt: undefined, ai: !!t.prompt, minutes: undefined })), hasData: existsSync(dataOf(c.id)),
     }));
     // 服务起来后头一次来取时对一遍定时：升级后任务改了、包没了、对话搬了家的都在这里补上
-    if (chat && !synced) { synced = true; void sync().catch(e => { synced = false; log(`功能包的定时没对上：${e?.message || e}`); }); }
+    if (chat && !synced) { synced = true; void sync({ full: true }).catch(e => { synced = false; log(`功能包的定时没对上：${e?.message || e}`); }); }
     if (!chat) void catchUp(cards.filter(c => isOn(c, set)));
     return { cards: out.map((c, i) => [c, i]).sort((a, b) => (at(a[0].id) === at(b[0].id) ? a[1] - b[1] : at(a[0].id) - at(b[0].id))).map(x => x[0]) };
   }
@@ -108,21 +111,32 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
     return n.id;
   }
   const schedId = (c, t) => `pack.${page}.${c}.${t}`;
+  // 对话目录里的路径写成相对的（定时就在对话目录里跑）：对话改名、移动以后照样找得到
+  const fromChat = p => { const r = p ? path.relative(chat, p) : ''; return !p || r.startsWith('..') || path.isAbsolute(r) ? p : r.split(path.sep).join('/') || '.'; };
   function row(c, t) {
-    const arg = Buffer.from(JSON.stringify({ file, page, dir, shared, chat, id: c.id, task: t.id })).toString('base64');
-    return { id: schedId(c.id, t.id), name: `${c.name} · ${t.name}`, when: t.when, pack: dirOf(c), ...(t.prompt ? { prompt: t.prompt } : { command: `node '${RUNNER.replace(/\\/g, '/').replaceAll("'", "'\\''")}' task ${arg}` }) };
+    const arg = Buffer.from(JSON.stringify({ file: fromChat(file), page, dir: fromChat(dir), shared: fromChat(shared), chat: '.', id: c.id, task: t.id })).toString('base64');
+    return { id: schedId(c.id, t.id), name: `${c.name} · ${t.name}`, when: t.when, pack: fromChat(dirOf(c)), ...(t.prompt ? { prompt: t.prompt } : { command: `node '${RUNNER.replace(/\\/g, '/').replaceAll("'", "'\\''")}' task ${arg}` }) };
   }
-  // 让平台上登记的跟开着的功能对上。用户在「任务 › 定时」里自己改时间、暂停、删掉的不动它；只有这一版的写法变了才重登记
+  // 让平台上登记的跟开着的功能对上。用户在「任务 › 定时」里自己改时间、暂停、删掉的不动它；这一版的写法变了、平台当包没了自己撤的（withdrawn）才重登记。
+  // full：不管有没有变都问一遍平台
   let line = Promise.resolve(), synced = false;
-  const sync = () => (line = line.catch(() => {}).then(async () => {
+  const sync = ({ full = false } = {}) => (line = line.catch(() => {}).then(async () => {
     if (!chat) return;
     const { cards, set } = await now_(), want = new Map();
     for (const c of cards) if (isOn(c, set)) for (const t of c.tasks) { const r = row(c, t); want.set(`${c.id}.${t.id}`, { r, sig: createHash('sha1').update(JSON.stringify(r)).digest('hex').slice(0, 12) }); }
     const gone = Object.keys(set.tasks).filter(k => !want.has(k)), put = [...want].filter(([k, x]) => set.tasks[k] !== x.sig);
-    if (!gone.length && !put.length) return;
-    const id = await owner(), had = new Map((await ask(`/api/schedules?id=${encodeURIComponent(id)}`)).tasks.filter(t => t.owner === id).map(t => [t.id, t]));
-    for (const k of gone) { const sid = `pack.${page}.${k}`; if (had.has(sid)) await ask('/api/schedules/remove', { owner: id, id: sid }); }
-    for (const [k, x] of put) { const old = had.get(x.r.id); if (old || !set.tasks[k]) await ask('/api/schedules/save', { owner: id, task: { ...x.r, ...(old?.off ? { off: true } : {}) } }); }
+    if (!gone.length && !put.length && !(full && want.size)) return;
+    const id = await owner(), got = await ask(`/api/schedules?id=${encodeURIComponent(id)}`), of = l => new Map((l || []).filter(t => t.owner === id).map(t => [t.id, t]));
+    const had = of(got.tasks), dropped = of(got.withdrawn);
+    // 这一页名下、现在不要的都撤，包括上次登记到一半剩下的
+    for (const sid of had.keys()) if (sid.startsWith(`pack.${page}.`) && !want.has(sid.slice(`pack.${page}.`.length))) await ask('/api/schedules/remove', { owner: id, id: sid });
+    // 先记一笔再登记：登记到一半断了，下次还知道有它，能补上或撤掉
+    const fresh = put.filter(([k]) => !set.tasks[k]);
+    if (fresh.length) await update(s => { for (const [k] of fresh) s.tasks[k] ||= ''; return s; });
+    for (const [k, x] of want) {
+      const old = had.get(x.r.id), back = !old && set.tasks[k] && dropped.get(x.r.id);
+      if (back || (set.tasks[k] !== x.sig && (old || !set.tasks[k]))) await ask('/api/schedules/save', { owner: id, task: { ...x.r, ...((old || back)?.off ? { off: true } : {}) } });
+    }
     await update(s => { for (const k of gone) delete s.tasks[k]; for (const [k, x] of put) s.tasks[k] = x.sig; return s; });
   }));
   // 打开前要让用户知道的：后台会跑什么、几点、花不花 AI 额度，缺什么工具和账号，是不是本机写的
@@ -153,6 +167,8 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
       if (!c) bad();
       if (isOn(c, before) || flip[wipe]) throw oops('先关掉这个功能再删数据');
       stopProc(wipe);
+      // 定时在别的进程里跑着的：发现关了会自己停，等它停了再删，不然边删边又写出来
+      for (const end = Date.now() + 5000; await busy(wipe); await new Promise(r => setTimeout(r, 100))) if (Date.now() > end) throw oops('后台任务还在收尾，过一会儿再删', 409);
       await rm(dataOf(wipe), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
     const opening = cards.filter(c => flip[c.id] === true && !isOn(c, before));
@@ -169,7 +185,7 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
         // 任务没登记上就不算打开；关的时候没撤成不要紧：到点时发现关着，它自己会撤
         log(`功能包的定时没对上：${e?.message || e}`);
         const back = opening.filter(c => c.tasks.length).map(c => c.id);
-        if (back.length) { await update(s => { for (const id of back) s.on[id] = false; return s; }); throw oops('没连上猫窝，后台任务没登记上，所以没打开', 502); }
+        if (back.length) { await update(s => { for (const id of back) s.on[id] = false; return s; }); await sync().catch(x => log(`登记了一半的定时还没撤掉，下次再撤：${x?.message || x}`)); throw oops('没连上猫窝，后台任务没登记上，所以没打开', 502); }
       }
     }
     return list();
@@ -177,7 +193,19 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
 
   // —— 后台接口：每个功能包一个进程，有人用才起，闲了收，超时或崩了只停它自己 ——
   const procs = new Map(), crashed = new Map();
-  function stopProc(id) { const p = procs.get(id); if (p) { procs.delete(id); clearTimeout(p.timer); killTree(p.child.pid, 'SIGKILL'); for (const w of p.wait.values()) w.no(oops('这个功能停下了', 503)); p.wait.clear(); } }
+  // 看门的：这个服务被强行收掉时（来不及 close），把还开着的功能包进程连同它们的服务一起收。有功能包在跑才开着
+  let guard = null;
+  function watch(pid, on) {
+    if (!pid) return;
+    if (!guard && on) {
+      const g = guard = fork(RUNNER, ['watch'], { detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [] });
+      g.on('error', e => { if (guard === g) guard = null; log(`功能包的看门进程：${e.message}`); }); g.on('exit', () => { if (guard === g) guard = null; });
+      g.unref(); g.channel?.unref();
+    }
+    if (guard?.connected) guard.send({ pid, on }, () => {});
+    if (!on && !procs.size && guard) { const g = guard; guard = null; if (g.connected) g.disconnect(); }
+  }
+  function stopProc(id) { const p = procs.get(id); if (p) { procs.delete(id); clearTimeout(p.timer); killTree(p.child.pid, 'SIGKILL'); if (p.service) killTree(p.service, 'SIGKILL'); watch(p.child.pid, false); for (const w of p.wait.values()) w.no(oops('这个功能停下了', 503)); p.wait.clear(); } }
   function proc(c) {
     if (procs.has(c.id)) return procs.get(c.id);
     // 接连崩的歇一会儿，不一直重起
@@ -185,14 +213,15 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
     if (falls.length >= 3) throw oops('这个功能接连出错，歇一分钟再试', 503);
     const has = f => process.allowedNodeEnvironmentFlags.has(f) && !process.versions.electron;
     // 只许写自己的数据目录、不许起别的程序（写了 service 的除外）；老版本的 Node 没有这个开关，就只靠进程隔开
-    const guard = has('--permission') ? ['--permission', '--allow-fs-read=*', `--allow-fs-write=${dataOf(c.id)}`, ...(has('--allow-net') ? ['--allow-net'] : []), ...(c.service ? ['--allow-child-process'] : [])] : [];
+    const limits = has('--permission') ? ['--permission', '--allow-fs-read=*', `--allow-fs-write=${dataOf(c.id)}`, ...(has('--allow-net') ? ['--allow-net'] : []), ...(c.service ? ['--allow-child-process'] : [])] : [];
     const child = fork(RUNNER, [], {
-      cwd: dirOf(c), detached: true, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], execArgv: ['--max-old-space-size=512', '--disable-warning=ExperimentalWarning', ...guard],
+      cwd: dirOf(c), detached: true, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], execArgv: ['--max-old-space-size=512', '--disable-warning=ExperimentalWarning', ...limits],
       env: { ...process.env, CATBOX_PACK: JSON.stringify({ id: c.id, dir: dirOf(c), data: dataOf(c.id), shared, chat, service: c.service }) },
     });
-    const p = { child, wait: new Map(), no: 0, timer: 0 };
-    procs.set(c.id, p);
-    child.on('message', m => { const w = p.wait.get(m.no); if (!w) return; p.wait.delete(m.no); if (m.error) { log(`功能包 ${c.id}：${m.error}`); w.no(oops('这个功能出错了', 500)); } else w.ok(m.out); });
+    const p = { child, wait: new Map(), no: 0, timer: 0, service: 0 };
+    procs.set(c.id, p); watch(child.pid, true);
+    // service：它起的常驻服务的进程号；包自己先崩了的（Windows 上收不到它下面的）照这个号收
+    child.on('message', m => { if ('service' in m) { p.service = m.service; return; } const w = p.wait.get(m.no); if (!w) return; p.wait.delete(m.no); if (m.error) { log(`功能包 ${c.id}：${m.error}`); w.no(oops('这个功能出错了', 500)); } else w.ok(m.out); });
     const over = why => { if (procs.get(c.id) !== p) return; log(`功能包 ${c.id} 停了：${why}`); crashed.set(c.id, [...falls, now()]); stopProc(c.id); };
     child.on('error', e => over(e.message)); child.on('exit', code => over(`退出码 ${code}`));
     child.unref(); child.channel?.unref();
@@ -228,8 +257,32 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
   async function run(id, task) {
     const c = await opened(id), t = c.tasks.find(x => x.id === task && !x.prompt);
     if (!t) throw oops('没有这个后台任务', 404);
-    try { return await send(c, { task }, t.minutes * 60); } finally { await writeFile(path.join(dataOf(id), `.last-${task}`), String(now())).catch(() => {}); }
+    // 正在跑的记号，隔一秒摸一下：别的进程看得出它还在跑；跑着时功能被关了就停
+    const mark = path.join(home, 'packs', page, `.${id}.${task}`);
+    await mkdir(path.dirname(mark), { recursive: true });
+    await writeFile(mark, '');
+    const beat = setInterval(() => void (async () => {
+      const at = new Date();
+      await utimes(mark, at, at).catch(() => {});
+      if (!await stillOn(id)) stopProc(id);
+    })(), 1000);
+    try {
+      await opened(id);   // 记号放好前刚被关掉的
+      return await send(c, { task }, t.minutes * 60);
+    } finally {
+      clearInterval(beat);
+      await writeFile(path.join(dataOf(id), `.last-${task}`), String(now())).catch(() => {});
+      await rm(mark, { force: true });
+    }
   }
+  // 设置一时读不出来的不当成关了
+  const stillOn = async id => { try { const c = (await all()).find(x => x.id === id); return !c || isOn(c, mine(await load())); } catch { return true; } };
+  // 有没有任务正在跑（记号 10 秒没动的是进程早没了）
+  const busy = async id => {
+    const runs = path.join(home, 'packs', page), names = (await readdir(runs).catch(e => { if (e.code === 'ENOENT') return []; throw e; })).filter(n => n.startsWith(`.${id}.`));
+    const at = await Promise.all(names.map(n => stat(path.join(runs, n)).then(s => s.mtimeMs, () => 0)));
+    return at.some(t => Date.now() - t < 10e3);
+  };
   // 独立运行没有平台定时：打开这一页时，离上次跑超过 20 小时的补跑一次；要 AI 做的那种不跑
   const chasing = new Set();
   async function catchUp(cards) {

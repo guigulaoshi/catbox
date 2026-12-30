@@ -201,3 +201,53 @@ test('文件预览：点击 tel: 不发 /api/file/read 也不覆盖正文；404 
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('存 README 时别处刚改过：带上动笔时的 hash；没存上就说明白，字留着，点取消看到新的', ui, async () => {
+  const { page, f, agree, close } = await open('about'), about = DOCS['/api/skills/about'], was = about.readme, sent = [];
+  about.readme = { ...was, hash: 'h1' };
+  await page.route('**/api/about/readme', r => { sent.push(r.request().postDataJSON()); about.readme = { ...was, text: '# 别处的', hash: 'h2' }; return r.fulfill({ status: 409, json: { error: '这份说明刚在别处改过，没存。你改的还在：先复制，点取消看新的再改' } }); });
+  try {
+    await page.reload();
+    const at = page.frames().find(x => x.parentFrame()) || f;
+    await at.click('#readme-edit-btn');
+    await at.fill('#readme-ta', '我改的');
+    const again = page.waitForResponse(r => r.url().includes('/api/skills/about'));
+    await at.click('#readme-save');
+    await at.waitForFunction(() => /别处改过/.test(document.getElementById('readme-err').textContent));
+    assert.equal(sent[0].baseHash, 'h1');
+    assert.equal(await at.inputValue('#readme-ta'), '我改的');
+    await again; agree(true);
+    await at.click('#readme-cancel');
+    await at.waitForFunction(() => /别处的/.test(document.getElementById('readme').textContent) && !document.getElementById('readme').hidden);
+  } finally { about.readme = was; await close(); }
+});
+
+test('文档没读到：新打开的说没连上、能重试；正看着的重读失败，内容留着；英文界面也是英文', ui, async () => {
+  const { page, f, close } = await open('about');
+  let bad = true, asked = 0;
+  await page.route('**/api/context/doc?*', r => { asked++; return bad ? r.fulfill({ status: 500, json: { error: 'EIO' } }) : r.fallback(); });
+  try {
+    await f.click('#levels details summary');
+    await f.click('#levels .chip:has-text("说明")');
+    await f.waitForSelector('#doc-body .load-fail');
+    assert.match(await f.textContent('#doc-body'), /没连上，稍后再试/);
+    bad = false;
+    await f.click('#doc-body .load-fail button');
+    await f.waitForSelector('#doc-body a:has-text("别的")');
+    bad = true; const was = asked;
+    const failed = page.waitForResponse(r => r.url().includes('/api/context/doc?'));
+    // 文件变了：页面收到 context 事件重读
+    await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'context' }));
+    await failed; assert.equal(asked, was + 1);
+    // 再来一次事件：排在上一次重读后面，发出请求时上一次已经处理完
+    const next = page.waitForRequest(r => r.url().includes('/api/context/doc?'));
+    await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'context' }));
+    await next;
+    assert.ok(await f.isVisible('#doc-body a:has-text("别的")'), '正看着的没被关掉');
+    await f.goto(f.url().replace(/lang=zh/, '') + (f.url().includes('?') ? '&' : '?') + 'lang=en');
+    await f.click('#levels details summary');
+    await f.click('#levels .chip:has-text("说明")');
+    await f.waitForSelector('#doc-body .load-fail');
+    assert.doesNotMatch(await f.textContent('#doc-body .load-fail'), /[\u4e00-\u9fff]/);
+  } finally { await close(); }
+});

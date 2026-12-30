@@ -11,10 +11,14 @@ const target = safeTarget(rawTarget);
 const port = (/^https?:\/\/(?:127\.0\.0\.1|localhost):(\d+)/.exec(target) || /^\/svc\/(\d+)/.exec(target) || [])[1] || '';
 new BroadcastChannel('catbox-theme').onmessage = () => { $('theme').href = `/theme.css?t=${Date.now()}`; };
 
-// 通没通：同源 /svc/ 看状态码，跨端口的只看连不连得上
+// 通没通：同源 /svc/ 看状态码，跨端口的只看连不连得上。
+// probe=1 绕过离线缓存问真的（不然服务停了也拿到存着的 200）；电脑本身连不上时才看有没有存着的页
 async function up() {
   try {
-    if (target.startsWith('/')) return (await fetch(target, { cache: 'no-store' })).status !== 502;
+    if (target.startsWith('/')) {
+      const real = new URL(target, location.origin); real.searchParams.set('probe', '1');
+      return (await fetch(real, { cache: 'no-store' }).catch(() => fetch(target, { cache: 'no-store' }))).status !== 502;
+    }
     await fetch(target, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(2500) });
     return true;
   } catch { return false; }

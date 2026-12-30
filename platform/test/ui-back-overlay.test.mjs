@@ -30,7 +30,7 @@ test('返回先关浮层：模板页面和它里面嵌的页面的弹窗、外�
   const app = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     if (req.url.startsWith('/inner')) res.end(page('<div id="pp" popover>菜单</div>'));
-    else res.end(page('<dialog id="dl">弹窗</dialog><iframe id="in" src="/inner"></iframe>'));
+    else res.end(page('<dialog id="dl">弹窗</dialog><div id="dr" data-overlay hidden>自己画的</div><iframe id="in" src="/inner"></iframe>'));
   });
   await new Promise(r => app.listen(0, '127.0.0.1', r));
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'demo', dir: proj }]));
@@ -69,6 +69,13 @@ test('返回先关浮层：模板页面和它里面嵌的页面的弹窗、外�
     assert.equal(await back(), true);
     await until(() => f.evaluate(() => !document.getElementById('dl').open), '页面里的弹窗该关了');
     assert.equal(await pane(), 'right', '关弹窗不翻栏');
+
+    // 自己画的弹层：写了 data-overlay 的也先关它，关法归它自己
+    await f.evaluate(() => { const d = document.getElementById('dr'); d.addEventListener('catboxback', () => { d.hidden = true; }); d.hidden = false; });
+    await reported(f);
+    assert.equal(await back(), true);
+    await until(() => f.evaluate(() => document.getElementById('dr').hidden), '自己画的弹层该关了');
+    assert.equal(await pane(), 'right', '关弹层不翻栏');
 
     // 页面里再嵌的页面开着 popover：同样先关
     await inner.evaluate(() => document.getElementById('pp').showPopover());

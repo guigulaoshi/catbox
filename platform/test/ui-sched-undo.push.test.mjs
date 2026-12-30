@@ -28,12 +28,13 @@ test('定时任务：删除一点就删，留一窄行能撤销，重开页面�
   await writeFile(path.join(dir, '.catbox', 'chat.json'), JSON.stringify({ id: 'x', name: '测试' }));
   const tasks = [
     { id: 'a', name: '第一件', when: '0 4 * * *', command: 'true' },
-    { id: 'b-old', name: '第二件', when: '30 4 * * *', prompt: '做点事' },
+    { id: 'b-old', name: '第二件', when: '30 4 * * *', prompt: '做点事', pack: '.catbox/my-packs/stats/my-a' },
     { id: 'c', name: '第三件', when: '0 5 * * *', command: 'true' },
   ];
   await writeFile(file, JSON.stringify(tasks));
   await mkdir(home, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'x', dir }]));
+  await mkdir(path.join(dir, tasks[1].pack), { recursive: true }); await writeFile(path.join(dir, tasks[1].pack, 'card.json'), '{}');
   const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/dev/index.html?id=x&view=run`;
@@ -75,6 +76,7 @@ test('定时任务：删除一点就删，留一窄行能撤销，重开页面�
     await page.click('.sched.gone button');
     await page.waitForFunction(() => !document.querySelector('.sched.gone'));
     await idsBe(['a', 'b-old', 'c']);
+    assert.equal(JSON.parse(await readFile(file, 'utf8'))[1].pack, tasks[1].pack, '功能包登记的撤销后还认得是哪个包');
     // 撤销以后页面收到「变了」会重画一遍：等它画回三行再点，免得菜单刚开就被重画关掉
     await page.waitForFunction(() => document.querySelectorAll('.sched:not(.gone)').length === 3);
     // 再删一次不管它，重新打开页面就没了这一行

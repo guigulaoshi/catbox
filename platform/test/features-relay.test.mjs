@@ -9,6 +9,7 @@ import { createTree } from '../core/tree.mjs';
 import { createChats as createTalks } from '../core/chats.mjs';
 import { createRelay } from '../core/relay.mjs';
 import { createDev } from '../core/dev.mjs';
+import { createSession } from '../lib/agent/session.mjs';
 import { createAgents } from '../lib/agent/agents.mjs';
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -94,6 +95,14 @@ test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、�
     assert.match(note, /派发成功后结束本轮/);
     assert.match(note, /安全与协作底线/);
     assert.match(note, /catbox-issue/);
+    // 反馈的先后：能在本地修的先修，没修好不附；三种情况直接附
+    assert.match(note, /先在本地修，修好了再反馈/);
+    assert.match(note, /没修好以前只说问题和进展，不附反馈块/);
+    assert.match(note, /没有仓库可改；试过了修不了；缺的是功能/);
+    // 设置里关了「提示提交问题」：先在本地修的规矩还在，只是不附反馈块
+    const quiet = await createTalks({ file: path.join(home, 'talks-quiet.json'), tree, agents, issueCard: async () => false }).notes('catbox');
+    assert.match(quiet, /先在本地修.*修根因，临时绕过不算修好/); assert.match(quiet, /不附 catbox-issue 反馈块/); assert.doesNotMatch(quiet, /语言标 catbox-issue/);
+    for (const f of ['AGENTS.md', 'platform/oss/root/AGENTS.md']) { const text = await readFile(new URL(`../../${f}`, import.meta.url), 'utf8').catch(() => null); if (text) assert.match(text, /CatBox 自身的问题先修再反馈/, f); }
     assert.match(note, /api\/schedules\/save/);
     assert.match(note, /kind: "triage"/);
     assert.match(note, /\$\{CATBOX_API:-/);
@@ -203,10 +212,10 @@ test('跨对话与待议讨论：本轮回复后紧接着进入下一条用户�
         sentTriage = true;
         const text = String(opts.body?.text || '');
         triageItems = [
-          { k: 'me', text },
-          { k: 'ai', text: '已拍板。\n```json\n{"decided":true,"reply":"已拍板删除","todoText":"删除四个孤儿目录并查明成因"}\n```' },
-          { k: 'me', text: '【执行待办（共 1 项）】另一条毫不相干的待办' },
-          { k: 'ai', text: '已收到另一条无关待办，正在处理中' },
+          { k: 'me', text, at: 1, endAt: 3 },
+          { k: 'ai', at: 2, text: '已拍板。\n```json\n{"decided":true,"reply":"已拍板删除","todoText":"删除四个孤儿目录并查明成因"}\n```' },
+          { k: 'me', at: 4, text: '【执行待办（共 1 项）】另一条毫不相干的待办' },
+          { k: 'ai', at: 5, text: '已收到另一条无关待办，正在处理中' },
         ];
         return { ok: true, json: async () => ({ ok: true }) };
       }
@@ -240,10 +249,10 @@ test('跨对话与待议讨论：本轮回复后紧接着进入下一条用户�
       if (api === 'agent/send') {
         const text = String(opts.body?.text || '');
         mediaItems = [
-          { k: 'me', text },
-          { k: 'ai', text: '本轮跨对话任务已完成' },
-          { k: 'me', text: '用户随后发来的另一条无关消息' },
-          { k: 'ai', text: '这是下一轮毫不相干的回复' },
+          { k: 'me', text, at: 1, endAt: 3 },
+          { k: 'ai', at: 2, text: '本轮跨对话任务已完成' },
+          { k: 'me', at: 4, text: '用户随后发来的另一条无关消息' },
+          { k: 'ai', at: 5, text: '这是下一轮毫不相干的回复' },
         ];
         return { ok: true, json: async () => ({ ok: true }) };
       }
@@ -261,4 +270,69 @@ test('跨对话与待议讨论：本轮回复后紧接着进入下一条用户�
     relay.stopAll();
     await rm(top, { recursive: true, force: true });
   }
+});
+
+// 真会话配假驱动：phase 和条目都由会话自己记
+async function liveChat(id) {
+  let emit;
+  const s = createSession({ id, agent: 'claude', log: () => {}, options: {}, drivers: { claude: (_o, e) => { emit = e; return { kind: 'claude', id: () => 'n1', async start() {}, async history() { return []; }, answer: () => false, interrupt() {}, close() {}, send() { e({ t: 'turn', phase: 'run' }); } }; } } });
+  await s.start();
+  let looks = 0;
+  const ok = body => ({ ok: true, status: 200, json: async () => body });
+  const chat = {
+    ensure: async () => ({ ok: true, kind: 'chat' }),
+    async term(api, o = {}) {
+      if (api === 'sessions') return ok({ sessions: [{ id, phase: s.phase }] });
+      if (api === 'agent/send') return s.send(o.body.text, { by: 'platform' }) ? ok({}) : { ok: false, status: 409 };
+      if (api === 'agent/snapshot') { looks++; return ok(structuredClone(s.snapshot())); }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  };
+  // 又来看过两回（头一回可能是改之前就在路上的），还没收尾就是在接着等
+  const looked = async () => { const n = looks + 2; await until(() => looks >= n, '又来看过', 5000); };
+  return { s, chat, looked, emit: e => emit(e) };
+}
+const oneChat = async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-cut-in-')), nodes = ['a', 'b'].map(id => ({ id, name: id, dir: path.join(top, id) }));
+  await mkdir(path.join(top, 'b', '.catbox'), { recursive: true });
+  return { top, nodes, tree: { nodes: async () => nodes, find: async id => nodes.find(n => n.id === id) || null } };
+};
+
+test('跨对话：干到一半用户插一句，这一轮没完接着等；完了以后的下一轮不算进来', async () => {
+  const { top, tree } = await oneChat(), c = await liveChat('b');
+  const relay = createRelay({ home: top, tree, talks: { all: async () => ({}) }, chat: c.chat, notify: () => {}, pollMs: 5 });
+  try {
+    let got = null;
+    const sending = relay.send({ from: 'a', to: 'b', text: '干活', wait: true, timeoutSec: 60 }).then(r => { got = r; });
+    await until(() => c.s.phase === 'run', '派进去了');
+    c.emit({ t: 'ai', text: '我先看一下', key: '1' });
+    c.s.send('顺便用中文');
+    await c.looked();
+    assert.equal(got, null, '插话不算这一轮完了');
+    c.emit({ t: 'ai', text: '最终结论', key: '2' });
+    c.emit({ t: 'turn', phase: 'done' });
+    c.s.send('换一件事');   // 还没来看就开了下一轮
+    await sending;
+    assert.deepEqual([got.ok, got.done, got.reply], [true, true, '最终结论']);
+  } finally { relay.stopAll(); c.s.close(); await rm(top, { recursive: true, force: true }); }
+});
+
+test('待议讨论：想到一半用户插一句，等这一轮真完了才照最后那句定', async () => {
+  const { top, tree, nodes } = await oneChat(), c = await liveChat('b'), file = path.join(nodes[1].dir, '.catbox', 'todos.json');
+  await writeFile(file, JSON.stringify({ items: [{ id: 't1', kind: 'triage', status: 'todo', at: 1, text: '要不要删？', options: [{ key: 'A', label: '删' }, { key: 'B', label: '留' }] }] }));
+  const dev = createDev({ home: top, selfDir: platRoot, catboxDir: path.join(top, 'a'), tree, chat: c.chat, triagePollMs: 5, triageWaitMaxMs: 60000 });
+  const item = async () => JSON.parse(await readFile(file, 'utf8')).items[0];
+  try {
+    const r = await dev.replyTriage({ id: 'b', itemId: 't1', text: '讲讲' });
+    assert.equal(r.pending, true);
+    c.emit({ t: 'ai', text: '我先查一下', key: '1' });
+    c.s.send('查仔细点');
+    await c.looked();
+    assert.equal((await item()).thread.length, 1, '半截话不写回去');
+    c.emit({ t: 'ai', text: '```json\n{"decided":true,"reply":"好","todoText":"删掉"}\n```', key: '2' });
+    c.emit({ t: 'turn', phase: 'done' });
+    c.s.send('别的事');
+    await until(async () => (await item()).kind !== 'triage', '转成待办', 5000);
+    assert.equal((await item()).text, '删掉');
+  } finally { c.s.close(); await rm(top, { recursive: true, force: true }); }
 });

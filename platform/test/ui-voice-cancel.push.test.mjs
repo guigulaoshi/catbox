@@ -55,10 +55,16 @@ test('识别中能取消；没转成的能重试；取消以后照常再录', { 
     await page.waitForSelector('#recretry:visible');
     assert.equal(await page.textContent('#recsay'), '没转成');
     assert.equal(dialogs.length, 1);
+    // 没转成时先打字发出去：录音还在，重试出来的字接进清空后的框
+    await page.click('#go');
+    await until(() => sent.length === 1);
+    assert.equal(await page.inputValue('#text'), '');
+    assert.equal(await page.isVisible('#recretry'), true);
+    await page.fill('#text', '接着打');
     mode = 'ok'; await page.click('#recretry');
-    await page.waitForFunction(() => document.getElementById('text').value.includes('后来说的'));
     await page.waitForSelector('#recbusy', { state: 'hidden' });
-    assert.equal(sent.length, 0);
+    assert.equal(await page.inputValue('#text'), '接着打后来说的');
+    assert.equal(sent.length, 1);
   } finally { await ctx.close(); srv.close(); }
 });
 

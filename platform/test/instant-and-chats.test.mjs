@@ -1,7 +1,8 @@
 // 对话秒开缓存、后台预热排队、目录搬家自动续接与换 Agent 交接链路测试
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createTerm } from '../lib/term/service.mjs';
@@ -323,6 +324,18 @@ test('earlier()：Codex 会话匹配中文空格目录并按日期倒序命中�
   const got = await earlier(targetDir, { home: fakeHome, days: 365 });
   assert.equal(got?.agent, 'codex');
   assert.equal(got?.native, '22222222-2222-2222-2222-222222222222');
+});
+
+test('一句没聊过就换 Agent：不写交接稿、没有要带去的话；档案读不出来的照旧写', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-blank-')), home = path.join(top, 'home'), proj = path.join(top, 'proj'); t.after(() => rm(top, { recursive: true, force: true }));
+  await mkdir(path.join(top, 'self'), { recursive: true }); await mkdir(home); await mkdir(proj); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'proj', dir: proj }]));
+  let data = null; const tree = createTree({ home, self: { id: 'catbox', dir: path.join(top, 'self'), name: '平台' } }), agents = createAgents({ store: { read: async f => data ?? f, write: async v => { data = v; } }, workDir: home, models: async () => ({}), has: () => true });
+  const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents }), handoffs = path.join(home, 'handoffs'), reply = (status, j) => ({ ok: status < 300, status, json: async () => j });
+  let snap = reply(200, { agent: 'claude', native: 'aaaaaaaa-1111', items: [] });
+  const chat = { term: async api => (api === 'sessions' ? reply(200, { sessions: [{ id: 'proj', kind: 'chat', phase: 'idle' }] }) : api === 'agent/snapshot' ? snap : reply(200, {})), ensure: async () => ({ ok: true, kind: 'chat' }), logFor: async () => null };
+  const sw = createSwitch({ agents, chat, store: talks, dir: handoffs, wait: 1 });
+  assert.equal((await sw.move('proj', 'codex')).agent, 'codex'); assert.equal(existsSync(handoffs), false);
+  snap = reply(500, {}); await sw.move('proj', 'claude'); assert.equal((await readdir(handoffs)).length, 1, '读不出来的不当成没聊过');
 });
 
 test('换 Agent 交接（switch.mjs）：Claude → Codex 写交接稿，换回 Claude 不复接旧会话而是在当前目录新开一段并带完整往来', async () => {

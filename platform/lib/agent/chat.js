@@ -111,7 +111,8 @@ const mdr = window.marked ? new window.marked.Marked({
     heading({ tokens }) { return `<h3>${this.parser.parseInline(tokens)}</h3>`; },
     code({ text, lang, raw }) {
       const issue = lang === 'catbox-issue' && /\n[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(String(raw).trimEnd()) ? parseIssue(text) : null;
-      return issue ? issueHtml(issue) : `<div class="codebox"><pre><code>${esc(text)}</code></pre></div>`;
+      const plain = `<div class="codebox"><pre><code>${esc(text)}</code></pre></div>`;
+      return issue ? issueHtml(issue) : lang === 'catbox-issue' ? `<div class="issueraw">${plain}</div>` : plain;
     },
     // 引用块多半是写给别人的话：套 quotebox 带复制，复制的是去掉「> 」的原文
     blockquote({ tokens, raw }) { return `<div class="quotebox" data-copy="${esc(raw.replace(/^ {0,3}> ?/gm, '').trim())}"><blockquote>${this.parser.parse(tokens)}</blockquote></div>`; },
@@ -393,10 +394,13 @@ function skillHead(said) {
 }
 // 定时任务发进来的那条是给 Agent 的内部指令：气泡只写「定时任务：名字」，点开才看全文。照开头认（core/schedules.mjs 的 said），老记录、从 Agent 自己记录里恢复的都一样
 const SCHEDULED = /^【定时任务「([^\n]+?)」\d{1,2}月\d{1,2}日 \d{1,2}:\d\d】/;
-function schedView(row, it, name) {
+// 在设置里点了、由平台替用户发进来的（core/dev.mjs 的更改设置、core/connections.mjs 的导入登录）：一样收着，只写点的是什么
+const CLICKED = /^【(更改设置|导入登录)】用户(?:在「[^」\n]+」)?点了「([^」\n]+)」/;
+function schedView(row, it, name, head = '定时任务：') {
   const text = String(it.text || '').trim(), box = el('div', 'sent'), b = el('details', 'bubble sched'), sum = el('summary'), who = el('span', 'schedname', name), full = el('div', 'schedfull');
   who.translate = false; full.translate = false;
-  sum.append(el('span', '', '定时任务：'), who);
+  if (head !== '定时任务：') who.translate = true;
+  sum.append(el('span', '', head), who);
   appendLinkedText(full, text); linkActions(full);
   b.append(sum, full); box.append(b);
   const acts = msgActs(it.at, () => text);
@@ -445,6 +449,8 @@ function relayView(row, it, relay) {
 function meView(row, it) {
   const sched = SCHEDULED.exec(String(it.text || '').trim());
   if (sched) return schedView(row, it, sched[1]);
+  const clicked = CLICKED.exec(String(it.text || '').trim());
+  if (clicked) return schedView(row, it, clicked[2].split(' › ').at(-2) || clicked[2], clicked[1] === '更改设置' ? '更改设置：' : '导入登录：');
   const relay = parseRelay(it.text);
   if (relay) return relayView(row, it, relay);
   const text = String(it.text || ''), got = [...text.matchAll(PASTED)];
@@ -491,6 +497,12 @@ function view(it) {
     row.append(body);
     const acts = msgActs(it.at, String(it.text || '').trim() ? () => dropIssue(it.text) : null);
     if (acts) row.append(acts);
+  }
+  // 这一轮给右栏加了一页（session.mjs 的 tellPages）：点了切到右栏那一页
+  else if (it.k === 'note' && it.page) {
+    const b = el('button', 'pagelink', String(it.page)); b.type = 'button'; b.translate = false;
+    b.onclick = () => window.parent.postMessage({ catbox: 'go', id: TALK, tab: String(it.page) }, '*');
+    row.append(el('span', '', '新页面：'), b);
   }
   else if (it.k === 'note') {
     const raw = String(it.text ?? '');
@@ -625,7 +637,7 @@ function markAnswering(node, id) {
   for (const b of all) b.disabled = true;
   const hit = all[answering.get(id).at];
   if (!hit || node.querySelector('.spin')) return;
-  if (hit.tagName === 'BUTTON') { hit.classList.add('answering'); hit.prepend(el('span', 'spin')); } else hit.after(el('span', 'spin'));
+  if (hit.tagName === 'BUTTON') { hit.classList.add('answering'); hit.prepend(el('span', 'spin cb-loading inline')); } else hit.after(el('span', 'spin cb-loading inline'));
 }
 async function answer(it, reply, hit) {
   if (answering.has(it.id)) return;
@@ -873,7 +885,14 @@ function nestedAsks(rows0) {
   };
   for (let bi = blocks.length - 1; bi >= 0; bi--) {
     const res = parseBlock(blocks[bi], bi === blocks.length - 1);
-    if (res) return res;
+    if (!res) continue;
+    // 题目分了几节、中间隔着小标题和说明：题号接着往下排的是同一批，一起给（只给最后一节的话，前面几题点不了）
+    for (let k = bi - 1; k >= 0; k--) {
+      const more = parseBlock(blocks[k], false);
+      if (!more || Number(more.at(-1).key) + 1 !== Number(res[0].key)) break;
+      res.unshift(...more);
+    }
+    return res;
   }
   return null;
 }
@@ -899,6 +918,7 @@ function optLine(l, lettered) {
   const m = /^(?:[-*•]\s+)?\*\*\s*([1-9]|[A-E])\s*([（(][^）)]{1,26}[)）])?\s*[.、)）:：]?\s*\*\*\s*[：:.、]?\s*(.+)$/.exec(l)
     || /^(?:[-*•]\s+)?([1-9]|[A-E])\s*([（(][^）)]{1,26}[)）])?\s*[:：]\s*(.+)$/.exec(l)
     || /^[-*•]\s+([1-9]|[A-E])()[.、)）]\s+(.+)$/.exec(l)
+    || /^(?:[-*•]\s+)?([1-9]|[A-E])()[.、)）](?=[（(]\s*(?:我)?(?:推荐|recommended))(.+)$/i.exec(l)   // 「A.（推荐）…」中间没空格
     || /^(?:[-*•]\s+)?\[([1-9]|[A-E])\]()\s+(.+)$/.exec(l)
     || /^[-*•]\s+([A-E])\s*([（(]\s*(?:(?:我)?推荐|recommended)(?:\s*[，,：:—-][^）)\n]{1,24})?\s*[)）])\s*(?![：:.、)）])(\S.+)$/i.exec(l)
     || lettered() && /^[-*•]\s+([A-E])()(?:(?=[「『“"])|\s+(?=[*「『“"0-9\u4e00-\u9fff]))(\S.+)$/.exec(l);
@@ -942,7 +962,10 @@ function replyWord(said) {
 const BOLD_ITEM = /^(?:[-*•]\s+)?\*\*([^*]{1,30})\*\*(?:\s*[（(][^）)\n]{1,40}[)）])?\s*[：:]/;
 // 按钮上不露 Markdown 记号；发出去的话也不带加粗的星号（反引号留着，对话里会排成代码）。「（**推荐**）」跟「（推荐）」一样认
 function quickRepliesFor(raw) {
-  const said = String(raw || '').replace(/([（(])\s*\*\*\s*((?:我)?推荐[^*）)]*)\*\*\s*([)）])/g, '$1$2$3');
+  // 编号项末尾写「— **recommended**」「 - 推荐」的也统一写成「（推荐）」，不然加粗的那个词会被当成选项名
+  const said = String(raw || '').replace(/([（(])\s*\*\*\s*((?:我)?推荐[^*）)]*)\*\*\s*([)）])/g, '$1$2$3')
+    .replace(/^(\s*(?:[-*•]|(?:\*\*)?(?:\d{1,2}|[A-Ea-e])(?:\*\*)?[.、)）])\s+.*?[^\s—–，,·-])\s*(?:—{1,2}|–|\s-|[，,·])?\s*(?:\*\*|\*|_)(?:推荐|recommended)(?:\*\*|\*|_)\s*$/gim, '$1（推荐）')
+    .replace(/^(\s*(?:[-*•]|(?:\*\*)?(?:\d{1,2}|[A-Ea-e])(?:\*\*)?[.、)）])\s+.*?[^\s—–，,·-])\s*(?:—{1,2}|–|\s-)\s*(?:推荐|recommended)\s*$/gim, '$1（推荐）');
   const plain = t => t.replace(/\*\*/g, '').trim(), bare = t => plain(t).replace(/`/g, '');
   // 「选项 A（推荐）：…」「1. **方案 A（推荐）｜名称**」写成「A（推荐）：…」：字母才是编号，外层序号和加粗去掉
   const OPT = /^(\s*)(?:[-*•]\s+|\d{1,2}[.、)）]\s+)?(?:\*\*)?\s*(?:选项|方案|option)\s*([A-E])\s*([（(][^）)]*[)）])?\s*(?:\*\*)?\s*[：:.、|｜—-]+\s*(.*)$/i;
@@ -1045,7 +1068,7 @@ function findReplies(raw) {
       const batchConfirm = isBatchConfirm(before, entries.map(e => e.body), entries.some(e => REC_MARK.test(e.body)));
       const letterOpts = entries.every(e => /^[A-E]$/.test(e.key)) && /[？?]/.test(before) && !batchConfirm;
       // 前一行在问、列表里标了一个推荐的，就是让人挑
-      const recOne = /[？?]\s*$/.test(before) && entries.filter(e => REC_MARK.test(e.body)).length === 1;
+      const recOne = /[？?]\s*$/.test(before.replace(/\*\*/g, '')) && entries.filter(e => REC_MARK.test(e.body)).length === 1;
       // 前一行说只定一件事、列表里标了推荐的，同样是让人挑
       const oneOf = before.search(ONE_OF) >= 0 && entries.filter(e => REC_MARK.test(e.body)).length === 1;
       const picked = isKeyRef || recOne || oneOf || (pa && !/[。！!]/.test(after.slice(0, pa.index))) || PICK.test(before) || letterOpts;
@@ -1182,7 +1205,7 @@ function syncQuickReplies() {
   qBox.remove();
   qBox.textContent = '';
   if (phase === 'run' || phase === 'ask' || pends.length) return;   // 刚答过、还没推回来的不再摆出来
-  const last = items.at(-1);
+  const last = items.findLast(x => !x?.page);   // 「新页面」那一行垫在回复后面，不挡快捷回复
   if (!last || last.k !== 'ai') return;
   const groups = quickRepliesFor(dropIssue(last.text));
   if (!groups.length) return;
@@ -1192,7 +1215,7 @@ function syncQuickReplies() {
     if (offline) { alert('离线中，连上后再发'); return; }
     // 跟输入框里发的一样：当场画出带转圈的这句，推回来再换掉
     const pend = addPending(text, Date.now());
-    const r = await sendSaid(text);
+    const r = await sayNext(() => sendSaid(text));
     if (r?.ok) return sentOk(pend);
     dropPending(pend);
     syncQuickReplies();
@@ -1324,7 +1347,7 @@ const sameSend = (a, b) => String(a || '').trim() === String(b || '').trim();
 function addPending(text, at) {
   const row = el('div', 'row me sending');
   meView(row, { k: 'me', text, at });
-  const acts = row.querySelector('.msgacts'); if (acts) acts.prepend(el('span', 'spin')); else row.querySelector('.sent')?.append(el('span', 'spin'));
+  const acts = row.querySelector('.msgacts'); if (acts) acts.prepend(el('span', 'spin cb-loading inline')); else row.querySelector('.sent')?.append(el('span', 'spin cb-loading inline'));
   const p = { text, at, row, ok: false };
   pends.push(p); pendBox.append(row);
   qBox.remove(); log.querySelector(':scope > .welcome')?.remove();
@@ -1337,6 +1360,7 @@ let unsure = null;
 async function sendSaid(text) {
   // Agent 没在运行：先重开，真起来了再发；还是起不来的话留在框里
   if (down) { const up = new Promise(r => downWaits.push(r)); if (!stream && !joining) void join({ retry: true }); if (!(await up)) return new Response('{}', { status: 409 }); }
+  await tuned();
   const mid = unsure?.text === text && !items.some(x => x?.mid === unsure.mid) ? unsure.mid : `say-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
   const r = await post('api/agent/send', { text, mid }).catch(() => null);
   unsure = !r || r.status >= 500 ? { text, mid } : null;
@@ -1344,6 +1368,13 @@ async function sendSaid(text) {
   if (unsure && items.some(x => x?.mid === mid)) { unsure = null; return new Response('{}'); }
   return r;
 }
+// 几句按说的先后送：前一句有了回音才送下一句（发之前要等定位的，后说的不许抢到前面）
+let sayLine = Promise.resolve();
+const sayNext = fn => {
+  const job = sayLine.then(fn);
+  sayLine = Promise.race([job.catch(() => null), new Promise(r => setTimeout(r, 15000))]);   // 一直没回音的不挡着后面的
+  return job;
+};
 // 电脑收下了：去掉转圈，等推回来那条换掉
 function sentOk(p) { p.ok = true; p.row.classList.remove('sending'); p.row.querySelector('.spin')?.remove(); }
 function dropPending(p) { const i = pends.indexOf(p); if (i >= 0) pends.splice(i, 1); p.row.remove(); if (!pends.length) pendBox.remove(); }
@@ -1407,7 +1438,7 @@ async function loadOlder() {
   const before = Number(olderItems[0]?.at) || anchor;
   if (!before) return;
   olderBusy = true;
-  const spin = el('div', 'olderspin'); spin.append(el('span', 'cb-loading inline'));
+  const spin = el('div', 'olderspin cb-loading');
   olderBox.prepend(spin); if (!olderOff()) log.prepend(olderBox);
   const j = await fetch(`/api/chat/older?id=${encodeURIComponent(TALK)}&before=${before}&limit=50`).then(r => (r.ok ? r.json() : null)).catch(() => null);
   spin.remove();
@@ -1493,6 +1524,7 @@ function welcomeSection() {
   if (welcome.detail) section.append(el('p', 'welcome-detail', welcome.detail));
   if (welcome.repo) section.append(welcomeRepo(welcome.repo));
 
+  if (HOME) section.append(el('div', 'start-spot'));
   const actions = el('ul', 'welcome-actions');
   const status = el('p', 'welcome-status');
   status.setAttribute('role', 'status');
@@ -1513,7 +1545,68 @@ function welcomeSection() {
   return section;
 }
 
+// 第一次用的清单（core/start-steps.mjs），只在「猫窝」里：空对话时排在欢迎词下面，聊起来以后收成输入框上面的一条，点开看
+const START = {
+  agent: ['登录 Agent', '用你自己的账号，Claude、Codex 都行', () => { if (tune?.models?.length) openModelDialog(); else openSet('agent'); }],
+  chat: ['建第一段对话', '每件事一段，各有各的资料和页面', () => window.parent.postMessage({ catbox: 'new-chat', template: '' }, '*')],
+  phone: ['连上手机', '出门也能接着聊、看进度', () => openSet('conn', 'sec-devices')],
+  backup: ['选备份放哪', '每小时存一份，电脑坏了也找得回', () => openSet('conn', 'sec-backup')],
+};
+const openSet = (tab, at = '') => window.parent.postMessage({ catbox: 'open-settings', tab, at }, '*');
+var start = null, startOpen = false, startTimer = 0;
+async function loadStart() {
+  clearTimeout(startTimer);
+  if (!HOME || LOCAL || document.hidden) return;
+  const got = await welcomeJson('/api/start');
+  if (got?.steps && JSON.stringify(got) !== JSON.stringify(start)) { start = got; drawStart(); }
+  if (!got || got.show) startTimer = setTimeout(loadStart, 8000);   // 在别处做完一步，回来就打上勾
+}
+function startCard(folds) {
+  const box = el('section', 'start'), head = el('div', 'start-head'), left = start.steps.filter(x => !x.done).length;
+  const off = el('button', 'start-off', '不用了'); off.type = 'button';
+  off.onclick = async () => {
+    off.disabled = true; off.replaceChildren(el('span', 'cb-loading inline'));
+    const got = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: '{"off":true}' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    if (got) { start = got; drawStart(); return; }
+    off.disabled = false; off.textContent = '没连上，再点一次';
+  };
+  if (folds) {
+    const more = el('button', 'start-more'); more.type = 'button'; more.setAttribute('aria-expanded', String(startOpen));
+    more.append(el('span', '', '开始用猫窝'), el('small', '', `还差 ${left} 步`));
+    more.onclick = () => { startOpen = !startOpen; drawStart(); };
+    head.append(more, off);
+  } else head.append(el('p', 'welcome-label', '先做这几步'), off);
+  box.append(head);
+  if (folds && !startOpen) return box;
+  const list = el('ol', 'start-list');
+  for (const { id, done } of start.steps) {
+    const [name, why, go] = START[id] || [];
+    if (!name) continue;
+    const row = el('li', done ? 'done' : ''), tick = el('i', 'start-tick'), b = el(done ? 'span' : 'button', 'start-go', name);
+    tick.setAttribute('role', 'img'); tick.setAttribute('aria-label', done ? '做完了' : '还没做');
+    if (!done) { b.type = 'button'; b.onclick = go; }
+    row.append(tick, b, el('small', '', why)); list.append(row);
+  }
+  box.append(list);
+  return box;
+}
+function drawStart() {
+  const bar = $('startbar'), spot = log.querySelector(':scope > .welcome .start-spot'), show = !!start?.show, inBar = show && !spot && joined && talked();
+  spot?.replaceChildren(...(show ? [startCard(false)] : []));
+  if (!bar) return;
+  const stick = nearBottom();
+  bar.hidden = !inBar;
+  bar.replaceChildren(...(inBar ? [startCard(true)] : []));
+  if (stick) scrollBottom();
+}
+if (HOME) { addEventListener('focus', () => void loadStart()); document.addEventListener('visibilitychange', () => void loadStart()); setTimeout(loadStart, 0); }
+
 function syncWelcome() {
+  const drew = placeWelcome();
+  if (start) drawStart();
+  return drew;
+}
+function placeWelcome() {
   const old = log.querySelector(':scope > .welcome');
   const empty = joined && !talked() && !pends.length, wait = log.querySelector(':scope > .welcome-wait');
   // 欢迎文案还在读：空对话里先转圈
@@ -1621,7 +1714,7 @@ function syncWorking(p) {
 // 一轮刚干完时后台任务可能还没记上：没看到在等的，过一会儿再看两眼（BG_RETRY）
 var bgTimer = 0, bgPhase = null, bgSeq = 0;
 // 测试可以先在页面上放 window.CATBOX_BG_RETRY 把间隔调短
-var BG_NAME = { wake: '定时回来', lock: '等资源' }, BG_RETRY = Array.isArray(window.CATBOX_BG_RETRY) ? window.CATBOX_BG_RETRY : [2000, 6000];
+var BG_NAME = { wake: '定时回来', lock: '等资源', restart: '等对话忙完再重启' }, BG_RETRY = Array.isArray(window.CATBOX_BG_RETRY) ? window.CATBOX_BG_RETRY : [2000, 6000];
 // 在外壳里开一个盖住整个 App 的弹窗装这个页面；单独打开时开新标签
 function openPopupPage(title, url) {
   if (window.parent && window.parent !== window) window.parent.postMessage({ catbox: 'popup', title, url }, '*');
@@ -1645,7 +1738,7 @@ async function loadWaiting(retry = []) {
     box.classList.toggle('testing', hasTest);
     box.classList.add('clickable');
     box.onclick = () => openRunDetail();
-    box.append(el('i', 'ring'), el('span', 'bglabel', hasTest ? '后台 · 测试中' : '后台'));
+    box.append(el('i', 'ring cb-loading inline'), el('span', 'bglabel', hasTest ? '后台 · 测试中' : '后台'));
     const agents = list.map((it, idx) => ({ it, idx })).filter(x => x.it.kind === 'agent');
     let agentShown = false;
     list.forEach((it, idx) => {
@@ -1701,13 +1794,17 @@ async function loadWaiting(retry = []) {
 }
 // 切换模型 / Agent 提示条：处于等待本轮/后台任务结束，或正在切换底层进程时显示
 var serverSwitching = null, localSwitching = null;
+var tuneWaits = [];
+// 刚点了换模型、强度，那边还没回音：说的话等它落实了再送，不抢在前面（最多等 3 秒）
+const tuned = () => localSwitching ? new Promise(r => { tuneWaits.push(r); setTimeout(r, 3000); }) : null;
 function showSwitching(sw = serverSwitching || localSwitching) {
+  if (!localSwitching) for (const r of tuneWaits.splice(0)) r();
   const box = $('switching');
   if (!box) return;
   box.replaceChildren();
   if (!sw) { box.hidden = true; return; }
   const isNow = sw.state === 'switching';
-  box.append(el('i', 'ring'), el('span', 'barlabel', isNow ? '切换中' : '等待切换'));
+  box.append(el('i', 'ring cb-loading inline'), el('span', 'barlabel', isNow ? '切换中' : '等待切换'));
   const what = el('span', 'barwhat');
   const prefix = isNow ? (sw.label ? '正在切换到' : '正在切换模型…') : (sw.reason === 'bg' ? '后台任务结束后换成' : '本轮结束后换成');
   what.append(el('span', '', prefix));
@@ -1796,11 +1893,12 @@ function clearDisconnect() {
   disconnectedAt = 0;
   clearTimeout(reconnBarTimer); reconnBarTimer = 0;
   if (reconnBar) reconnBar.hidden = true;
+  if (reconnBar?.dataset.rescue) { delete reconnBar.dataset.rescue; reconnBar.querySelector('button')?.remove(); const t = '对话服务连接中断，正在重连…'; reconnBar.querySelector('span').textContent = window.catboxT ? window.catboxT(t) : t; }
 }
 function clearVeil() { clearTimeout(veilTimer); veilTimer = 0; }
 // 等着的时候（打开、恢复、加载记录、重连）只转圈不写字：veil(WAIT)；出了事要用户点的才写字带按钮
 const WAIT = Symbol('wait');
-function veil(t, button, act) { clearVeil(); loadingVeil = false; const wait = t === WAIT; if (!wait) clearDisconnect(); coverText.textContent = wait ? '' : t; cover.hidden = false; cover.classList.toggle('wait', wait); coverBtn.hidden = !button; coverBtn.textContent = button || ''; coverBtn.onclick = act || null; }
+function veil(t, button, act) { delete cover.dataset.rescue; clearVeil(); loadingVeil = false; const wait = t === WAIT; if (!wait) clearDisconnect(); coverText.textContent = wait ? '' : t; cover.hidden = false; cover.classList.toggle('wait', wait); coverBtn.hidden = !button; coverBtn.textContent = button || ''; coverBtn.onclick = act || null; }
 // —— Agent 起不来、自己退出了：不盖住整页，顶上一条写明原因、给「重新打开」；记录看得到，字照打，底下换一家也能点。
 // down：null 没事；{ why } 停在这儿等用户。点了、发了话、换了一家都会重开，起好了才收起来 ——
 const downBar = $('downbar');
@@ -1845,6 +1943,29 @@ function disconnect() {
   if (stream) { stream.close(); stream = null; }
 }
 const scheduleJoin = (ms, extra = {}) => { clearTimeout(retryTimer); retryTimer = setTimeout(() => { retryTimer = 0; if (!hidden()) void join(extra); }, ms); };
+let mainFails = 0;
+// 复制一段求助的话（lib/rescue.mjs），用户贴给平时用的命令行 Agent
+async function copyRescue(btn, error) {
+  const tr = s => (window.catboxT ? window.catboxT(s) : s);
+  const j = await fetch(`/api/rescue?${new URLSearchParams({ problem: `对话打不开：${error}`, lang: document.documentElement.lang === 'en' ? 'en' : 'zh' })}`).then(r => r.json()).catch(() => null);
+  const ok = !!j?.text && await navigator.clipboard.writeText(j.text).then(() => true, () => false);
+  btn.textContent = tr(ok ? '已复制，发给你平时用的命令行 Agent' : '没复制上');
+}
+// 已经摆着同一句的不重画，免得按钮上的「已复制」闪掉。看得到记录、写着字的只在顶上放一条，不盖住
+function rescueVeil(error) {
+  const tr = s => (window.catboxT ? window.catboxT(s) : s), say = tr('对话还在，只是暂时打不开'), why = tr(error || '主服务没答上来');
+  if (!items.length && !hasDraft()) {
+    if (!cover.hidden && cover.dataset.rescue === why) return;
+    veil(`${say}\n${why}`, tr('让 AI 来修'), () => void copyRescue(coverBtn, error));
+    cover.dataset.rescue = why;
+    return;
+  }
+  clearVeil(); cover.hidden = true;
+  if (!reconnBar || reconnBar.dataset.rescue === why) return;
+  const b = el('button', '', tr('让 AI 来修')); b.type = 'button'; b.onclick = () => void copyRescue(b, error);
+  reconnBar.querySelector('button')?.remove(); reconnBar.append(b);
+  reconnBar.querySelector('span').textContent = `${say} · ${why}`; reconnBar.dataset.rescue = why; reconnBar.hidden = false;
+}
 async function join(extra = {}) {
   disconnect();
   if (hidden()) return;
@@ -1895,6 +2016,8 @@ async function join(extra = {}) {
     if (seq !== joinSeq || hidden()) { if (seq === joinSeq) joining = false; return; }
     joining = false;
     if (j.stuck) return setDown(j.why || '连着几次没能打开');
+    // 主服务没答上来：对话还在。先自己接着试；试了一阵还不行就说清楚，给一段能发给命令行 Agent 的话，后面照样接着试
+    if (j.main && ++mainFails >= 6) { clearTimeout(reconnBarTimer); rescueVeil(j.error); scheduleJoin(5000, { ...extra, quiet: true }); return; }
     markDisconnect();
     if (!items.length && !hasDraft()) veil(WAIT);
     else if (hasDraft()) { clearVeil(); cover.hidden = true; }
@@ -1902,7 +2025,7 @@ async function join(extra = {}) {
     return;
   }
   if (!r.ok) { joining = false; markDisconnect(); scheduleJoin(2000, extra); return; }
-  joining = false;
+  joining = false; mainFails = 0;
   if (!stream) connect(seq, extra);
 }
 // 电脑那边整份里的第几条排在手上的头一条（推送按整份的序号说改了哪条）
@@ -1982,7 +2105,9 @@ function connect(seq, extra) {
       if (n < 0) return;   // 改的是手上没有的那几条
       const fresh = items[n] === undefined;
       if (fresh && m.item?.k === 'me') settlePending(m.item);
-      items[n] = m.item; draw(n); keepItems();
+      // 自己说过的那句只是记上了哪一刻答完，看得见的没变：不重画
+      const quiet = m.item?.k === 'me' && items[n]?.k === 'me' && items[n].text === m.item.text && items[n].at === m.item.at;
+      items[n] = m.item; if (!quiet) draw(n); keepItems();
       if (phase === 'run') syncWorkWhat();
       // 「正在加载记录」只在一条都没有时盖着：Agent 还在起、记录先来了（被打断的提示、你说的话）就揭开，不等它起完
       if (loadingVeil && !cover.hidden) cover.hidden = true;
@@ -2312,6 +2437,7 @@ const LOCAL = /^local-/.test(params.get('id') || '');
 // 外壳有待交箱时，离线说的话存进设备、连上自动发；没有（直接打开这一页）就只留在输入框里
 const holder = () => { try { return window.top.catboxOutbox && window.top.catboxSay ? window.top : null; } catch { return null; } };
 const noHold = () => !!holder()?.catboxNoHold?.(params.get('id') || '');
+// 输入框空着时的灰字：连着时不写
 const holdHint = () => (!offline && !LOCAL ? '' : holder() && !noHold() ? '离线中，发出的话先存着，连上自动发' : '离线中，连上后再发');
 let leaving = false;
 addEventListener('beforeunload', () => { leaving = true; setTimeout(() => { leaving = false; }, 2000); });
@@ -2348,7 +2474,7 @@ function drawHeld() {
   if (stick) scrollBottom();
 }
 void Promise.resolve(holder()?.catboxOutbox.ready).then(drawHeld, () => {});
-if (LOCAL) text.placeholder = holdHint();
+text.placeholder = holdHint();
 setTimeout(() => { $('tunewait').hidden = true; }, 20000);   // 模型那一格：一直没取到的（外壳没给、连不上）：不永远转下去
 function setChatOffline(on) {
   if (offline === !!on) return;
@@ -2389,20 +2515,18 @@ async function submit({ allowStop = false } = {}) {
   const sent = lastSent = Date.now();
   keepSaid(lead); ring = null;
   flying.push(...kept);   // 没发成要放回来，预览图先留着
-  text.value = ''; voiceSeen = '';
-  if (voiceBad.length || voiceSegs.length) { voiceBad = []; voiceSegs = []; voiceErr = ''; voiceLook(); }
+  followEdits(); text.value = ''; followEdits();   // 没转成的录音留着，位置跟着清空的框挪到开头，还能重试
   attached = []; drawPics(); skillPick = ''; drawChip(); hideSlash();
   saveDraft(said || sentFiles.length ? { text: said, ...(sentFiles.length ? { files: sentFiles } : {}), at: sent, sent } : null);
   pinUntil = Date.now() + 2500;
   const pend = addPending(full, sent);
   // 安卓壳里且当前对话允许同步位置时，发消息前请求高精度定位并最多等 2 秒；超时不卡住发消息，后台拿到继续上报
+  let placed = null;
   try {
     const syncJob = window.parent?.catboxSyncLocation?.(true, { id: params.get('id') || '', highAccuracy: true });
-    if (syncJob && typeof syncJob.then === 'function') {
-      await Promise.race([syncJob.catch(() => false), new Promise(resolve => setTimeout(resolve, 2000))]);
-    }
+    if (syncJob && typeof syncJob.then === 'function') placed = Promise.race([syncJob.catch(() => false), new Promise(resolve => setTimeout(resolve, 2000))]);
   } catch { /* 跨域或无外壳忽略 */ }
-  const r = await sendSaid(full);
+  const r = await sayNext(async () => { await placed; return sendSaid(full); });
   // 服务器收下了：去掉转圈，等推回来那条换掉；没收下：这一条撤掉，话放回输入框
   if (r?.ok) sentOk(pend);
   else { dropPending(pend); syncWelcome(); }
@@ -2458,7 +2582,7 @@ const keepSaid = s => {
   while (list.length > 1 && list.reduce((n, x) => n + x.text.length, 0) > SAID_ALL) list.shift();
   try { localStorage.setItem(saidKey, JSON.stringify(list)); } catch { /* 存不了就算了 */ }
 };
-const BY_PLATFORM = /^(?:【(?:定时任务「|执行待办|待议讨论|跨对话消息|跨对话回复|推送远端|平台)|⚠️|（「[^」]+」那段对话打不开|对话服务已经按你刚才的命令重启好了|CatBox 刚才重启了|额度应该恢复了，接着|试一下额度恢复了没有|已换成 .+接着刚才没做完的事|.+额度用完了，换成 .+接着做|接着做。$|这是从上一个 Agent 交接过来的对话|这段对话中间交给别的 Agent 做了一段)/;
+const BY_PLATFORM = /^(?:【(?:定时任务「|更改设置|导入登录|执行待办|待议讨论|跨对话消息|跨对话回复|推送远端|平台)|⚠️|（「[^」]+」那段对话打不开|对话服务已经按你刚才的命令重启好了|CatBox 刚才重启了|额度应该恢复了，接着|试一下额度恢复了没有|已换成 .+接着刚才没做完的事|.+额度用完了，换成 .+接着做|接着做。$|这是从上一个 Agent 交接过来的对话|这段对话中间交给别的 Agent 做了一段)/;
 // 每个 { text, skill }：带技能的拆成标签和正文，发的时候按现在的 Agent 重新拼
 const saidOf = s => { const head = skillHead(s); return head ? { text: head.rest, skill: head.name } : { text: s, skill: '' }; };
 const same = (a, b) => a.text === b.text && a.skill === b.skill;
@@ -2566,7 +2690,7 @@ function choose(want) {
   for (const b of [vendorBox, modelBox]) b.disabled = true;
   const picked = tune?.models?.find(x => x.agent === want.agent && x.model === want.model);
   const lbl = picked ? `${want.agent !== tune?.agent ? `${picked.group} ` : ''}${picked.name}${want.effort ? ` · ${EFFORT[want.effort] || want.effort}` : ''}` : (want.model || want.agent || '');
-  const busy = phase === 'run' || phase === 'ask';
+  const busy = want.agent !== tune?.agent && (phase === 'run' || phase === 'ask');   // 同一个 Agent 的先当马上换，要等的话那边会说
   localSwitching = { label: lbl, state: busy ? 'wait' : 'switching', reason: busy ? 'run' : '' };
   showSwitching();
   // 切换模型/厂商时先展示缓存的余额，绝不清空导致用量圆环闪没
@@ -2869,6 +2993,8 @@ function openModelDialog(anchorBtn) {
   pop.classList.add('mpicker');
   pop.setAttribute('aria-label', '选择模型');
   dialogTouched = false;
+  // 聊起来以后第一次点开：说清换一家不会从头来
+  const firstLook = talked() && (() => { try { const seen = localStorage.getItem('catbox.tip.switch'); localStorage.setItem('catbox.tip.switch', '1'); return !seen; } catch { return false; } })();
   dialogDraft = freshDraft();
 
   // 要各家的余额；读过的在后台刷新，不挡弹窗打开
@@ -2896,6 +3022,8 @@ function openModelDialog(anchorBtn) {
     const extra = [];
     const imgOpts = tune.image?.options || [];
     if (!drawBox.hidden && imgOpts.length) {
+      const goes = !dialogDraft.imagePicked && tune.image?.follow?.[dialogDraft.agent];
+      if (goes) dialogDraft.image = goes;
       const matchedOpt = imgOpts.find(o => (o.key || o.agent) === dialogDraft.image || o.agent === imgAgentOf(dialogDraft.image));
       const curOpt = matchedOpt || imgOpts[0];
       const dImgAg = matchedOpt ? matchedOpt.agent : '';
@@ -2915,7 +3043,7 @@ function openModelDialog(anchorBtn) {
         if (rs.length) { const rb = el('span', 'irings'); rb.append(...rs); b.append(rb); }
         b.onclick = () => {
           if (dImgAg === o.agent) return;
-          dialogDraft.image = k;
+          dialogDraft.image = k; dialogDraft.imagePicked = true;
           dialogTouched = true;
           render();
         };
@@ -2940,7 +3068,7 @@ function openModelDialog(anchorBtn) {
 
     // 底部确认栏：无缝切换，不暴露底层交接细节
     const chatChanged = dialogDraft.agent !== tune.agent || dialogDraft.model !== tune.model || dialogDraft.effort !== (tune.effort || '');
-    const imageChanged = !drawBox.hidden && drawBox.options.length > 0 && !!dialogDraft.image && dialogDraft.image !== drawBox.value;
+    const imageChanged = !drawBox.hidden && drawBox.options.length > 0 && !!dialogDraft.image && dialogDraft.image !== drawBox.value && (dialogDraft.imagePicked || !tune.image?.follow?.[dialogDraft.agent]);
     const changed = chatChanged || imageChanged;
     const foot = el('div', 'mp-foot');
     const acts = el('div', 'mp-acts');
@@ -2957,6 +3085,7 @@ function openModelDialog(anchorBtn) {
       if (chatChanged) choose(want);
     };
     acts.append(cancel, ok);
+    if (firstLook) foot.append(el('p', 'mp-tip', '换一家会接着刚才的进度，不用重说'));
     foot.append(acts);
 
     const body = el('div', 'mp-body');
@@ -3061,7 +3190,7 @@ function drawPics() {
   pics.replaceChildren(...attached.map(a => {
     const isImg = a.kind === 'image' && a.url;
     const box = el('div', isImg ? 'pic' : 'pic doc'); box.title = a.name || '';
-    if (!a.file && !a.bad) { box.dataset.wait = '1'; box.append(el('span', 'up', a.up ? `${a.up}%` : '')); a.box = box; }
+    if (!a.file && !a.bad) { box.dataset.wait = '1'; const up = el('span', 'up', a.up ? `${a.up}%` : ''); if (!a.up) up.append(el('i', 'cb-loading inline')); box.append(up); a.box = box; }
     if (a.bad) {
       box.dataset.bad = '1';
       if (a.src) {
@@ -3297,7 +3426,7 @@ function voiceBusy(on, failed = false) {
 }
 // 开麦克风：刚被别的占着、上一次还没放干净的，隔一下再试一次。只用电脑上的语音识别，开不了就说原因，不换成手机系统的语音输入
 async function openMic() {
-  const ask = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false } });
+  const audio = { echoCancellation: false }, ask = () => (window.catboxListen ? window.catboxListen(audio) : navigator.mediaDevices.getUserMedia({ audio }));   // 手机上优先蓝牙耳机（web/headset.js）
   try { return await ask(); } catch (e) {
     // App 里被拒：问系统到底给没给权限（没给会当场弹授权窗口），给了就再开一次
     if (e?.name === 'NotAllowedError') {
@@ -3491,9 +3620,9 @@ micBtn.onclick = async () => {
     return;
   }
   try {
-    micStarting = true;
+    micStarting = true; micBtn.dataset.open = '1';   // 连蓝牙耳机要一两秒
     // 关闭回声消除：单向录音转文字不需要 AEC，否则 Android WebView 会切进 MODE_IN_COMMUNICATION（通话模式），导致压低媒体音量且按音量键变成调通话音量
-    try { recStream = await openMic(); } finally { micStarting = false; }
+    try { recStream = await openMic(); } finally { micStarting = false; delete micBtn.dataset.open; }
     // 字接在光标处；上一次没转成的留在它原来的位置，这次一起再转
     followEdits();
     for (const m of voiceSegs) m.at ??= voiceAt;

@@ -450,7 +450,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       const realDir = await realpath(dir).catch(() => dir);
       const text = await readFile(path.join(realDir, file), 'utf8').catch(() => '');
       if (!text.trim()) continue;
-      return { file, dir: realDir, text, hasZh, hasEn, lang: pickZh ? 'zh' : 'en' };
+      return { file, dir: realDir, text, hash: etagOf(text), hasZh, hasEn, lang: pickZh ? 'zh' : 'en' };
     }
     return null;
   }
@@ -472,11 +472,13 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     if (!cur) throw new Error('没有这份说明');
     return cur;
   }
-  async function saveReadme(id, { repo = '', lang = 'zh', text = '' } = {}) {
+  // baseHash：动笔时那份的 hash；这期间别处改过的不盖掉。不带的（旧页面）照存
+  async function saveReadme(id, { repo = '', lang = 'zh', text = '', baseHash = '' } = {}) {
     const content = String(text ?? '');
     if (!content.trim()) throw new Error('内容不能为空');
     if (Buffer.byteLength(content, 'utf8') > 512 * 1024) throw new Error('文档太大');
     const cur = await readReadme({ id, repo, lang });
+    if (baseHash && baseHash !== cur.hash) throw Object.assign(new Error('这份说明刚在别处改过，没存。你改的还在：先复制，点取消看新的再改'), { status: 409 });
     const target = path.join(cur.dir, cur.file);
     await writeFile(target, content, 'utf8');
     return await readReadme({ id, repo, lang: cur.lang });
@@ -636,9 +638,9 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       if (process.env.CATBOX_STAGING) { send(403, { error: '试用版不改说明' }); return true; }
       try {
         const j = (await body()) || {};
-        const readme = await saveReadme(String(j.id || 'catbox'), { repo: String(j.repo || ''), lang: j.lang === 'en' ? 'en' : 'zh', text: j.text });
+        const readme = await saveReadme(String(j.id || 'catbox'), { repo: String(j.repo || ''), lang: j.lang === 'en' ? 'en' : 'zh', text: j.text, baseHash: String(j.baseHash || '') });
         send(200, { ok: true, readme });
-      } catch (e) { send(400, { error: String(e.message || e) }); }
+      } catch (e) { send(e.status || 400, { error: String(e.message || e) }); }
       return true;
     }
     if (req.method === 'GET' && p === '/api/about/asset') {

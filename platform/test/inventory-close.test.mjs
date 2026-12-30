@@ -33,7 +33,7 @@ test('存储扫描：close() 后正在跑的项目命令被收掉、扫描马上
     // 等它退出（条件）；5 秒还在就是没收掉
     for (const end = Date.now() + 5000; alive && Date.now() < end;) { try { process.kill(pid, 0); await new Promise(r => setTimeout(r, 20)); } catch { alive = false; } }
     assert.equal(alive, false, '项目的 inventory 命令被收掉了');
-  } finally { inv.close(); await rm(top, { recursive: true, force: true }); }
+  } finally { inv.close(); await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('主服务关闭时停下存储扫描', async () => {
@@ -60,6 +60,6 @@ test('存储扫描失败时不发 onChange 事件，避免只读接口触发刷�
     assert.equal(changes, 0, '失败的扫描不应触发 onChange');
   } finally {
     inv.close();
-    await rm(top, { recursive: true, force: true });
+    await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

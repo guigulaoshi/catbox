@@ -31,7 +31,7 @@ test('stale：代码比在跑的服务新才要重启对话服务；测试、外
   try {
     for (const d of ['lib', 'test', 'app', 'node_modules/x', 'run']) await mkdir(path.join(d === 'run' ? home : plat, d), { recursive: true });
     const old = new Date(Date.now() - 60_000), now = new Date();
-    for (const f of ['lib/a.mjs', 'server.mjs']) { await writeFile(path.join(plat, f), ''); await utimes(path.join(plat, f), old, old); }
+    for (const f of ['lib/a.mjs', 'server.mjs']) { await writeFile(path.join(plat, f), f === 'server.mjs' ? "import './lib/a.mjs';" : ''); await utimes(path.join(plat, f), old, old); }
     assert.equal(stale({ plat, home }), true, '没起过：算旧');
     for (const s of ['main', 'chat']) await writeFile(path.join(home, 'run', `${s}.started`), '');
     assert.equal(stale({ plat, home }), false, '代码都比起服务早');

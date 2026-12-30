@@ -1,9 +1,10 @@
 // 功能包的服务端：没开零负担、各跑各的进程、坏了只坏自己、只能写自己的目录、后台任务打开才登记关掉就撤、包没了自动撤、关了数据留着
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { renameRetry } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,4 +136,111 @@ test('后台任务：确认了才登记进平台定时；用户改的不覆盖�
       await solo.list(); assert.equal(await readFile(path.join(soloRan, 'ran'), 'utf8'), 'x');
     } finally { solo.close(); }
   } finally { c.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+const until = async (ok, what) => { for (let i = 0; i < 400; i++) { const v = await ok(); if (v) return v; await new Promise(r => setTimeout(r, 25)); } assert.fail(`等不到：${what}`); };
+// 假的平台：定时存在内存里；refuse(任务) 返回真的那条存不上
+function fakePlatform(chat, refuse = () => false) {
+  const tasks = new Map(), calls = [], say = (o, status = 200) => new Response(JSON.stringify(o), { status });
+  const fetchImpl = async (u, o) => {
+    const p = new URL(u).pathname, b = o.body && JSON.parse(o.body);
+    if (b) calls.push([p.split('/').at(-1), b.task?.id || b.id]);
+    if (p === '/api/tree') return say({ nodes: [{ id: 'board', dir: chat }] });
+    if (p === '/api/schedules') return say({ tasks: [...tasks.values()] });
+    if (p === '/api/schedules/save') { if (refuse(b.task)) return say({ error: '忙' }, 500); tasks.set(b.task.id, { ...b.task, owner: 'board' }); return say({}); }
+    if (p === '/api/schedules/remove') { tasks.delete(b.id); return say({}); }
+    return say({}, 404);
+  };
+  return { tasks, calls, fetchImpl };
+}
+
+test('模板服务被强行收掉（来不及收尾）：功能包起的服务、死循环的功能包都跟着没', { timeout: 60000 }, async () => {
+  const top = await realpath(await mkdtemp(path.join(tmpdir(), 'packs-kill-'))), dir = path.join(top, 'shipped'), file = path.join(top, 'cards.json'), data = id => path.join(top, 'packs', 'stats', id, 'pid'), pids = [];
+  await pack(dir, 'loop', { api: 'import { writeFileSync } from "node:fs"; import path from "node:path"; export function handle(req, ctx) { writeFileSync(path.join(ctx.dataDir, "pid"), String(process.pid)); for (;;); }' });
+  await pack(dir, 'svc', { card: { service: ['node', 'serve.mjs'] }, api: 'export async function handle(req, ctx) { await ctx.service(); return {}; }' });
+  await writeFile(path.join(dir, 'svc', 'serve.mjs'), 'import http from "node:http"; import { writeFileSync } from "node:fs"; import path from "node:path"; http.createServer((q, r) => r.end("ok")).listen(process.env.PORT, "127.0.0.1", () => writeFileSync(path.join(process.env.DATA_DIR, "pid"), String(process.pid)));');
+  await writeFile(file, JSON.stringify({ stats: { on: { loop: true, svc: true } } }));
+  const host = spawn(process.execPath, ['--input-type=module', '-e', `const { createCards } = await import(${JSON.stringify(new URL('../lib/cards.mjs', import.meta.url).href)}); const c = createCards({ dir: ${JSON.stringify(dir)}, file: ${JSON.stringify(file)}, page: 'stats' }); c.call('loop', {}); c.call('svc', {}); setInterval(() => {}, 1000);`], { stdio: 'ignore' });
+  try {
+    for (const id of ['loop', 'svc']) pids.push(Number(await until(() => readFile(data(id), 'utf8').catch(() => ''), `${id} 起来`)));
+    assert.ok(pids.every(alive));
+    host.kill('SIGKILL');
+    assert.deepEqual(await Promise.all(pids.map(gone)), [true, true], '死循环的、常驻服务都收掉');
+  } finally { host.kill('SIGKILL'); for (const p of pids) if (alive(p)) process.kill(p, 'SIGKILL'); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('几个后台任务只登记成一半：不算打开，已经登记的那条也撤掉；当时撤不掉的下次再撤', async () => {
+  const top = await realpath(await mkdtemp(path.join(tmpdir(), 'packs-half-'))), chat = path.join(top, 'chat'), dir = path.join(top, 'shipped'), file = path.join(chat, '.catbox', 'cards.json');
+  try {
+    await mkdir(chat, { recursive: true });
+    await pack(dir, 'two', { card: { tasks: [{ ...task, id: 'a', prompt: 'x' }, { ...task, id: 'b', prompt: 'y' }] } });
+    let bad = true, down = false;
+    const p = fakePlatform(chat, t => bad && t.id.endsWith('.b')), make = () => createCards({ dir, file, page: 'stats', chat, log: () => {}, fetchImpl: (u, o) => { if (down && u.endsWith('/remove')) throw new Error('断了'); return p.fetchImpl(u, o); } });
+    assert.equal((await make().handle('POST', { on: { two: true }, confirm: ['two'] })).status, 502);
+    assert.deepEqual(p.calls.map(x => x[0]), ['save', 'save', 'remove']);
+    assert.deepEqual([...p.tasks.keys()], [], '登记成的那条撤了，不留着白花 AI 额度');
+    down = true;
+    assert.equal((await make().handle('POST', { on: { two: true }, confirm: ['two'] })).status, 502);
+    assert.deepEqual([...p.tasks.keys()], ['pack.stats.two.a']);
+    down = false; await make().sync();
+    assert.deepEqual([...p.tasks.keys()], [], '服务下次起来对账时撤');
+    bad = false; const last = make(); await last.save({ on: { two: true }, confirm: ['two'] }); await last.sync();   // 等存完后台那次对账也做完
+    assert.deepEqual([...p.tasks.keys()], ['pack.stats.two.a', 'pack.stats.two.b']);
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('后台任务正在别的进程里跑：关掉就停；删数据等它停了再删，不会又写回来', { timeout: 60000 }, async () => {
+  const top = await realpath(await mkdtemp(path.join(tmpdir(), 'packs-wipe-'))), dir = path.join(top, 'shipped'), file = path.join(top, 'cards.json'), data = path.join(top, 'packs', 'stats', 'busy');
+  await pack(dir, 'busy', { card: { tasks: [task] }, api: 'import { mkdirSync, writeFileSync } from "node:fs"; import path from "node:path"; export const tasks = { night: async ctx => { for (;;) { mkdirSync(ctx.dataDir, { recursive: true }); writeFileSync(path.join(ctx.dataDir, "n"), "1"); await new Promise(r => setTimeout(r, 10)); } } };' });
+  await writeFile(file, JSON.stringify({ stats: { on: { busy: true } } }));
+  // 两份各管各的进程，跟平台定时另起一个进程跑是一回事
+  const make = () => createCards({ dir, file, page: 'stats', log: () => {} }), timer = make(), page = make();
+  try {
+    let ended = null;
+    void timer.run('busy', 'night').then(() => { ended = '跑完了'; }, e => { ended = e.status; });
+    await until(() => existsSync(path.join(data, 'n')), '任务在写');
+    await page.save({ on: { busy: false } });
+    assert.equal((await page.handle('POST', { wipe: 'busy' })).status, 200);
+    await until(() => ended, '关了就停'); assert.equal(ended, 503);
+    assert.equal(existsSync(data), false, '删干净了，没再写回来');
+  } finally { timer.close(); page.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('对话移动以后：本机写的包定时还在、照样跑；早先存的绝对路径也认；平台自己撤的包回来了重新登记，用户删的不登记', { timeout: 60000 }, async () => {
+  const top = await realpath(await mkdtemp(path.join(tmpdir(), 'packs-move-'))), home = path.join(top, 'home'), dir = path.join(top, 'shipped'), old = path.join(top, '旧处'), chat = path.join(top, '新处');
+  const api = `import { writeFileSync } from "node:fs"; import path from "node:path"; export const tasks = { night: ctx => { writeFileSync(path.join(ctx.dataDir, "ran"), "x"); return "算好了"; } };`;
+  await mkdir(home, { recursive: true }); await mkdir(path.join(old, '.catbox'), { recursive: true });
+  await writeFile(path.join(old, '.catbox', 'chat.json'), JSON.stringify({ id: 'board', name: '看板' })); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'board', dir: old }]));
+  await pack(dir, 'ship', { card: { tasks: [{ ...task, id: 'keep' }, { ...task, id: 'drop' }] }, api }); await pack(path.join(old, '.catbox', 'my-packs', 'stats'), 'my-a', { card: { tasks: [task] }, api });
+  const open = async () => { const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } }); await new Promise(r => box.server.listen(0, '127.0.0.1', r)); return box; };
+  let box = await open(); const url = () => `http://127.0.0.1:${box.server.address().port}`, close = () => { box.server.closeAllConnections?.(); return new Promise(r => box.server.close(r)); };
+  const make = at => createCards({ dir, file: path.join(at, '.catbox', 'cards.json'), page: 'stats', chat: at, platform: url(), log: () => {} });
+  const sched = async (at = chat) => JSON.parse(await readFile(path.join(at, '.catbox', 'schedules.json'), 'utf8')), post = (p, b) => fetch(`${url()}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(b) });
+  const mine = 'pack.stats.my-a.night', keep = 'pack.stats.ship.keep', drop = 'pack.stats.ship.drop';
+  try {
+    await make(old).save({ on: { 'my-a': true, ship: true }, confirm: ['my-a', 'ship'] });
+    const row = (await sched(old)).find(t => t.id === mine);
+    assert.equal(row.pack, '.catbox/my-packs/stats/my-a');
+    assert.equal((await (await fetch(`${url()}/api/schedules?id=board`)).json()).tasks.find(t => t.id === mine).pack, row.pack, '列表带着 pack，撤销时才交得回来');
+    await close(); await renameRetry(old, chat); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'board', dir: chat }])); box = await open();
+    await box.schedules.tick();
+    assert.ok((await sched()).some(t => t.id === mine), '搬走以后还在');
+    const [sh, ...flags] = shellArgv();
+    const out = await new Promise(ok => execFile(sh, [...flags, row.command], { cwd: chat, env: { ...process.env, CATBOX_API: url() } }, (e, o, x) => ok(`${o}${x}`)));
+    assert.match(out, /^算好了/, '不等模板服务重启也照样跑'); assert.ok(existsSync(path.join(chat, '.catbox', 'packs', 'stats', 'my-a', 'ran')));
+    // 早先存的是旧目录的绝对路径
+    await writeFile(path.join(chat, '.catbox', 'schedules.json'), JSON.stringify((await sched()).map(t => (t.id === mine ? { ...t, pack: path.join(old, '.catbox', 'my-packs', 'stats', 'my-a') } : t))));
+    await box.schedules.tick();
+    assert.ok((await sched()).some(t => t.id === mine), '绝对路径按现在的目录找');
+    // 用户删一条、暂停一条；包没了，平台把剩下的撤了
+    await post('/api/schedules/remove', { owner: 'board', id: drop }); await post('/api/schedules/toggle', { owner: 'board', id: keep, off: true });
+    await renameRetry(path.join(dir, 'ship'), path.join(top, 'away')); await box.schedules.tick();
+    assert.deepEqual((await sched()).map(t => t.id), [mine]);
+    // 包回来了、模板服务重新起来（头一次取清单时对账）
+    await renameRetry(path.join(top, 'away'), path.join(dir, 'ship')); await make(chat).list();
+    await until(async () => (await sched()).length > 1, '重新登记');
+    assert.deepEqual((await sched()).map(t => [t.id, !!t.off]), [[mine, false], [keep, true]], '平台撤的回来了、还暂停着；用户删的不回来');
+    await box.schedules.tick(); assert.equal((await sched()).length, 2);
+    assert.deepEqual((await (await fetch(`${url()}/api/schedules?id=board`)).json()).withdrawn, []);
+  } finally { await close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

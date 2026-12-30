@@ -7,10 +7,10 @@ export const EMPTY_JOB = { running: false, at: 0, ok: null };
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 export const jobCommand = argv => argv.map(quote).join(' ');
 
-export function createButtonJobs({ runs, tree, chat, alerts, activity = null, onChange = () => {}, file = '', every = 1000 }) {
+export function createButtonJobs({ runs, tree, chat, alerts, activity = null, onChange = () => {}, file = '', every = 1000, io = { read: readJson, write: writeJson } }) {
   const states = new Map();
   let line = Promise.resolve();
-  const save = change => (line = line.then(async () => { if (!file) return; const book = await readJson(file, {}); change(book); await writeJson(file, book); }).catch(e => console.error(`平台任务记录：${e.message}`)));
+  const save = change => (line = line.then(async () => { if (!file) return; const book = await io.read(file, {}); change(book); await io.write(file, book); }).catch(e => console.error(`平台任务记录：${e.message}`)));
   const state = key => states.get(key) || EMPTY_JOB;
   const active = group => [...states.values()].some(job => job.group === group && job.running);
 
@@ -120,7 +120,7 @@ export function createButtonJobs({ runs, tree, chat, alerts, activity = null, on
   // 主服务起来时：把重启前还在跑的接回来。specOf(key) 给这一类任务怎么看进度、怎么说错、做完干什么
   async function resume(specOf) {
     if (!file) return;
-    for (const [key, was] of Object.entries(await readJson(file, {}))) {
+    for (const [key, was] of Object.entries(await io.read(file, {}))) {
       const spec = await specOf(key);
       const got = spec && await start(key, { ...spec, chatId: was.chat, title: was.title, group: was.group }, was);
       if (!got?.ok) await save(book => { delete book[key]; });

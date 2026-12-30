@@ -210,6 +210,26 @@ export function killTree(pid, signal = 'SIGTERM') {
 // 这一整棵还有没有活着的（killTree 收的那些）：外层 shell 先走了、里面的还在收尾也算活着
 export const treeAlive = pid => { if (!IS_WIN) { try { process.kill(-pid, 0); return true; } catch (e) { if (e.code === 'EPERM') return true; } } return alive(pid); };
 
+// Windows 上收干净一整棵：照进程表定名单，只收名单上的（不用 /T：它连带收掉的那些不在名单上，它们刚起的子进程就认不出来了）；
+// 收完再对一遍，上级是刚收掉的、名单定完才冒出来的接着收，找不到为止。一开始就在、又不在名单上的一律不碰。
+// 回一共收了哪些进程号。别的系统按进程组收，用 killTree 就够
+export async function endTreeWin(pid, { rows = processRows, taskkill = (pids, tree = false) => new Promise(r => execFile('taskkill', [...pids.flatMap(p => ['/PID', String(p)]), ...(tree ? ['/T'] : []), '/F'], { windowsHide: true }, () => r())) } = {}) {
+  const root = Number(pid), ended = new Set(), first = await rows();
+  // 进程表没拿到（总该有自己这一个）：不知道底下有谁，交给系统连带收
+  if (!first.length) { await taskkill([root], true); return [root]; }
+  const others = new Set(first.map(r => r.pid)), mine = p => p > 1 && p !== process.pid;
+  let todo = [root, ...descendants(first, root)].filter(mine);
+  for (const p of todo) others.delete(p);
+  for (let round = 0; todo.length && round < 8; round++) {
+    for (const p of todo) ended.add(p);
+    await taskkill(todo);
+    const table = await rows(), live = new Set(table.map(r => r.pid));
+    const left = table.filter(r => ended.has(r.ppid) && !live.has(r.ppid) && !others.has(r.pid)).map(r => r.pid);
+    todo = [...new Set(left.flatMap(p => [p, ...descendants(table, p)]))].filter(p => mine(p) && !others.has(p));
+  }
+  return [...ended];
+}
+
 // 在这个端口上听的进程号
 export function portPids(port) {
   return new Promise(resolve => {
@@ -293,9 +313,14 @@ export function ancestors(rows, pid) {
   for (let p = by.get(by.get(pid)?.ppid); p && p.pid > 1 && !seen.has(p.pid); p = by.get(p.ppid)) { seen.add(p.pid); out.push(p.pid); }
   return out;
 }
+// 比「上级」还早起的不是它的子进程：真上级早没了，进程号给别人用了（etime 精确到秒，差一秒内当同时）
 export function descendants(rows, pid) {
-  const kids = new Map(), seen = new Set([pid]), out = [];
-  for (const r of rows) { if (!kids.has(r.ppid)) kids.set(r.ppid, []); kids.get(r.ppid).push(r.pid); }
+  const kids = new Map(), up = new Map(rows.map(r => [r.pid, etimeMs(r.etime)])), seen = new Set([pid]), out = [];
+  for (const r of rows) {
+    const own = etimeMs(r.etime), parent = up.get(r.ppid) ?? -1;
+    if (own >= 0 && parent >= 0 && own > parent + 1000) continue;
+    if (!kids.has(r.ppid)) kids.set(r.ppid, []); kids.get(r.ppid).push(r.pid);
+  }
   for (const todo = [pid]; todo.length;) for (const k of kids.get(todo.pop()) || []) if (!seen.has(k)) { seen.add(k); out.push(k); todo.push(k); }
   return out;
 }
@@ -528,12 +553,20 @@ export function parseMacProxy(text = '') {
   return { http, https, socks, exceptions };
 }
 
+// 例外里的网段通配（192.168.*）没有哪家直接认：换成网段（curl、Go 认）和起止地址（Node 的 http 认）；Node 的 fetch 两种都不认，走代理时由代理软件自己放行
+const ipWild = raw => {
+  const seg = raw.match(/^(\d{1,3}(?:\.\d{1,3}){0,2})(?:\.\*)+$/)?.[1].split('.');
+  if (!seg || seg.some(x => Number(x) > 255)) return [raw];
+  const fill = x => [...seg, ...Array(4 - seg.length).fill(x)].join('.');
+  return [`${fill(0)}/${seg.length * 8}`, `${fill(0)}-${fill(255)}`];
+};
+
 export function parseWinProxy(text = '') {
   const s = String(text || '');
-  const enable = /^\s*ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/im.exec(s);
+  const enable = /^\s*ProxyEnable\s+REG_DWORD[ \t]+0x([0-9a-f]+)/im.exec(s);
   if (!enable || parseInt(enable[1], 16) !== 1) return { http: '', https: '', socks: '', exceptions: [] };
-  const srv = (/^\s*ProxyServer\s+REG_SZ\s+(.+)$/im.exec(s)?.[1] || '').trim();
-  const over = (/^\s*ProxyOverride\s+REG_SZ\s+(.+)$/im.exec(s)?.[1] || '').trim();
+  const srv = (/^\s*ProxyServer[ \t]+REG_SZ[ \t]+(.+)$/im.exec(s)?.[1] || '').trim();
+  const over = (/^\s*ProxyOverride[ \t]+REG_SZ[ \t]+(.+)$/im.exec(s)?.[1] || '').trim();
   let http = '', https = '', socks = '';
   if (srv.includes('=')) {
     for (const part of srv.split(';')) {
@@ -552,7 +585,7 @@ export function parseWinProxy(text = '') {
   const exceptions = [];
   for (const raw of over.split(';').map(x => x.trim()).filter(Boolean)) {
     if (raw.toLowerCase() === '<local>') exceptions.push('localhost', '127.0.0.1', '::1');
-    else exceptions.push(raw);
+    else exceptions.push(...ipWild(raw));
   }
   return { http, https, socks, exceptions };
 }
@@ -572,13 +605,19 @@ export function systemProxy({ platform = process.platform, run } = {}) {
   return { http: '', https: '', socks: '', exceptions: [] };
 }
 
+const PROXY_MARK = 'CATBOX_PROXY_ADDED';   // 记着哪几个是这里加上的：{ 键: [原来的值, 加上的值] }
 export function withSystemProxy(env = process.env, { proxy } = {}) {
   const out = { ...env };
+  // 上次从系统读来加上的先去掉再重读：服务重启时环境是从旧服务继承的，不去掉的话系统代理关了、换了端口还一直用旧的。之后被改成别的值的不动
+  let last = null;
+  try { last = JSON.parse(out[PROXY_MARK] || 'null'); } catch { /* 记号坏了：当没有 */ }
+  delete out[PROXY_MARK];
+  for (const [k, [was, set]] of Object.entries(last || {})) if (out[k] === set) { if (was === null) delete out[k]; else out[k] = was; }
+  const before = { ...out };
   const p = proxy !== undefined ? proxy : systemProxy();
   const has = k => Boolean(out[k] || out[k.toLowerCase()]);
   if (!has('HTTP_PROXY') && p?.http) { out.HTTP_PROXY = p.http; out.http_proxy = p.http; }
-  const httpsVal = p?.https || p?.http || '';
-  if (!has('HTTPS_PROXY') && httpsVal) { out.HTTPS_PROXY = httpsVal; out.https_proxy = httpsVal; }
+  if (!has('HTTPS_PROXY') && p?.https) { out.HTTPS_PROXY = p.https; out.https_proxy = p.https; }
   if (!has('ALL_PROXY') && p?.socks) { out.ALL_PROXY = p.socks; out.all_proxy = p.socks; }
   if (has('HTTP_PROXY') || has('HTTPS_PROXY') || has('ALL_PROXY')) {
     const noProxy = mergeNoProxy(out.NO_PROXY || out.no_proxy || '', p?.exceptions || []);
@@ -586,5 +625,7 @@ export function withSystemProxy(env = process.env, { proxy } = {}) {
     out.no_proxy = noProxy;
     if (out.NODE_USE_ENV_PROXY === undefined) out.NODE_USE_ENV_PROXY = '1';
   }
+  const added = Object.fromEntries(Object.keys(out).filter(k => out[k] !== before[k]).map(k => [k, [before[k] ?? null, out[k]]]));
+  if (Object.keys(added).length) out[PROXY_MARK] = JSON.stringify(added);
   return out;
 }

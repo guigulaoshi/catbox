@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // 查一个模板的功能包是不是各自独立、删得干净（约定见 docs/cards.md）：
-//   node platform/bin/pack-check.mjs <模板>                 静态查：包里只引用自己的文件和 Node 自带的，别处不引用包里的文件
+//   node platform/bin/pack-check.mjs <模板>                 静态查：card.json 写全了、包里只引用自己的文件和 Node 自带的、别处不引用包里的文件
+//   node platform/bin/pack-check.mjs <本机写的包所在的目录>   同样静态查（对话的 .catbox/my-packs/<页>/）
 //   node platform/bin/pack-check.mjs <模板> -- <测试命令>    再逐个当它不存在，各跑一遍测试命令（在模板目录里跑，一次两个）
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCards } from '../lib/cards.mjs';
 import { spawnCommand } from '../lib/os.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const walk = (dir, keep) => readdirSync(dir, { withFileTypes: true }).flatMap(e => (/^(?:node_modules|\.git|\.local|vendor|dist)$/.test(e.name) ? [] : e.isDirectory() ? walk(path.join(dir, e.name), keep) : keep.test(e.name) ? [path.join(dir, e.name)] : []));
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\1/g;
-export const packDirs = template => { const f = path.join(template, 'template.json'); return existsSync(f) ? Object.values(JSON.parse(readFileSync(f, 'utf8')).cards || {}).map(d => path.join(template, d)) : []; };
+export const packDirs = template => { const f = path.join(template, 'template.json'); return existsSync(f) ? Object.values(JSON.parse(readFileSync(f, 'utf8')).cards || {}).map(d => path.join(template, d)) : existsSync(template) ? [template] : []; };
 export const packsOf = template => packDirs(template).flatMap(d => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory() && existsSync(path.join(d, e.name, 'card.json'))).map(e => path.join(d, e.name)) : []));
 
 export function independence(template) {
@@ -28,9 +30,9 @@ export function independence(template) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [name, dash, ...cmd] = process.argv.slice(2), template = path.join(root, 'templates', name || '');
-  if (!name || name.startsWith('-') || !existsSync(path.join(template, 'template.json'))) { console.log('用法：node platform/bin/pack-check.mjs <模板> [-- <测试命令>]'); process.exit(name === '--help' ? 0 : 2); }
-  const bad = independence(template);
+  const [name, dash, ...cmd] = process.argv.slice(2), shipped = path.join(root, 'templates', name || ''), local = !existsSync(path.join(shipped, 'template.json')), template = local ? path.resolve(name || '') : shipped;
+  if (!name || name.startsWith('-') || !existsSync(template)) { console.log('用法：node platform/bin/pack-check.mjs <模板或本机写的包所在的目录> [-- <测试命令>]'); process.exit(name === '--help' ? 0 : 2); }
+  const bad = [...(await Promise.all(packDirs(template).map(d => readCards(d, { local })))).flatMap(x => x.problems), ...independence(template)];
   for (const b of bad) console.log(`✖ ${b}`);
   const ids = packsOf(template).map(p => path.basename(p));
   let failed = bad.length;

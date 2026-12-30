@@ -352,7 +352,7 @@ test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展
     assert.match(shellCss, /\.home \.logo\s*\{[^}]*width:\s*24px;\s*height:\s*24px/, '顶栏猫窝图标应与一级项目同大（24px）');
     assert.match(shellHtml, /class="logo"[^>]*><img src="\/logo-box\.png"[^>]*><span class="lhead"><img src="\/logo-head\.png"/, '顶栏猫窝图标拆成箱子和猫头两层，悬停时猫头摇');
     assert.match(shellCss, /@media \(hover: hover\) and \(prefers-reduced-motion: no-preference\)\s*\{[^@]*\.home:not\([^)]*\):hover \.lhead img[^}]*animation: perk/, '悬停时猫抖一下（perk），只在能悬停、没开减少动态效果时');
-    assert.match(shellCss, /@media \(prefers-reduced-motion: no-preference\)\s*\{[^@]*\.home\.picked \.lhead img[^@]*\.node\[data-depth="0"\]\.picked \[data-motion="wobble"\][^@]*\[data-motion="bounce"\][^@]*\[data-motion="tilt"\]/, '点中一级那一行才按 iconMotion 动一遍，预设齐全');
+    assert.match(shellCss, /@media \(prefers-reduced-motion: no-preference\)\s*\{[^@]*\.home\.picked \.lhead img[^@]*\.node\[data-depth="0"\][^@{]*\.picked \[data-motion="wobble"\][^@]*\[data-motion="bounce"\][^@]*\[data-motion="tilt"\]/, '点中一级那一行才按 iconMotion 动一遍，预设齐全');
     assert.match(shellJs, /function treeIcon\(n, src\)[\s\S]*?dataset\.motion = [^;]*'wobble'[\s\S]*?'picon layers'/, '左栏图标默认 wobble，分层图标叠成几层');
     assert.match(shellCss, /\.node \.picon\s*\{[^}]*width:\s*24px;\s*height:\s*24px/, '左栏每一层的图标都和顶栏猫窝同大（24px）');
     assert.match(shellJs, /\/cat-default\.svg/, '未自定义图标的一级项目应默认显示空纸箱图标');
@@ -364,7 +364,7 @@ test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展
     assert.match(shellJs, /seenDone/, '点击查看已完成项目应记录已读并消掉黄点');
     assert.equal(tr.nodes.find(n => n.id === 'catbox')?.name, '猫窝', '顶部标题应为猫窝');
     assert.match(shellJs, /el\('img',\s*'picon'\)/, '左栏项目树应渲染项目图标');
-    assert.match(shellJs, /el\('img',\s*'hicon'\)/, '中栏对话顶栏应渲染当前项目图标');
+    assert.match(shellJs, /el\('span',\s*'hicon'\)/, '中栏对话顶栏应渲染当前项目图标');
     assert.match(shellCss, /\.bar h1 \.hicon/, '中栏对话顶栏图标应有尺寸样式');
     assert.match(skillsJs, /\/api\/skills\/about/, '简介页列出模板、页、下级模板和相关技能');
     assert.match(skillsJs, /l\.own \|\| id === 'catbox'/, '子项目的技能页只显示本级文档');

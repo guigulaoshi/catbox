@@ -73,7 +73,7 @@ async function alive({ port, token }) {
     return r.ok;
   } catch { return false; }
 }
-export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
+export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uidOf = null, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
   const voice = transcribe ? null : createVoiceTranscriber({ env: () => sessionEnv(process.env) });
   const doTranscribe = transcribe || voice.transcribe;
   await mkdir(runtimeDir, { recursive: true });
@@ -83,7 +83,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
   const token = /^[0-9a-f]{32,}$/.test(saved.token || '') ? saved.token : randomBytes(24).toString('hex');
   const sessions = new Map(), fails = new Map(), whys = new Map();   // whys：上一次没起来的原因
   // 对话（不是终端）的会话：见 platform/agent/host.mjs。一条要么是终端、要么是对话
-  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onLimit, stillWaiting, locationFor, refresh: id => resolve(id), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
+  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onLimit, stillWaiting, locationFor, uidOf, refresh: id => resolve(id).catch(() => null), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
   const ptyOpen = id => { const s = sessions.get(id); return !!s && !s.exited; };
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
@@ -187,7 +187,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
     const tooBig = async drain => { if (drain) { req.resume(); if (!req.readableEnded) await once(req, 'end').catch(() => {}); } throw Object.assign(new Error('文件太大（最多 2 GB）'), { status: 413 }); };
     // 一开头就说了有多大的：不收，当场回（页面上传前自己也会先挡）
     if (Number(req.headers['content-length'] || 0) > UPLOAD_MAX) await tooBig(false);
-    const dir = uploadDir(cwd, id) || path.join(runtimeDir, 'term-files');
+    const dir = await uploadDir(cwd, id) || path.join(runtimeDir, 'term-files');
     await mkdir(dir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
     // 名字太长的截主干、留扩展名；按字节截（Linux 一个文件名最多 255 字节，一个汉字 3 字节）
@@ -285,6 +285,14 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
         return send(200, { ok: true, ...agents.reloadAll({ agent: String(j.agent || ''), reason, tell }) });
       }
 
+      // 彻底删掉的对话：按对话存的几份记录一起删。只认口令，不认网页 Cookie
+      if (req.method === 'POST' && url.pathname === '/api/forget') {
+        if (!tokenOk(bearer)) return send(403, { error: '不行' });
+        const j = await readJsonBody(req, 1 << 20), list = v => (Array.isArray(v) ? v.map(String) : []);
+        agents.forgetChats({ ids: list(j.ids), uids: list(j.uids) });
+        return send(200, {});
+      }
+
       const id = url.searchParams.get('id') ?? '';
       if (!idOk(id)) return send(400, { error: '编号不对' });
       if (req.method === 'POST' && url.pathname === '/api/open') {
@@ -301,7 +309,8 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
         // 两分钟里起来就结束了三次：不再自己重开，页面上让人点「再试一次」（retry）
         if (size.retry) fails.delete(id);
         if ((fails.get(id) || []).filter(t => Date.now() - t < 120000).length >= 3) return send(503, { stuck: true, why: whys.get(id) || '' });
-        const where = await resolve(id);
+        let where;
+        try { where = await resolve(id); } catch (e) { if (!e?.main) throw e; return send(503, { main: true, error: e.message }); }
         if (!where) return send(404, { error: '清单里没有这一条' });
         // 这段对话刚刚还在 Claude 应用里聊着：同一段对话不能两边同时聊，等人点「接过来」（take）再接
         if (where.busy && !size.take) return send(409, { busy: true });
@@ -337,13 +346,14 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
         return send(200, { mode });
       }
       if (req.method === 'POST' && url.pathname === '/api/close') {
-        let clearCache = false, whenFree = false, whenIdle = false, dry = false, label = '';
-        try { const j = JSON.parse((await readBody(req, 2000)).toString() || '{}'); clearCache = !!j.clearCache; whenFree = !!j.whenFree; whenIdle = !!j.whenIdle; dry = !!j.dry; label = String(j.label || ''); } catch { /* 可选参数 */ }
+        let clearCache = false, whenFree = false, whenIdle = false, dry = false, archive = false, label = '';
+        try { const j = JSON.parse((await readBody(req, 2000)).toString() || '{}'); clearCache = !!j.clearCache; whenFree = !!j.whenFree; whenIdle = !!j.whenIdle; dry = !!j.dry; archive = !!j.archive; label = String(j.label || ''); } catch { /* 可选参数 */ }
         // 平台自己要收（换 Agent、换模型重开）：正在干活（whenIdle）或后台还等着东西就先不收，不打断当前对话和后台任务
         const reason = whenFree ? await agents.holdForBackground(id, { idle: whenIdle, label }) : false;
         if (reason) return send(200, { held: true, reason });
         if (dry) return send(200, { held: false });
-        close(id); agents.close(id, { clear: clearCache });
+        close(id); agents.close(id, { clear: clearCache, note: archive ? '归档时停下了，这一轮没做完' : '' });
+        if (archive) await agents.flush();   // 接着就要挪走对话目录：先等最后几条记进档案
         if (clearCache) await agents.clearCache(id);
         return send(200, {});
       }

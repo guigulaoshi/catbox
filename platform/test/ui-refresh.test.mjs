@@ -31,7 +31,7 @@ for (const [name, btn, viewport] of [['手机', '#mtop-refresh', { width: 390, h
       const look = () => page.$eval(btn, b => [b.classList.contains('spin'), b.getAttribute('aria-busy'), getComputedStyle(b.querySelector('.reficon')).animationName]);
       // 点下去的同一拍里就在转
       assert.equal(await page.$eval(btn, b => { b.click(); return b.classList.contains('spin'); }), true);
-      assert.deepEqual(await look(), [true, 'true', 'mspin']);
+      assert.deepEqual(await look(), [true, 'true', 'cb-spin']);
       while (!held.length) await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
       await page.click(btn); await page.click(btn);
       // 过了最短的半秒，内容没回来就还在转

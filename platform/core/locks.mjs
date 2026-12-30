@@ -194,6 +194,13 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
     if (settle() || touched) changed();
     return { ok: true };
   }
+  // 对话换了编号：占着的、排队的跟着改
+  function remap(map) {
+    const all = new Set([...holders.values(), ...queue].flatMap(e => [e, ...Object.values(e.under || {})]));
+    let hit = false;
+    for (const e of all) if (map[e.chat]) { e.chat = map[e.chat]; hit = true; }
+    if (hit) changed();
+  }
   function list() {
     const all = new Set(holders.keys());
     for (const e of queue) for (const n of e.names) all.add(n);
@@ -230,5 +237,5 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
     if (req.method === 'POST' && url.pathname === '/api/locks/give') return answer(async () => give(await body()));
     return false;
   }
-  return { take, give, list, waits, tick, close, handle };
+  return { take, give, list, waits, remap, tick, close, handle };
 }

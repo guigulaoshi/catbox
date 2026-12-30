@@ -976,3 +976,26 @@ test('快捷回复：提问行/收尾行括号尾注式推荐标记（中英文�
   // 反例：无选项普通文本含推荐编号不误出快捷回复
   assert.deepEqual(quickRepliesFor('今天整理了资料（推荐 1 条路线）。'), []);
 });
+
+test('快捷回复：题目分了几节、每节前有小标题和说明，题号接着排的几节一起给；题号不接着的、前面只是交代事情的不带上', () => {
+  const part = (head, qs) => `**${head}**\n\n先说说现在的样子。\n\n- **已经能用**：甲、乙。\n- **还没做**：丙。\n\n${qs.map(([n, q]) => `${n}. ${q}？\n   - A. 先不做（推荐）：省事。\n   - B. 做：要多花时间。`).join('\n\n')}`;
+  const pick = text => quickRepliesFor(text).map(g => [g.key, g.title, g.options.map(o => `${o.send}${o.rec ? '*' : ''}`)]);
+  const tail = '\n\n都按推荐就回「1A 2A 3A」。这次只整理了文档。';
+  const got = pick(`${part('一、第一块', [[1, '要不要加甲'], [2, '要不要加乙']])}\n\n${part('二、第二块', [[3, '丙做到哪一步']])}${tail}`);
+  assert.deepEqual(got.map(g => g[0]), ['1', '2', '3']);
+  assert.deepEqual(got.map(g => g[2].length), [2, 2, 2]); assert.ok(got.every(g => g[2][0].endsWith('*')));
+  assert.deepEqual(pick(`${part('旧的', [[1, '上次那题']])}\n\n${part('新的', [[1, '这次这题']])}`).map(g => g[1]), ['这次这题']);
+  assert.deepEqual(pick(`改了两处：\n\n1. 修了甲。\n2. 修了乙。\n\n还测过了。\n\n${part('要定的', [[3, '丙做不做']])}`).map(g => g[0]), ['3']);
+});
+
+test('快捷回复：「A.（推荐）…」编号和推荐之间没空格也认，后面再跟一句话也出', () => {
+  const list = '**旧的那份怎么处理？**\n\n- A.（推荐）留着。能正常用，放进下一版就行\n- B. 撤掉，等做好一起发\n', want = [['', ['选 A：留着。能正常用，放进下一版就行*', '选 B：撤掉，等做好一起发']]];
+  for (const text of [list, `${list}\n不管选哪个，我都记下了：做好之前不再动它。`, list.replaceAll('- ', '').replace('A.', '1.').replace('B.', '2.')]) assert.deepEqual(show(quickRepliesFor(text)).map(([t, o]) => [t, o.map(x => x.replace('选 1', '选 A').replace('选 2', '选 B'))]), want, text);
+});
+
+test('快捷回复：推荐写在破折号后面、加粗的，选项名照样完整', () => {
+  for (const [mark, tail] of [['— **recommended**', 'Which dinner would you like?'], ['- 推荐', '晚饭吃哪个？'], ['**推荐**', '晚饭吃哪个？'], ['—— 推荐', '晚饭吃哪个？']]) {
+    assert.deepEqual(show(quickRepliesFor(`${tail}\n\n1. 番茄鸡肉饭 ${mark}\n2. 番茄蛋炒饭\n3. 鸡汤`)), [['', ['选 1：番茄鸡肉饭*', '选 2：番茄蛋炒饭', '选 3：鸡汤']]], mark);
+  }
+  assert.ok(!quickRepliesFor('晚饭吃哪个？\n\n1. 方案甲 — 不推荐\n2. 方案乙').some(g => g.options.some(o => o.rec)), '不推荐的不算推荐');
+});

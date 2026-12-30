@@ -6,15 +6,15 @@
 
 - 核心那批（`test/*.test.mjs`）按上次各文件的耗时从长到短排着跑，一次 `node --test` 一起跑、整轮共用一个无头浏览器（`CATBOX_PW_WS`），不带覆盖率。跑完再跑这次改动碰到的推送档测试（跑到过改动的那几行的，对照表 `test-touch.json` 由推送档记），这部分不计时。
 - 超时看最近三次机器不忙时跑的中位数：开跑时一分钟负载不超过 CPU 数，别的对话也在跑东西时不算。
-- 模板的提交档是 `template.json` 的 `test.command`（`node bin/test.mjs --template <模板>`）。
+- 模板的提交档是 `template.json` 的 `test.command`（`node bin/test.mjs --template <模板>`）。只跑模板的某几份时在后面跟绝对路径；直接 `node --test` 的环境（临时目录这些）跟推送档不一样，过了不算数。
 - 工作树里半路跑的不直接写进 `main` 的柱状图：失败的不记，通过的先暂存到 `dev-tests-pending.json`（连同分支改动的补丁指纹），合回 `main` 后才入主记录。
-- `worktree-done.mjs` 合回前按改动范围自动跑：改了 `core/test-plan.mjs` 的 `PLATFORM_COVER`（`platform/`、`skills/`、`.githooks/`、根上的 `AGENTS.md`、`DESIGN.md`）跑平台的，改了哪个配了 `test` 的模板跑哪个的；改到它提交档不含的测试文件也先跑一遍；这份改动已经全过的不重跑，无冲突 `git rebase main` 后也不重跑；没过不合。
+- `worktree-done.mjs` 合回前按改动范围自动跑：改了 `core/test-plan.mjs` 的 `PLATFORM_COVER`（`platform/`、`skills/`、`.githooks/`、根上的 `AGENTS.md`、`DESIGN.md`）跑平台的，改了哪个配了 `test` 的模板跑哪个的，只改模板的另跑平台里查模板的几份（`TEMPLATE_GUARDS`）；改到它提交档不含的测试文件也先跑一遍；这份改动已经全过的不重跑，无冲突 `git rebase main` 后也不重跑；没过不合。
 
 ## 推送（`npm run test:push`，`bin/push-test.mjs`）
 
 - 提交档（已全过的不重跑）＋ 全部推送档（`bin/test.mjs --push`，顺带更新对照表）＋ 各模板的推送档（`test.push`，没写同 `test.command`）＋ Windows 实机。
 - Windows 实机（`runtime/release/windows.json` 配的那台，没配跳过，连不上算没过）：把这份代码导一份，各仓库自带的测试在那台上再跑一遍；平台只跑提交档，所以只在 Windows 上才暴露的问题要拦就写进提交档。过了用 `bin/win-deploy.mjs` 把那台装着的猫窝、已装模板和技能换成这份，等它的对话空下来再重启。
-- 推私有总仓库时 `.githooks/pre-push` 自动跑（`setup.mjs` 设好 `core.hooksPath`），平台和模板代码都是整档全过的那份就直接放行，没过不让推。
+- 推私有总仓库时 `.githooks/pre-push` 自动跑（`setup.mjs` 设好 `core.hooksPath`），平台和模板代码都是整档全过的那份就直接放行，没过不让推。测的是要推的那个提交，另检出一份来测（`lib/push-snapshot.mjs`），测的时候别的对话照常合代码，不用等也不用重跑。
 
 ## 优化、模拟
 

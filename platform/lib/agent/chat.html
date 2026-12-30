@@ -48,16 +48,17 @@ html.booted #boot { display: none; }
 <div id="boot" role="status" aria-label="正在打开"></div>
 <!-- Agent 对话（platform/agent/host.mjs）：一条一段对话；底下接哪家的命令行由CatBox管，这一页只管说话 -->
 <div id="syncbar" class="syncbar" role="progressbar" aria-label="正在更新" hidden></div>
-<div id="reconnbar" class="reconnbar" role="status" aria-live="polite" hidden><i class="ring" aria-hidden="true"></i><span>对话服务连接中断，正在重连…</span></div>
-<div id="downbar" class="downbar" role="alert" hidden><i class="ring" aria-hidden="true" hidden></i><span class="downsay"><b></b><span class="downwhy"></span></span><span class="downacts"></span></div>
+<div id="reconnbar" class="reconnbar" role="status" aria-live="polite" hidden><i class="ring cb-loading inline" aria-hidden="true"></i><span>对话服务连接中断，正在重连…</span></div>
+<div id="downbar" class="downbar" role="alert" hidden><i class="ring cb-loading inline" aria-hidden="true" hidden></i><span class="downsay"><b></b><span class="downwhy"></span></span><span class="downacts"></span></div>
 <main id="log" aria-label="对话" aria-live="polite"></main>
 <button id="tobottom" class="tobottom" type="button" aria-label="到底部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 <form id="say" class="say">
   <div id="saydrag" class="saydrag" role="separator" aria-label="输入框高度" aria-orientation="horizontal"></div>
   <div id="stuck" class="stuck" role="status" hidden><span>好几分钟没动静了</span><button id="halt" type="button">停下</button><button id="again" type="button">重开</button></div>
-  <div class="workrow"><div id="working" class="runbar working" role="button" tabindex="0" aria-label="正在干"><i class="ring" aria-hidden="true"></i><span class="barlabel">前台</span><span id="workwhat" class="barwhat">思考中…</span><span id="worktime" class="bartime">0:00</span><span class="barmore" aria-hidden="true">›</span></div></div>
+  <div class="workrow"><div id="working" class="runbar working" role="button" tabindex="0" aria-label="正在干"><i class="ring cb-loading inline" aria-hidden="true"></i><span class="barlabel">前台</span><span id="workwhat" class="barwhat">思考中…</span><span id="worktime" class="bartime">0:00</span><span class="barmore" aria-hidden="true">›</span></div></div>
   <div id="bgwait" class="runbar bgwait" role="status" hidden></div>
   <div id="switching" class="runbar switching" role="status" hidden></div>
+  <div id="startbar" class="startbar" hidden></div>
   <div id="heldsay" class="heldsay" role="status" hidden></div>
   <div class="box">
     <div id="pics" class="pics" hidden></div>
@@ -70,7 +71,7 @@ html.booted #boot { display: none; }
       </div>
       <div class="tright">
         <canvas id="recwave" class="recwave" hidden aria-hidden="true"></canvas>
-        <span id="recbusy" class="recbusy" role="status" hidden><i></i><i></i><i></i><span id="recsay">识别中</span><button id="recretry" type="button" hidden>重试</button><button id="recstop" type="button">取消</button></span>
+        <span id="recbusy" class="recbusy" role="status" hidden><i class="cb-loading inline"></i><span id="recsay">识别中</span><button id="recretry" type="button" hidden>重试</button><button id="recstop" type="button">取消</button></span>
         <span id="rectime" class="rectime" hidden>0:00</span>
         <button id="mic" class="tbtn mic" type="button" aria-label="语音输入"></button>
         <button id="go" type="submit" class="sendbtn" aria-label="发送"></button>
@@ -85,6 +86,7 @@ html.booted #boot { display: none; }
 <script src="/raw/catbox/lib/agent/model-picker.js"></script>
 <script src="/raw/catbox/web/vendor/marked.umd.js"></script>
 <script src="/raw/catbox/web/tables.js"></script>
+<script src="/raw/catbox/web/headset.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

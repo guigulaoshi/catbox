@@ -28,9 +28,16 @@
 | `list`、`groups` | 列下级的命令（输出 JSON，可带分组）；分组的先后 |
 | `inventory` | 列文件清单的命令，输出 JSON |
 | `offline` | 能离线改的文稿，见 [offline.md](offline.md) |
-| `location` | 布尔值；`true` 表示该模板及其下级对话（含无痕子对话）在安卓壳开启「同步位置与时区」后，发消息时自动同步高精度位置并在系统提示注入位置上下文（单个对话可在 `.catbox/chat.json` 用 `"location": true\|false` 覆写），见 [android.md](android.md) |
+| `location` | 布尔值，一般不写：安卓上开了「同步位置与时区」就对所有对话生效；这个模板不该拿到位置的写 `false`，下级（含无痕）跟着上级，单个对话在 `.catbox/chat.json` 写，见 [android.md](android.md) |
 
 URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template}`（模板目录）、`{data}`（`<对话>/.catbox/tabs/<页编号>`）。
+
+## 给别人装
+
+- 一个仓库一个，放 GitHub：根上有 `template.json`（要有 `name`）的是模板，没有它、有 `SKILL.md` 的是技能。装的人在「设置 › 通用 › 模板和技能」贴仓库链接（`core/addons.mjs`），装进 `templates/<编号>/` 或 `skills/<编号>/`；编号取 `SKILL.md` 的 `name`（字母数字和 `. _ -`），不合用就用仓库名，定了就别改。
+- 跟默认分支走：推上去就算新版，装的人看到「有新版」自己点更新。没做完的别推到默认分支；`template.json` 改坏了的那一版不会被换上。
+- 只下载仓库，不跑里面的安装程序；外部工具写 `requiresTools`，依赖的模板、技能写 `requiresTemplates`、`requiresSkills`，让平台去认。
+- 非官方的只提示一句「风险自负」，不审代码、不锁版本。装的人本机改过的不覆盖：没提交的先不更新，提交过的合进新版，合不上原样不动。移除进废纸篓，有对话在用或别的模板靠着它时不让移除。
 
 ## 服务和端口
 
@@ -42,11 +49,11 @@ URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template
 ## 图标
 
 - 画模板本身是什么，不用盒子；可以带一点猫的元素点题，主体仍是模板本身，各模板同一套画风。
-- 动法（`iconMotion`）：左栏只有一级对话的图标会动：平时不动，悬停整行抖一下（`perk`），点中时按 `iconMotion` 动一遍。不写 = `wobble`；可写 `wobble` / `bounce` / `tilt` / `none`，或分层 `{ layers: [...] }`（每层单独的动法另可写 `shake`；样板是 `templates/media/template.json`，没装时看 github.com/guigulaoshi/cupcat 的同一路径，分层图由 `scripts/icon-layers.py` 切）。新做图标时一并定好动法。
+- 动法（`iconMotion`）：左栏只有一级对话的图标会动：平时不动，悬停整行抖一下（`perk`），点中时按 `iconMotion` 动一遍（手机上点了就翻走，改在中栏顶上的图标动）。不写 = `wobble`；可写 `wobble` / `bounce` / `tilt` / `none`，或分层 `{ layers: [...] }`（每层单独的动法另可写 `shake`；样板是 `templates/media/template.json`，没装时看 github.com/guigulaoshi/cupcat 的同一路径，分层图由 `scripts/icon-layers.py` 切）。新做图标时一并定好动法。
 
 ## 在别的 Agent App 里也能用
 
 - **兼容代码单独放**：在 CatBox 以外用的代码和说明一律放进模板自己的 `compat/`：`compat.json` 记各家状态，README 表由 `node bin/compat-sync.mjs` 生成（没同步 `npm test` 拦），`open-ui.mjs` 一条命令起好界面并打印各家打开方法。平台往外的兼容记在 `lib/agent/drivers/compat.json`。
 - **模板一律打开自己的界面**：每个带 `SKILL.md` 的模板第一个 `##` 小节必须是「第一步：打开「<页签>」页（每次都做）」，分 CatBox / 别的 Agent App（跑 `compat/open-ui.mjs`）写（`npm test` 拦）。
 
-相关测试：`svc-ports`、`template-ui-first`、`empty-states`。
+相关测试：`addons`、`ui-addons`、`svc-ports`、`template-ui-first`、`empty-states`。

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { shellBox } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -84,4 +85,26 @@ test('对话页代码更新：空下来自动换新，忙着先不换，藏着�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+for (const how of ['换新版', '点刷新']) test(`对话框正在重载（${how}）时分享进来的：等新的一页载好再给，不落在旧页里`, { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]);
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  let n = 0, go; const gate = new Promise(r => { go = r; });
+  await page.route('**/term/chat?*', async r => {
+    const gen = ++n; if (gen > 1) await gate;
+    await r.fulfill({ contentType: 'text/html', body: `<script>window.catboxCanReload = () => true; addEventListener('message', e => { if (e.data?.catbox === 'incoming-share') (top.__got ||= []).push(${gen}); });</script>` });
+  });
+  try {
+    await page.goto(b.base);
+    await page.waitForSelector('#talks iframe[data-ready]', { state: 'attached' });
+    if (how === '点刷新') await page.click('#mtop-refresh');
+    else await page.evaluate(() => { document.querySelector('#talks iframe').dataset.stale = '1'; window.dispatchEvent(new Event('focus')); });
+    await page.waitForFunction(() => document.querySelector('#talks iframe').src.includes('_cb='));
+    // 旧页也处理完它收到的消息了，再放行新的一页
+    await page.evaluate(() => { window.catboxIncomingShare({ text: '分享的' }); return new Promise(ok => { const f = document.querySelector('#talks iframe').contentWindow; f.addEventListener('message', e => { if (e.data === 'after') ok(); }); f.postMessage('after', '*'); }); });
+    go();
+    await page.waitForFunction(() => window.__got?.length);
+    assert.deepEqual(await page.evaluate(() => window.__got), [2]);
+  } finally { go(); await page.close(); await b.close(); }
 });

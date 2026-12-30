@@ -1,7 +1,8 @@
 // 对话的文件夹不在了（移动硬盘拔了、被挪走了）：左栏名字划掉变灰，点开中栏说找不到文件夹、给出路径；文件夹回来了切回对话。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { renameRetry } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +20,7 @@ test('对话文件夹不在了：左栏划掉，中栏说找不到、给路径�
   await writeFile(path.join(disk, '.catbox', 'chat.json'), JSON.stringify({ id: 'disk', name: '资料' }));
   await mkdir(home, { recursive: true });
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'disk', dir: disk }]));
-  await rename(path.join(top, 'usb'), off);
+  await renameRetry(path.join(top, 'usb'), off);
   const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${box.server.address().port}`;
@@ -34,7 +35,7 @@ test('对话文件夹不在了：左栏划掉，中栏说找不到、给路径�
     assert.equal(await page.textContent('#gone p'), '找不到这段对话的文件夹');
     assert.equal(await page.textContent('#gone-dir'), disk);
     // 插回去，回到这个窗口：切回对话
-    await rename(off, path.join(top, 'usb'));
+    await renameRetry(off, path.join(top, 'usb'));
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForSelector('#gone[hidden]', { state: 'attached' });
     await page.waitForSelector('#talks iframe:not([data-off])', { state: 'attached' });

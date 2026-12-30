@@ -39,6 +39,8 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
     await page.route('**/api/chat/waiting/detail?*', route => {
       const id = new URL(route.request().url()).searchParams.get('id');
       if (id === 'catbox.bgonly') return route.fulfill(json({ items: [{ id: 'j2', kind: 'job', name: '后台命令', task: '等打包跑完', elapsedMs: 90000 }] }));
+      const asked = { 'catbox.pub.deep': '【定时任务「每小时看一眼」1月2日 05:00】用户手动点了运行，照下面做。 做完时最后一条回答的第一行写一句话的结论。', catbox: '【跨对话消息 #ab12 来自「写稿」（id: catbox.w）】 对方通过 CatBox 跨对话接口发来协作请求：请直接按要求处理并给出清晰答复，不要反复追问确认；完成后第一行写一句话结论。 把封面换掉' }[id];
+      if (asked) return route.fulfill(json({ items: [{ id: 'fg', kind: 'fg', name: 'Claude', task: '思考中…', elapsedMs: 1000, ask: asked, steps: [] }] }));
       if (id === 'catbox.q') return route.fulfill(json({ items: [{ kind: 'fg', name: 'Claude', task: '等你回答', elapsedMs: 5000 }] }));
       route.fulfill(json({ items: id === 'catbox.pub' ? [
         { id: 'fg', kind: 'fg', name: 'Claude', task: '跑命令 打包安装包', elapsedMs: 754000, totalSteps: 42, ask: '把新版打包发出去', steps: [] },
@@ -59,6 +61,9 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
     assert.equal(await t.locator('.run-eta').textContent(), '还要约 3 分钟', '测试还要多久');
     assert.equal(await t.locator('.run-bar > i').evaluate(i => i.style.width), '25%', '测试进度条');
     assert.equal(await pub.locator('.run-bg.kind-job .run-bgtask').textContent(), '等测试跑完', '名字跟类别一样不再写一遍');
+    // 平台替人发的那句不露给 Agent 的固定说明
+    assert.equal(await page.locator('.run-card[data-chat="catbox.pub.deep"] .run-ask').textContent(), '定时任务：每小时看一眼');
+    assert.equal(await page.locator('.run-card[data-chat="catbox"] .run-ask').textContent(), '跨对话协作 · 写稿 · 把封面换掉');
     // 前台停了、后台还有命令在跑的对话也有一张卡，不算停
     const bgOnly = page.locator('.run-card[data-chat="catbox.bgonly"]');
     assert.ok(!(await bgOnly.evaluate(c => c.classList.contains('stale'))), '后台在跑不算停');
@@ -84,7 +89,7 @@ test('任务 › 进行中：在跑的对话一张卡写清在做什么、到哪
     assert.deepEqual(await page.$$eval('.run-card', cs => cs.map(c => c.dataset.chat)), ['catbox.q', 'catbox.helper']);
     assert.equal(await page.locator('.need-sec .triage-card').count(), 1);
     assert.equal(await page.locator('.run-card.asking .run-answer').textContent(), '去回答');
-    assert.equal(await page.locator('.todo-doing').textContent(), '进行中 1');
+    assert.equal(await page.locator('.todo-doing').isVisible(), false, '唯一挂着的那条对话已经停了，「任务」页没有它，不写进行中');
     // 等别人处理平时收着；展开过的重开还开着
     assert.equal(await page.locator('.todo-row.waiting').isVisible(), false);
     await page.click('[data-fold="waiting"] summary');

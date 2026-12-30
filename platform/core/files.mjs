@@ -291,11 +291,13 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     await walk(at.real, 0);
     return out;
   }
-  // /raw/<对话>/<路径> 指的文件；目录给里面的 index.html
+  const idOf = async id => (/^[0-9a-f-]{36}$/.test(id) && !await tree.find(id) ? (await tree.nodes()).find(n => n.uid === id)?.id || id : id);
+  // /raw/<对话>/<路径> 指的文件；目录给里面的 index.html。<对话> 写编号，写 uid 的也认（Agent 会照接口里看到的拼）
   async function rawFile(pathname) {
     const m = /^\/raw\/([^/]+)\/([^?#]*)/.exec(pathname || '');
     if (!m) return null;
     let id, rel; try { id = decodeURIComponent(m[1]); rel = decodeURIComponent(m[2]); } catch { return null; }
+    id = await idOf(id);
     let at = await inside(id, rel, { fallback: true });
     if (at && (await stat(at.real).catch(() => null))?.isDirectory()) at = await inside(id, path.join(rel, 'index.html'), { fallback: true });
     return at && (await stat(at.real).catch(() => null))?.isFile() ? at : null;
@@ -377,6 +379,7 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     const m = /^\/raw\/([^/]+)\/(.*)$/.exec(url.pathname);
     if (!m) return false;
     let id, rel; try { id = decodeURIComponent(m[1]); rel = decodeURIComponent(m[2]); } catch { send(400, { error: '地址不对' }); return true; }
+    id = await idOf(id);
     let at = await inside(id, rel, { fallback: true });
     // 目录：给里面的 index.html
     if (at && (await stat(at.real)).isDirectory()) { if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: `${url.pathname}/` }); res.end(); return true; } at = await inside(id, path.join(rel, 'index.html'), { fallback: true }); }

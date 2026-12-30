@@ -49,6 +49,11 @@ test('卡片：默认开关和顺序、改了记住、几页各记各的、没�
     // 写得不对的不列，说得出为什么
     await card(dir, 'half', { en: {} }); await rm(path.join(dir, 'half', 'card.js'));
     const { cards, problems } = await readCards(dir);
+    // 一个写错类型的不连累别的
+    await rm(file); await card(dir, 'oops', { needs: { tools: 'ffmpeg' } }); await writeFile(path.join(dir, 'heat', 'card.json'), 'null');
+    const still = await c.handle('GET');
+    assert.deepEqual([still.status, still.body.cards.map(x => x.id)], [200, ['fans', 'growth', 'ratio']]);
+    assert.match((await readCards(dir)).problems.join(), /heat：card\.json 读不了.*oops：needs 里的 tools、connections 要写成数组/);
     assert.ok(!cards.some(x => x.id === 'half')); assert.match(problems.join(), /half：缺 en\.name，缺 en\.description，缺 card\.js/);
   } finally { await rm(top, { recursive: true, force: true }); }
 });

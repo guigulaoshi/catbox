@@ -394,8 +394,23 @@ test('点了要等服务的设置控件和「开发」的刷新：等的时候�
     await page.waitForSelector('#modes .pill');
     await twice('#modes .pill:nth-child(2)');
     assert.equal(held.length, 1, '皮肤只发一次');
+    // 等的时候别处来的重画（换了皮肤、系统深浅变了）不把转圈的按钮换掉
+    const again = page.waitForResponse(r => new URL(r.url()).pathname === '/api/theme' && r.request().method() === 'GET');
+    await page.evaluate(() => new BroadcastChannel('catbox-theme').postMessage('changed'));
+    await again;
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => matchMedia('(prefers-color-scheme: dark)').matches);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await busy('#modes .pill:nth-child(2)'), 'true', '重画不打断转圈');
     release();
     await page.waitForSelector('#modes .pill:nth-child(2)[aria-checked="true"]');
+    assert.equal(await page.isChecked('#issuecard'), true, '提示提交问题默认开');
+    await page.click('#issuecard');
+    assert.equal(await busy('#issuecard'), 'true');
+    release();
+    await idle('#issuecard');
+    assert.equal(await page.isChecked('#issuecard'), false);
+    assert.equal((await (await fetch(`http://127.0.0.1:${box.server.address().port}/api/theme`)).json()).issueCard, false);
     await page.click('[data-tab="agent"]');
     await page.waitForSelector('#limit-modes .pill');
     await twice('#limit-modes .pill:nth-child(1)');

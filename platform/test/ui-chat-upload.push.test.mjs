@@ -109,7 +109,8 @@ test('发出去没回音，再发同一句带同一个编号（电脑不说第�
   await page.route('**/term/api/agent/send*', r => { got.push(r.request().postDataJSON()); return drop ? r.abort() : r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
   const say = async n => { await page.fill('#text', '接着做'); await page.click('#go'); for (let i = 0; i < 200 && got.length < n; i++) await page.waitForTimeout(20); };
   try {
-    await say(1); await page.waitForFunction(() => document.getElementById('text').value === '接着做');
+    // 等「没发出去」弹过再点：弹框落在按下和抬起之间，那一下点击会丢
+    await Promise.all([page.waitForEvent('dialog'), say(1)]); await page.waitForFunction(() => document.getElementById('text').value === '接着做');
     drop = false; await say(2); await page.waitForFunction(() => !document.querySelector('.row.me.sending'));
     await say(3);
     assert.ok(got[0].mid); assert.equal(got[1].mid, got[0].mid); assert.notEqual(got[2].mid, got[0].mid);

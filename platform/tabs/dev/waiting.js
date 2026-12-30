@@ -30,6 +30,7 @@ const KIND_LABEL = {
   agent: '后台 · 子 Agent',
   wake: '定时回来',
   lock: '等资源',
+  restart: '等对话忙完再重启',
 };
 
 function openSubPopup(title, url) {
@@ -73,7 +74,7 @@ function draw(items, hadBefore) {
   const frag = document.createDocumentFragment();
   const top = el('div', 'w-top');
   const left = el('div', 'w-top-left');
-  left.append(el('i', 'w-ring'), el('span', '', T(`共 ${items.length} 项任务运行中`)));
+  left.append(el('i', 'cb-loading inline'), el('span', '', T(`共 ${items.length} 项任务运行中`)));
   const refreshBtn = el('button', 'w-btn', T('刷新'));
   refreshBtn.type = 'button';
   refreshBtn.onclick = () => void load();

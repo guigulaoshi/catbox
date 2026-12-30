@@ -11,7 +11,7 @@ import { mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
-import { cacheDirs, desktopAppDir, dirSize, diskSpace, findCommand, inTest, killTree, shellArgv, spawnCommand } from '../lib/os.mjs';
+import { IS_WIN, cacheDirs, desktopAppDir, dirSize, diskSpace, endTreeWin, findCommand, inTest, killTree, shellArgv, spawnCommand } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
 import { moveToTrash, trashDir } from '../lib/trash.mjs';
 
@@ -22,7 +22,7 @@ const runCmd = (cmd, args, { cwd, timeout = 15000, shell = false, signal } = {})
   if (signal?.aborted) return resolve('');
   let child, out = '', done = false, timer = null;
   const finish = ok => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', stop); resolve(ok || out ? out : ''); };
-  const stop = () => { if (child?.pid) killTree(child.pid, 'SIGKILL'); finish(false); };
+  const stop = () => { if (child?.pid) { if (IS_WIN) void endTreeWin(child.pid); else killTree(child.pid, 'SIGKILL'); } finish(false); };
   try {
     const [bin, argv] = shell ? [shellArgv()[0], [...shellArgv().slice(1), cmd]] : [cmd, args];
     child = spawnCommand(bin, argv, { cwd, group: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -142,7 +142,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     // 各家 Agent 命令行：装在哪、什么版本
     // 按系统找命令（Windows 上是 npm 的 .cmd，不经 Git Bash，免得拿到 /c/Users/… 这种路径）；批处理也走已定位的路径
     for (const [cmd, name] of AGENTS) {
-      const at = findCommand(cmd) || (await run(`command -v ${cmd}`, [], { shell: true })).trim().split('\n')[0];
+      const at = findCommand(cmd) || (IS_WIN ? '' : (await run(`command -v ${cmd}`, [], { shell: true })).trim().split('\n')[0]);
       if (!at) continue;
       const real = await realpath(at).catch(() => at);
       const ver = (await agentVersion(cmd, real, run)).trim().split('\n')[0].slice(0, 60);

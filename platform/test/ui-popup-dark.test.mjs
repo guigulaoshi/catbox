@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { shellBox } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -70,4 +71,19 @@ test('深色：弹窗页面还没载完时不露白底', { skip: browser ? false
     release2();
     assert.ok(lum2 < 80, `第二次开、页面没载完时也该是深色底，现在亮度 ${lum2}`);
   } finally { release?.(); await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test('弹窗刚关又开一个：新的照样载出来，不变空白', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]), page = await browser.newPage();
+  try {
+    await page.goto(b.base);
+    await page.waitForSelector('.node[data-id="aa"]');
+    const say = list => page.evaluate(l => { for (const m of l) window.postMessage(m, '*'); }, list), at = x => `/raw/catbox/tabs/trash/index.html?n=${x}`;
+    await say([{ catbox: 'popup', title: '一', url: at(1) }]);
+    await page.waitForSelector('#popup[open]');
+    await page.evaluate(() => { window.__closed = new Promise(ok => document.getElementById('popup').addEventListener('close', () => ok())); });
+    await say([{ catbox: 'popup-close' }, { catbox: 'popup', title: '二', url: at(2) }]);
+    await page.evaluate(() => window.__closed);
+    assert.deepEqual(await page.evaluate(() => [document.getElementById('popup').open, new URL(document.getElementById('popup-frame').src).searchParams.get('n')]), [true, '2']);
+  } finally { await page.close(); await b.close(); }
 });

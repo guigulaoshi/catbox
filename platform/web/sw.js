@@ -1,11 +1,12 @@
 // 离线：开过、刷新过的页面在这台设备上存一份，连不上电脑（出门在外没网、家里电脑关了）时照样能打开。
 // 没变的不再问电脑，直接用存着的（见下面 fresh）：平台自己的页面、脚本、图标照外壳报来的代码版本认，带版本号（?v=）的图标照版本号认。
-// 别的同源 GET 先问电脑，拿到就存下来（旧的换掉）；电脑连不上就拿存着的（页面和静态文件等 4 秒、接口等 12 秒没回音也拿存着的，手机说没网或已经离线了就直接拿）。
+// 别的同源 GET 先问电脑，拿到就存下来（旧的换掉）；电脑连不上就拿存着的（页面和静态文件等 4 秒没回音也拿存着的，手机说没网或已经离线了就直接拿）。
+// 接口和模板服务的页（/svc/）慢，不等于电脑连不上：等久了先问一声电脑在不在（reach），在就接着等，不拿旧的充数；页面从头最多等 25 秒（服务卡死了不会有回音），到了拿存着的。
 // 生成型页面（对话 .catbox/tabs/<页>/ 里的，比如旅行的行程页）开过一次，就把那一页文件夹里的东西整个存下（登机牌、票没点开过也有）。
 // 不存：网页版密码和临时令牌、实时推送（SSE）、对话的整段记录（外壳预取的，旧的会冒充刚出的结果；要留的存在 localStorage，跟着对话清）、正在跑什么（旧的会冒充现在的）、视频音频（分段取）、没配对或出错的回应、「页面还没生成」的占位页。
 // 外壳（web/shell.js）只在用名字连进来的设备上注册（手机、iPad），本机桌面不用。
 const CACHE = 'catbox-offline-v1';
-const WAIT_MS = 4000, API_WAIT_MS = 12000, KEEP_MS = 60000;
+const WAIT_MS = 4000, API_WAIT_MS = 12000, KEEP_MS = 60000, DOUBT_MS = 1000, PAGE_MAX_MS = 25000;
 // 安卓 App 一打开带 ?boot=1：有存货直接 0ms 先给人看，后台同时问电脑刷新缓存（连电脑的事在右上角和离线浮层显示，不再闪错误页或整屏连接页）
 const BOOT_WAIT_MS = 0;
 let doubt = false;
@@ -47,7 +48,8 @@ const isImage = (req, u) => req.destination === 'image' || /\.(png|jpe?g|webp|gi
 // 现在的代码版本：外壳每次取到左栏清单就报来（{ catbox: 'stamp', code }），存在缓存里，这一层被系统收过再起来还认得
 const STAMP_KEY = new URL('/__catbox-stamp', self.location.origin).href;
 let stamps = null, themeAt = 0;
-const loadStamps = async () => (stamps ||= await caches.match(STAMP_KEY).then(r => r?.json()).catch(() => null) || {});
+// 读存着的那份时外壳可能已经报来新的：读完再看一眼，不盖掉
+const loadStamps = async () => { if (!stamps) { const kept = await caches.match(STAMP_KEY).then(r => r?.json()).catch(() => null); stamps ||= kept || {}; } return stamps; };
 const setStamps = async next => { const was = await loadStamps(); if (JSON.stringify(was) === JSON.stringify(next)) return; stamps = next; await (await caches.open(CACHE)).put(STAMP_KEY, new Response(JSON.stringify(next))); };
 self.addEventListener('message', e => { if (e.data?.catbox === 'stamp') e.waitUntil(setStamps(e.data.code || {}).catch(() => {}).then(() => e.ports[0]?.postMessage(true))); });
 // 存的时候记下是哪一版：代码记版本，图片记地址里的 ?v=
@@ -79,8 +81,14 @@ function keyOf(url) {
 }
 // 连没连上电脑不归这里判断：外壳只看心跳（/api/ping），判定了发过来（{ catbox: 'net', off }），这里只用它决定离线时不再干等。
 // 这里拿了存着的内容顶上时，只提醒外壳马上问一次心跳（每秒最多一次），自己不喊离线
-// down：这里自己看到的（刚有请求没等到电脑、拿了存货，之后任何一个请求通了就清掉），只用来决定有存货时还等不等，不拿去显示
-let offline = false, down = false, hintAt = 0;
+// down：这里自己问出来的（有请求迟迟没回音，再问电脑在不在也没回音；之后电脑回了任何一个请求就清掉），只用来决定有存货时还等不等，不拿去显示
+let offline = false, down = false, hintAt = 0, heardN = 0, reaching = null;
+const heard = () => { heardN++; down = false; };
+// 电脑在不在：同一时刻只问一次。问的工夫里别的请求有回音的，也算在
+function reach() {
+  const from = heardN;
+  return (reaching ||= fetch('/api/ping?probe=1', { cache: 'no-store', signal: AbortSignal.timeout(WAIT_MS - DOUBT_MS) }).then(() => true, () => heardN > from).then(ok => { reaching = null; if (ok) heard(); else down = true; return ok; }));
+}
 async function hint() {
   if (Date.now() - hintAt < 1000) return;
   hintAt = Date.now();
@@ -278,11 +286,13 @@ self.addEventListener('fetch', e => {
     const from = Date.now();
     keeping.add(key);
     const rawNet = fetch(req).finally(() => keeping.delete(key));
+    let failed = false, settled = false;
     const net = rawNet.then(async res => {
+      heard();
       // 页面和静态文件：服务端重启等瞬时 5xx 不覆盖缓存，有存货时优先用存货。
       // 接口：电脑明明回了出错，照实给页面（页面自己说没读到），不拿旧数据冒充现在的
       if (res.status >= 500) return /\/api\//.test(url.pathname) ? res : null;
-      doubt = false; down = false;
+      doubt = false;
       if (cacheable(res)) {
         // 存和顺带存整页文件夹都放后台，不拖慢这次回应（回应先拿了存着的那份时事件已经结束，就不再延寿）
         const later = Promise.all([save(key, tagged(res.clone(), tag), from), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
@@ -291,7 +301,7 @@ self.addEventListener('fetch', e => {
       return res;
     });
     // 电脑那边回了就用它；连不上、返回 5xx 或等太久用存着的；都没有就照旧报错（页面自己显示连不上）
-    // 接口（/api/）慢一点也等它（12 秒），在线时不拿旧数据充数；手机自己说没网或冷启动（?boot=1）且有存货时直接拿存货，后台刷新
+    // 接口（/api/）和模板服务的页慢一点也等它，在线时不拿旧数据充数；手机自己说没网或冷启动（?boot=1）且有存货时直接拿存货，后台刷新
     const kept = caches.match(key);
     const has = !!(await kept);
     const instant = self.navigator.onLine === false || ((offline || down) && has) || (doubt && has && BOOT_WAIT_MS === 0);
@@ -302,10 +312,19 @@ self.addEventListener('fetch', e => {
       return stale(url, await kept);
     }
     const wait = doubt && has ? BOOT_WAIT_MS : /\/api\//.test(url.pathname) ? API_WAIT_MS : WAIT_MS;
-    const late = new Promise(r => setTimeout(() => r(null), wait));
-    const got = await Promise.race([net.catch(() => null), late]);
+    const late = new Promise(r => setTimeout(() => r(null), wait)), answer = net.catch(() => { failed = true; return null; }).finally(() => { settled = true; });
+    // 一秒还没回音就去问电脑在不在：真连不上时，等完这一个，后面的不用再等
+    if (has) setTimeout(() => { if (!settled) void reach(); }, DOUBT_MS);
+    // 模板服务的页最多等到什么时候；接口没有上限，旧的会被当成现在的
+    const end = has && !/\/api\//.test(url.pathname) ? new Promise(r => setTimeout(() => r(null), PAGE_MAX_MS)) : null, capped = p => (end ? Promise.race([p, end]) : p);
+    let got = await Promise.race([answer, late]);
     if (got) return got;
-    if (has) { down = true; void hint(); return stale(url, await kept); }
+    if (has && /\/api\/|^\/svc\//.test(url.pathname) && (failed || !settled) && await reach()) {
+      got = await capped(failed ? fetch(req).catch(() => null) : answer);
+      if (got) return got;
+      if (failed && /\/api\//.test(url.pathname)) return rawNet;   // 电脑在、这个接口就是没读到：照实说
+    }
+    if (has) { void hint(); return stale(url, await kept); }
     // 打开页面（含右栏框里的）连不上又没存过：给一张说明页，不露浏览器自己的错误页
     return req.mode === 'navigate' ? rawNet.catch(() => notSaved(url)) : rawNet;
   })());

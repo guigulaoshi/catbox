@@ -9,8 +9,10 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { createArchive } from '../lib/agent/archive.mjs';
+import { turnReply } from '../lib/agent/turn-reply.mjs';
 import { clearedOf } from './chats.mjs';
 import { notify as osNotify } from '../lib/os.mjs';
+import { createUidBook } from './uid-book.mjs';
 
 const MAX_HOPS = 3;
 const MAX_TEXT = 20000;
@@ -28,13 +30,13 @@ const macNotify = (title, text) => {
   osNotify(String(title || '').slice(0, 180), String(text || '').slice(0, 180));
 };
 
-export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs = 600000, bgMaxMs = 90 * 60e3, retryMs = 60e3, giveUpMs = GIVE_UP_MS, now = Date.now, notify = macNotify }) {
+export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs = 600000, bgMaxMs = 90 * 60e3, retryMs = 60e3, giveUpMs = GIVE_UP_MS, now = Date.now, notify = macNotify, uids = createUidBook() }) {
   const talkArchive = createArchive({ dir: path.join(home, 'relay-history-unused') });   // 只按对话目录读（recent 带 home），不往这里写
   const history = [];
   // 持久化待回传的任务。发起方可休眠，主服务换进程后继续处理回传；带 result 的是对方已经做完（或不再等）、还没送到发起方的。
-  const openFile = path.join(home, 'relays-open.json'), openJobs = new Map();
+  const openFile = path.join(home, 'relays-open.json'), openJobs = new Map(), io = uids.io({ fields: ['from', 'to'] });   // 盘上写 uid
   let saving = Promise.resolve();
-  const saveOpen = () => (saving = saving.then(() => writeJson(openFile, [...openJobs.values()])).catch(e => console.error(`等回传的没记上：${e.message}`)));
+  const saveOpen = () => (saving = saving.then(() => io.write(openFile, [...openJobs.values()])).catch(e => console.error(`等回传的没记上：${e.message}`)));
   const resend = new Map();   // tag → 隔一会儿再送的定时器
   const waking = new Set();
   let stopped = false;
@@ -128,17 +130,6 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     };
   }
 
-  function extractReply(items, mark) {
-    const idx = items.map(x => x?.k === 'me' && String(x.text || '').startsWith(mark)).lastIndexOf(true);
-    if (idx < 0) return { found: false, closed: false, reply: '', lastNote: '' };
-    const nextMe = items.findIndex((x, i) => i > idx && x?.k === 'me');
-    const after = nextMe >= 0 ? items.slice(idx + 1, nextMe) : items.slice(idx + 1);
-    // 取本轮最后一条非空 ai 回复（截断到下一条用户消息之前，避免串取后续无关轮次的回复）
-    const reply = after.filter(x => x?.k === 'ai' && x.text).map(x => String(x.text).trim()).filter(Boolean).pop() || '';
-    const lastNote = after.filter(x => x?.k === 'note' && x.text).map(x => String(x.text).trim()).pop() || '';
-    return { found: true, closed: nextMe >= 0, reply, lastNote };
-  }
-
   async function waitDone(targetId, mark, startedAt, maxMs) {
     let lastPhase = 'run', lastReply = '';
     const graceMs = Math.min(10000, Math.max(pollMs * 4, 200));
@@ -150,15 +141,15 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
       if (r?.status === 404 || phase === 'gone') {
         const nodes = await tree.nodes().catch(() => null);
         if (nodes && !nodes.some(n => n.id === targetId && !n.missing)) return { done: true, ok: false, phase: 'gone', reply: '', error: `对方对话已经归档或删掉了，这件事可能没做完${lastReply ? `；对方最后说到：${lastReply}` : ''}` };
-        const kept = extractReply((await snapshotOf(targetId)).items, mark).reply || lastReply;
+        const kept = turnReply((await snapshotOf(targetId)).items, mark).reply || lastReply;
         return { done: true, ok: !!kept, phase: 'gone', reply: kept, error: kept ? '' : '目标对话已关闭，结果在对话记录里' };
       }
       const j = r?.ok ? await r.json().catch(() => null) : null;
-      const got = j && Array.isArray(j.items) ? extractReply(j.items, mark) : { found: false, closed: false, reply: '', lastNote: '' };
+      const got = turnReply(j?.items, mark);
       if (got.reply) lastReply = got.reply;
-      if (got.closed) return { done: true, ok: !!lastReply, phase: 'done', reply: lastReply, ...(lastReply ? {} : { error: got.lastNote || '目标对话已进入下一轮且未产出回复' }) };
+      if (got.ended && (lastReply || got.next)) return { done: true, ok: !!lastReply, phase: 'done', reply: lastReply, ...(lastReply ? {} : { error: got.note || '目标对话已进入下一轮且未产出回复' }) };
       if (phase === 'ask') return { done: true, ok: false, phase: 'ask', reply: lastReply, error: '目标对话正在等待用户确认' };
-      if (phase === 'error') return { done: true, ok: !!lastReply, phase, reply: lastReply, error: lastReply ? '' : (got.lastNote || '目标对话异常结束') };
+      if (phase === 'error') return { done: true, ok: !!lastReply, phase, reply: lastReply, error: lastReply ? '' : (got.note || '目标对话异常结束') };
       if ((phase === 'done' || phase === 'idle') && (lastReply || now() - startedAt >= graceMs)) return { done: true, ok: true, phase, reply: lastReply };
       if (now() - startedAt >= maxMs) break;
       await sleep(pollMs);
@@ -245,7 +236,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
   // 主服务起来时：上次派出去、还没回传的接着等，做完了没送到的接着送
   async function resume() {
     const nodes = await tree.nodes().catch(() => null);
-    for (const x of (await readJson(openFile, [])) || []) {
+    for (const x of (await io.read(openFile, [])) || []) {
       if (!x?.tag || !x.from || openJobs.has(x.tag)) continue;
       const target = nodes?.find(n => n.id === x.to), toName = target?.name || x.toName || x.to;
       const rec = { tag: x.tag, from: x.from, to: x.to, toName, agent: x.agent || '', hops: x.hops || 1, status: 'run', at: x.startedAt, doneAt: 0, firstLine: '', callback: true };

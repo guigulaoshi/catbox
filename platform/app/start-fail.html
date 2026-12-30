@@ -27,6 +27,7 @@ pre { margin: 0 0 12px; padding: 12px 14px; max-height: 45vh; overflow: auto; bo
   <h1 id="title">CatBox 的服务没起来</h1>
   <pre id="err" translate="no" tabindex="0"></pre>
   <p id="log" class="log"></p>
+  <p id="tip" class="log" hidden></p>
   <div class="acts">
     <button id="retry" type="button" class="btn main">重试</button>
     <button id="open" type="button" class="btn">打开日志位置</button>
@@ -36,10 +37,10 @@ pre { margin: 0 0 12px; padding: 12px 14px; max-height: 45vh; overflow: auto; bo
 <script>
 // 服务起了几次都没起来：写明报错和日志在哪。重试、找日志、复制报错都由用户点，这里不自己重试、不叫 Agent
 const p = new URLSearchParams(location.search), $ = id => document.getElementById(id);
-const err = p.get('err') || '', log = p.get('log') || '';
+const err = p.get('err') || '', log = p.get('log') || '', help = p.get('help') || '';
 const langParam = (p.get('lang') || '').toLowerCase();
 const en = !(langParam || navigator.language || '').toLowerCase().startsWith('zh');
-const EN = { 'CatBox 的服务没起来': 'CatBox services didn’t start', '重试': 'Retry', '正在重试…': 'Retrying…', '打开日志位置': 'Show log file', '复制报错': 'Copy error', '已复制': 'Copied', '没复制上': 'Couldn’t copy', '日志：': 'Log: ', '日志里没有内容': 'The log is empty' };
+const EN = { 'CatBox 的服务没起来': 'CatBox services didn’t start', '重试': 'Retry', '正在重试…': 'Retrying…', '打开日志位置': 'Show log file', '复制报错': 'Copy error', '让 AI 来修': 'Ask an AI to fix it', '点「让 AI 来修」复制一段话，发给你平时用的命令行 Agent（Claude Code、Codex 这类），它会照着查、照着修。对话和设置都还在。': 'Click “Ask an AI to fix it” to copy a message, then send it to the command-line agent you normally use (such as Claude Code or Codex). It will find the cause and fix it. Your chats and settings are safe.', '已复制': 'Copied', '没复制上': 'Couldn’t copy', '日志：': 'Log: ', '日志里没有内容': 'The log is empty' };
 const t = s => (en ? EN[s] || s : s);
 if (en) document.documentElement.lang = 'en';
 $('title').textContent = t('CatBox 的服务没起来');
@@ -53,7 +54,9 @@ if (log) {
   logEl.append(t('日志：'), pathEl);
 }
 $('open').hidden = !log;
-for (const [id, s] of [['retry', '重试'], ['open', '打开日志位置'], ['copy', '复制报错']]) $(id).textContent = t(s);
+const COPY = help ? '让 AI 来修' : '复制报错';
+$('tip').hidden = !help; $('tip').textContent = t('点「让 AI 来修」复制一段话，发给你平时用的命令行 Agent（Claude Code、Codex 这类），它会照着查、照着修。对话和设置都还在。');
+for (const [id, s] of [['retry', '重试'], ['open', '打开日志位置'], ['copy', COPY]]) $(id).textContent = t(s);
 let busy = false;
 const allBtns = () => [...document.querySelectorAll('button.btn')];
 const runAction = async (btn, busyText, fn) => {
@@ -75,9 +78,9 @@ $('open').onclick = () => runAction($('open'), null, () => window.catbox?.startL
 let back = 0;
 $('copy').onclick = async () => {
   if (busy) return;
-  const ok = await navigator.clipboard.writeText(`${err}\n\n${log}`.trim()).then(() => true, () => false);
+  const ok = await navigator.clipboard.writeText(help || `${err}\n\n${log}`.trim()).then(() => true, () => false);
   $('copy').textContent = t(ok ? '已复制' : '没复制上');
-  clearTimeout(back); back = setTimeout(() => { $('copy').textContent = t('复制报错'); }, 1500);
+  clearTimeout(back); back = setTimeout(() => { $('copy').textContent = t(COPY); }, 1500);
 };
 </script>
 </body>

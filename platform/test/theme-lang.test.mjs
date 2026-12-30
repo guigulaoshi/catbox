@@ -99,3 +99,21 @@ test('theme.json 损坏时：GET /i18n.js 不自动覆写，用户显式 POST /a
     assert.deepEqual(out, { mode: '', lang: 'zh' });
   } finally { await rm(home, { recursive: true, force: true }); }
 });
+
+test('「提示提交问题」：默认开；关掉存下来、样式里把卡片藏起来，换语言皮肤不丢；再打开就跟没关过一样', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'theme-issue-'));
+  try {
+    const mod = createTheme({ dataDir: home, root });
+    const post = async got => { let out; await mod.handle({ req: { method: 'POST', headers: {} }, res: {}, url: new URL('http://127.0.0.1:4500/api/theme'), body: async () => got, send: (s, v) => { out = v; } }); return out; };
+    const css = async () => { let out = ''; await mod.handle({ req: { method: 'GET', headers: {} }, res: { writeHead() {}, end: s => { out = String(s); } }, url: new URL('http://127.0.0.1:4500/theme.css') }); return out; };
+    assert.deepEqual(await post({ lang: 'zh' }), { mode: '', lang: 'zh' });
+    assert.doesNotMatch(await css(), /issuecard/);
+    assert.deepEqual(await post({ issueCard: false }), { mode: '', lang: 'zh', issueCard: false });
+    assert.match(await css(), /\.issuecard, \.issueraw \{ display: none !important; \}/);
+    assert.deepEqual(await post({ mode: 'dark', lang: 'en' }), { mode: 'dark', lang: 'en', issueCard: false });
+    assert.match(await css(), /issuecard/);
+    assert.deepEqual(await saved(home), { mode: 'dark', lang: 'en', issueCard: false });
+    assert.deepEqual(await post({ issueCard: true }), { mode: 'dark', lang: 'en' });
+    assert.deepEqual(await saved(home), { mode: 'dark', lang: 'en' });
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

@@ -566,8 +566,8 @@ window.catboxPageBack = () => {
 // —— 进行中：哪段对话在跑、在做哪件事、到第几步、跑了多久、后台的测试还要多久 ——
 // 列出在跑或有执行中待办的对话，页面可见时定期刷新运行概况。
 // 「待议」（待办页）、「进行中」（任务页）各一栏，只建一次，重画时原样挂回去。needRuns：停下来等回答的对话卡，跟着实时刷新；needAsks：待议卡，跟着待办重画；staleRuns：挂着待办却停了的对话，排在「待办」最前面
-const needGrp = el('section', 'group need-sec'), needHead = el('div', 'gname'), needRuns = el('div', 'live-runs'), needAsks = el('div', 'need-asks'), staleRuns = el('div', 'live-runs');
-needGrp.append(needHead, needRuns, needAsks);
+const needGrp = el('section', 'group need-sec'), needHead = el('div', 'gname'), needRuns = el('div', 'live-runs'), needAsks = el('div', 'need-asks'), staleRuns = el('div', 'live-runs'), needWhy = el('p', 'gwhy', '等你拍板或回答，定了才接着做');
+needGrp.append(needHead, needWhy, needRuns, needAsks);
 let needCount = 0;   // 待议几条
 const liveGrp = el('section', 'group live-sec'), liveHead = el('div', 'gname'), liveBox = el('div', 'live-runs');
 liveGrp.append(liveHead, liveBox);
@@ -606,18 +606,32 @@ function drawLive() {
   if (live.length) { const db = el('span', 'doing-badge'); db.append(el('span', 'pulse-dot'), el('span', '', String(live.length))); left.append(db); }
   liveHead.replaceChildren(left);
   liveBox.replaceChildren(...live);
-  if (!live.length) liveBox.append(liveLoaded ? el('div', 'empty', '现在没有在跑的') : liveOff ? el('div', 'empty', '没连上，稍后再试') : el('div', 'cb-loading inline'));
+  if (!live.length) liveBox.append(liveLoaded ? el('div', 'empty', '现在没有在跑的') : liveOff ? el('div', 'empty', '没连上，稍后再试') : el('div', 'cb-loading'));
   const nleft = el('span', 'gname-left'), n = need.length + needCount;
   nleft.append(el('span', '', '待议'));
   if (n) nleft.append(el('span', 'need-n', String(n)));
   needHead.replaceChildren(nleft);
+  needWhy.hidden = !n;
   needGrp.classList.toggle('some', n > 0);
   needRuns.replaceChildren(...need);
   if (!n && liveOff) needRuns.append(el('div', 'empty', '没连上，稍后再试'));
   needGrp.hidden = !n && !needAsks.childElementCount && !liveOff;   // 刚删的待议那行「撤销」也在这一栏
   staleRuns.replaceChildren(...stale);
+  // 只数「任务」页看得到的：停了的、停下来问的就在这一页，不算
+  const to = document.querySelector('.todo-doing'), inRun = new Set(live.map(c => c.dataset.chat)), going = liveDoing.filter(it => inRun.has(runChatOf(it))).length;
+  if (to) { to.hidden = !going; if (to.textContent !== T0(`进行中 ${going}`)) to.textContent = T0(`进行中 ${going}`); }
   const none = document.querySelector('.todo-empty');
   if (none) none.hidden = stale.length > 0;
+}
+// 开这一轮的那句话。平台替人发的（定时任务、跨对话）跟对话里的气泡写法一致：只写是什么、谁派的、要做什么，给 Agent 的固定说明不露（开头的样子见 lib/agent/chat.js 的 SCHEDULED、RELAY_HEAD）
+function askLine(text) {
+  const box = el('div', 'run-ask'), raw = s => { const x = el('span', '', s); x.translate = false; return x; };
+  const sched = /^【定时任务「(.+?)」\d{1,2}月\d{1,2}日 \d{1,2}:\d\d】/.exec(text);
+  const relay = /^【跨对话(消息|回复) #[\w-]+ 来自「([^」]+)」(?:（id:[^）]*）)?】(?:（第 \d+ 跳）)?\s*(?:对方通过 CatBox 跨对话接口[^。]*。|（这是此前跨对话派发任务的回传结果[^）]*）)?\s*/.exec(text);
+  if (sched) box.append(el('span', '', '定时任务：'), raw(sched[1]));
+  else if (relay) box.append(el('span', '', /^【跨对话回/.test(text) ? '跨对话回复' : '跨对话协作'), ' · ', raw(relay[2]), ...(text.length > relay[0].length ? [' · ', raw(text.slice(relay[0].length))] : []));
+  else box.append(raw(text));
+  return box;
 }
 function runCard(id) {
   const node = liveTalks.get(id), items = liveDetail.get(id) || [], todos = liveDoing.filter(it => runChatOf(it) === id);
@@ -658,7 +672,7 @@ function runCard(id) {
     row.append(el('span', 'todo-mark run-mark', '▸'), todoMain(it), rstat);
     card.append(row);
   }
-  if (!todos.length && fg?.ask && !/^【(?:执行待办|待议讨论)/.test(fg.ask)) { const ask = el('div', 'run-ask', fg.ask); ask.translate = false; card.append(ask); }
+  if (!todos.length && fg?.ask && !/^【(?:执行待办|待议讨论)/.test(fg.ask)) card.append(askLine(fg.ask));
   if (stale && todos.length) card.append(el('div', 'run-hint', '这段对话已经停了，待办还挂着：做完了就勾完成，没做完就退回'));
   // 现在到哪了：第几步 · 在干什么（等回答的已经有「去回答」）
   if (fg && !asking) {
@@ -779,7 +793,7 @@ function drawTodoPanel(body, items) {
     right.append(execBtn);
   }
   head.append(left, right);
-  if (open.length) grp.append(head);
+  if (open.length) grp.append(head, el('p', 'gwhy', '还没开始做的，勾上点「执行」就交给 Agent'));
 
   // 刚删的：一窄行「已删除 xxx」和「撤销」；已经又有了的（别处放回来了）不再画
   needAsks.replaceChildren();
@@ -808,13 +822,13 @@ function drawTodoPanel(body, items) {
       all.onclick = () => runBusy(all, '处理中…', async () => { for (const it of fyi) if (!await todoPost({ id: ownerOf(it), action: 'status', itemId: it.id, status: 'done' })) break; await refreshDevPartial('todos'); });
       r.append(all);
     }
-    h.append(l, r); box.append(h);
+    h.append(l, r); box.append(h, el('p', 'gwhy', '看一眼就行，不用做什么'));
     for (const it of fyi) box.append(fyiRow(it));
     body.append(box);
   }
   grp.append(staleRuns);
   if (doing.length) {
-    const to = el('button', 'todo-doing', `进行中 ${doing.length}`); to.type = 'button';
+    const to = el('button', 'todo-doing'); to.type = 'button';   // 几条由 drawLive 照卡片数
     to.onclick = () => { if (window.parent !== window) window.parent.postMessage({ catbox: 'go', id: scopeId, tab: 'run' }, '*'); };
     grp.append(to);
   }
@@ -1014,6 +1028,7 @@ function drawTodoPanel(body, items) {
   };
   if (waiting.length) {
     const { box } = foldBox('waiting', '等别人处理', waiting.length);
+    box.append(el('p', 'gwhy', '你处理过了，在等对方回；到期没了结会转成待议'));
     for (const it of waiting) {
       const key = todoKey(it);
       const row = el('div', 'todo-row waiting');
@@ -1423,7 +1438,7 @@ function runRow({ title, parts, up, acts, log }) {
   }
   row.append(el('span', 'lamp'), what, box);
   if (log) {
-    const pre = el('pre', 'svclog'); pre.translate = false; pre.append(el('span', 'cb-loading inline')); row.append(pre);
+    const pre = el('pre', 'svclog'); pre.translate = false; pre.append(el('span', 'cb-loading')); row.append(pre);
     fetch(log).then(x => (x.ok ? x.json() : Promise.reject(new Error()))).then(x => { pre.textContent = x.text || ''; pre.scrollTop = pre.scrollHeight; }, () => { pre.textContent = '没连上，稍后再试'; pre.translate = true; });
   }
   return row;
@@ -1567,7 +1582,7 @@ async function drawResOnce() {
   if (isPlatform) {
     const box = el('section', 'group maintenance');
     // 上一份先画着，取到新的原地换，不先塌成转圈
-    if (maintenanceData) paintMaintenance(box, maintenanceData); else box.append(el('span', 'cb-loading inline'));
+    if (maintenanceData) paintMaintenance(box, maintenanceData); else box.append(el('div', 'cb-loading'));
     shared.append(box);
     void refreshMaintenance(box);
   }
@@ -1639,7 +1654,7 @@ function drawServices(body, j) {
       }
       row.append(el('span', 'lamp'), what, acts);
       if (openLogs.has(key)) {
-        const pre = el('pre', 'svclog'); pre.translate = false; pre.append(el('span', 'cb-loading inline'));
+        const pre = el('pre', 'svclog'); pre.translate = false; pre.append(el('span', 'cb-loading'));
         row.append(pre);
         fetch(`/api/procs/log?owner=${encodeURIComponent(s.owner)}&name=${encodeURIComponent(s.name)}`)
           .then(r => (r.ok ? r.json() : Promise.reject(new Error())))

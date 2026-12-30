@@ -13,6 +13,10 @@ function parsePort(n) {
   return Number.isInteger(p) && p >= 1024 && p <= 65535 ? p : 0;
 }
 
+// 剪辑里的 HTML 动画关在隔离的框里，来源是空的、不带设备的 Cookie：读它自己包里的文件靠地址里 64 位的口令认（由那个服务验，猜不到、只读、只管一个包）。
+// 只放行这一种地址，别的照样要配过对
+export const ticketed = (req, url) => req.method === 'GET' && /^\/svc\/\d+\/vibecut\/graphic\/[0-9a-f]{64}\/[^?]*$/.test(url.pathname) && !/(?:^|\/|%2f|%5c|\\)(?:\.|%2e){2}(?:$|\/|%2f|%5c|\\)/i.test(url.pathname);
+
 export function refererPort(req) {
   const ref = req.headers.referer;
   if (!ref) return 0;
@@ -35,7 +39,9 @@ function rewriteHtml(html, port) {
 
 // onUse(端口)：有请求经过就记一下（服务按需起停，算在用）；wake(端口, 等多久)：服务睡着时叫醒它，等它听上
 export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse = () => {}, wake = null, foreign = async () => false }) {
-  async function handle(req, res, url) {
+  // guest：没配对的（只凭地址里的口令，见 ticketed）：不叫醒服务、不算在用
+  async function handle(req, res, url, { guest = false } = {}) {
+    const page = !guest && req.method === 'GET' && /text\/html/.test(req.headers.accept || '');
     const origin = req.headers.origin;
     if (req.method !== 'GET' && req.method !== 'HEAD' && origin) {
       let ok = false;
@@ -70,15 +76,17 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
     }
     // 端口上是别套猫窝的服务：不转
     if (await foreign(port)) {
-      if (req.method === 'GET' && /text\/html/.test(req.headers.accept || '')) { res.writeHead(302, { Location: `/raw/catbox/tabs/wait/index.html?why=foreign&port=${port}` }); return res.end(); }
+      if (page) { res.writeHead(302, { Location: `/raw/catbox/tabs/wait/index.html?why=foreign&port=${port}` }); return res.end(); }
       res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify({ error: '端口上是另一套猫窝的服务，没有连它' }));
     }
     if (res.destroyed) return;   // 等的时候对方走了
-    onUse(port);
+    if (!guest) onUse(port);
     const headers = { ...req.headers, host: `127.0.0.1:${port}` };
     if (origin) headers.origin = `http://127.0.0.1:${port}`;
     delete headers.cookie;
+    // 浏览器那头看到的地址（服务写 CSP 里的绝对地址要用）
+    headers['x-catbox-base'] = `${req.socket?.encrypted ? 'https' : 'http'}://${req.headers.host}/svc/${port}`;
     delete headers.referer;
     delete headers['accept-encoding'];
     let told = false;
@@ -87,7 +95,7 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
       told = true;
       if (!res.headersSent) {
         // 浏览器直接打开的页面：服务睡着就叫醒、等它听上再让浏览器重来一次；叫不起来换成平台等待页（服务起来自己换回）；接口请求照旧给 502
-        if (req.method === 'GET' && /text\/html/.test(req.headers.accept || '')) {
+        if (page) {
           const safeSelf = /^\/(?![/\\])/.test(req.url) && !/[\x00-\x1f]/.test(req.url) ? req.url : '';
           const wait = `/raw/catbox/tabs/wait/index.html?url=${encodeURIComponent(safeSelf)}`;
           if (!wake) { res.writeHead(302, { Location: wait }); res.end(); return; }

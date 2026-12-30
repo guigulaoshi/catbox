@@ -6,15 +6,15 @@
 // POST /api/trash/restore { tid } → 放回去；POST /api/trash/purge { tid } → 马上从本地删掉、留记录；已经只剩记录的再 purge 就把记录也拿掉
 // POST /api/trash/fetch { tid } → 只剩记录的从备份取回（后台跑，GET 里看 fetching / fetchError）
 import { dropAgentFiles, nativeIds } from './agent-files.mjs';
-import { randomBytes } from 'node:crypto';
-import { mkdir, rm, rmdir } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, readdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
 
 export const TRASH_DAYS = 30;
 
 // marks：跟着对话走的左栏标记（隐藏、置顶）：归档时 take(ids) 拿走记在这一条里，恢复时 give(记下的) 放回去；新建的同名对话不沾旧的
-export function createRecycle({ home = '', closeTalk = null, agentHome = undefined, ownsAgents = true, dir = path.join(home, 'archived'), tree, talks, marks = null, wipe = null, pull = null, backup = null, days = TRASH_DAYS, now = Date.now, every = 6 * 3600e3, alerts = null, log = line => console.error(line) }) {
+export function createRecycle({ home = '', closeTalk = null, agentHome = undefined, ownsAgents = true, dir = path.join(home, 'archived'), tree, talks, marks = null, wipe = null, leaving = null, away = null, returning = null, returned = null, pull = null, backup = null, days = TRASH_DAYS, now = Date.now, every = 6 * 3600e3, alerts = null, log = line => console.error(line) }) {
   const file = path.join(dir, 'index.json');
   const ttl = days * 86400e3;
   let queue = Promise.resolve(), timer = null;
@@ -64,6 +64,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
   }
   async function put(id) {
     const n = await check(id);
+    await leaving?.();   // 按 uid 记着东西的各处先认一遍编号，挪走以后还收拾得到
     // 无痕模式对话：不进归档回收站、不留索引记录，立刻彻底删除目录、会话、标记与本机上传/交接/定时残留
     if (n.hidden) {
       // 先收掉它开着的 Agent（占着目录，Windows 上删不掉），记下各家的会话编号；目录真删掉了才清别的
@@ -78,13 +79,22 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
       if (ownsAgents) await dropAgentFiles(natives.filter(v => !used.has(v)), { home: agentHome }).catch(e => console.error(`清 Agent 会话记录没清完：${e.message}`));
       await talks.forget(res.ids);
       await marks?.take(res.ids).catch(() => null);
-      await wipe?.(res.ids, under.map(x => x.uid).filter(Boolean));
+      await wipe?.(under.map(x => x.id), under.map(x => x.uid || ''));
       if (home) {
-        for (const cid of res.ids) {
+        const safeChild = (base, name) => {
+          const s = String(name || '');
+          if (!s || s === '.' || s === '..' || s.includes('/') || s.includes('\\') || s.includes('\0')) return '';
+          const root = path.resolve(base), target = path.resolve(root, s);
+          return target.startsWith(root + path.sep) ? target : '';
+        };
+        for (const cid of [...res.ids, ...under.map(x => x.uid).filter(Boolean)]) {
           const safe = String(cid).replace(/[^\p{L}\p{N}_.-]+/gu, '_');
           for (const sub of ['uploads', 'handoffs', 'schedules']) {
-            await rm(path.join(home, sub, cid), { recursive: true, force: true }).catch(() => {});
-            if (safe !== cid) await rm(path.join(home, sub, safe), { recursive: true, force: true }).catch(() => {});
+            const base = path.join(home, sub);
+            for (const key of new Set([cid, safe])) {
+              const target = safeChild(base, key);
+              if (target) await rm(target, { recursive: true, force: true }).catch(() => {});
+            }
           }
         }
       }
@@ -94,6 +104,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     const book = await talks.all();
     // 不变的编号归档前补上：恢复回来认得出是这一段（设备上另存的草稿靠它放回去）
     const uid = await tree.uidFor(id).catch(() => '');
+    const pairs = (await tree.nodes()).filter(x => x.id === id || x.id.startsWith(`${id}.`)).map(x => [x.id, x.uid || '']);
     // 没挪成（只读、磁盘满）的不在归档里留空目录
     const res = await tree.remove(id, { into: path.join(dir, tid) }).catch(async e => { await rmdir(path.join(dir, tid)).catch(() => {}); throw e; });
     const kept = Object.fromEntries(res.ids.filter(x => book[x]).map(x => [x, book[x]]));
@@ -105,6 +116,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
       throw e;
     }
     await talks.forget(res.ids);
+    await away?.(pairs)?.catch?.(e => console.error(`归档后收拾记录：${e.message}`));   // 按对话记的留痕、已读放一边，恢复回来还在
     return { ...res, tid };
   }
   // 上级换了编号、挪了目录（map：旧编号 → 新编号；dirs：{ from, to }）：归档里它下级的编号、原处、清单位置跟着改，恢复时回到它现在的下面。
@@ -139,7 +151,8 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     if (upId && !ids.includes(upId)) {
       throw new Error(list.some(x => !x.gone && (x.ids || [x.id]).includes(upId)) ? '上级对话也在归档里，先恢复上级' : '上级对话已经不在了');
     }
-    // 会话记录先放：放不上时目录还没动，能再试
+    // 会话记录先放：放不上时目录还没动，能再试。左栏里这会儿还没有它，先说清编号是哪个 uid 的（刚归档的同名新对话占过这个编号）
+    await returning?.([...await uids([e])]);
     const addedTalks = await talks.putBack(e.talks);
     try { await tree.restore({ ...moveHome(e), trashed: here(e) }); } catch (err) {
       const rollback = Array.isArray(addedTalks) ? addedTalks : Object.keys(e.talks || {});
@@ -147,6 +160,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
       throw err;
     }
     if (e.marks) await marks?.give(e.marks).catch(() => {});
+    await returned?.(moveHome(e).from)?.catch?.(err => console.error(`恢复后收拾记录：${err.message}`));
     await change(l => { const i = l.findIndex(x => x.tid === tid); if (i >= 0) l.splice(i, 1); });
     if (e.trashed) await rm(path.join(dir, tid), { recursive: true, force: true }).catch(() => {});
     return { id: e.id, ids: e.ids };
@@ -209,6 +223,26 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
   const reachable = kind => kind !== 'none' && kind !== 'timemachine';
   const items = async () => { const kind = await backupKind(); return (await read()).sort((a, b) => b.at - a.at).map(e => ({ tid: e.tid, id: e.id, ...(e.uid ? { uid: e.uid } : {}), name: e.name, at: e.at, until: e.at + ttl, moved: !!e.trashed, gone: e.gone || 0, from: e.from || '', count: e.ids?.length || 1, canFetch: !!(pull && e.gone && e.trashed && reachable(kind)), ...(e.gone && !reachable(kind) ? { backup: kind } : {}), ...(jobs.has(e.tid) ? { fetching: jobs.get(e.tid).running, fetchError: jobs.get(e.tid).error } : {}) })); };
 
+  // 归档里各段（连下级）的 编号 → uid；没有 uid 的补上，恢复回来、用量记账都认得是哪段。同一个编号归档过几回的认最近那回
+  async function uids(only = null) {
+    const out = new Map();
+    const walk = async (d, id, known) => {
+      const file = path.join(d, '.catbox', 'chat.json'), meta = await readJson(file, null);
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return;
+      let uid = typeof meta.uid === 'string' && meta.uid;
+      if (!uid) { uid = known || randomUUID(); await writeJson(file, { ...meta, uid }, { pretty: true, mode: 0o644 }).catch(() => { uid = ''; }); }
+      if (uid && !out.has(id)) out.set(id, uid);
+      for (const sub of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+        if (!sub.isDirectory() || sub.name.startsWith('.') || sub.name === 'node_modules') continue;
+        const kid = path.join(d, sub.name), m = await readJson(path.join(kid, '.catbox', 'chat.json'), null);
+        if (m) { await walk(kid, `${id}.${m.id || sub.name}`, ''); continue; }
+        // 下级放在一个子目录里的（模板的 childrenIn）再往里看一层
+        for (const g of await readdir(kid, { withFileTypes: true }).catch(() => [])) if (g.isDirectory() && !g.name.startsWith('.')) { const gd = path.join(kid, g.name), gm = await readJson(path.join(gd, '.catbox', 'chat.json'), null); if (gm) await walk(gd, `${id}.${gm.id || g.name}`, ''); }
+      }
+    };
+    for (const e of only || (await read()).sort((a, b) => b.at - a.at)) if (e.trashed && !e.gone) await walk(here(e), e.id, e.uid || ''); else if (e.uid && !out.has(e.id)) out.set(e.id, e.uid);
+    return out;
+  }
   async function handle({ req, url, send, body }) {
     const p = url.pathname;
     if (!p.startsWith('/api/trash')) return false;
@@ -230,6 +264,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     return false;
   }
   return {
+    uids,
     check, put, restore, remap, purge, sweep, items, handle, dir, fetchBack,
     start() { if (!timer) { const run = () => void sweep().catch(e => log(`归档清理出错：${e.message}`)); run(); timer = setInterval(run, every); timer.unref?.(); } },
     stop() { clearInterval(timer); timer = null; },

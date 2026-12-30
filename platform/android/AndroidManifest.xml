@@ -55,6 +55,7 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Ongoing notification showing what the paired computer is working on" />
     </service>
     <service android:name=".UploadService" android:exported="false" android:foregroundServiceType="dataSync" />
+    <service android:name=".SaveService" android:exported="false" android:foregroundServiceType="dataSync" />
     <service android:name=".Notify$Check" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
   </application>
 </manifest>

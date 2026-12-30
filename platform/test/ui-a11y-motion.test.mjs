@@ -94,6 +94,7 @@ test('真实渲染：reduced-motion 停流光留静态指示、.cb-loading 停�
     assert.equal(zhLabel, '收起下级');
 
     // 2. prefers-reduced-motion: reduce 下左栏在忙节点（未选中与选中）停止流光且有静态指示
+    const idle = await page.evaluate(() => Object.fromEntries([['home', '.home'], ['unselected', '.node[data-id="a"]'], ['selected', '.node[data-id="a.b"]']].map(([k, sel]) => [k, getComputedStyle(document.querySelector(sel)).backgroundColor])));
     for (const sel of ['.home', '.node[data-id="a"]', '.node[data-id="a.b"]']) {
       await page.$eval(sel, el => el.setAttribute('data-phase', 'run'));
     }
@@ -107,8 +108,8 @@ test('真实渲染：reduced-motion 停流光留静态指示、.cb-loading 停�
           anim: before.animationName,
           bg: before.backgroundImage,
           shadow: self.boxShadow,
-          dotDisplay: dot.display,
-          dotShadow: dot.boxShadow,
+          rowBg: self.backgroundColor,
+          dot: dot.display === 'none' ? 'none' : `${dot.backgroundColor} ${dot.boxShadow}`,
         };
       };
       return {
@@ -120,8 +121,8 @@ test('真实渲染：reduced-motion 停流光留静态指示、.cb-loading 停�
     for (const [k, s] of Object.entries(runStyles)) {
       assert.equal(s.anim, 'none', `${k} 在 reduced-motion 下不应跑流光动画`);
       assert.equal(s.bg, 'none', `${k} 在 reduced-motion 下不应画流光背景`);
-      assert.equal(s.dotDisplay, 'block', `${k} 在 reduced-motion 下应显示静态圆环指示`);
-      assert.notEqual(s.dotShadow, 'none', `${k} 静态圆环应有蜂蜜色描边`);
+      assert.notEqual(s.rowBg, idle[k], `${k} 在忙时底色不同`);
+      assert.ok(['none', 'rgba(0, 0, 0, 0) none'].includes(s.dot), `${k} 在忙不画圆点：圆点只表示要你看`);
     }
     assert.notEqual(runStyles.unselected.shadow, 'none', '未选中在忙节点应有左侧静态指示条');
 

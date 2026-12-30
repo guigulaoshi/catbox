@@ -27,19 +27,10 @@ export const isPushTest = f => f.endsWith('.push.test.mjs');
 // top 是仓库根，rel 是目录相对它的路径；回相对仓库根的路径，指纹、改动补丁、要不要跑测试都用这一份
 export const PLATFORM_COVER = ['platform', 'skills', 'AGENTS.md', 'DESIGN.md', '.githooks'];
 export const coverOf = (top, rel) => (rel === 'platform' ? PLATFORM_COVER.filter(p => existsSync(path.join(top, p))) : [rel || '.']);
+// 平台里逐个查模板代码和说明的几份测试：只改了模板的合回前也跑（几秒），不等到下次有人改平台才发现
+export const TEMPLATE_GUARDS = ['cards', 'loading-one', 'no-fixed-sleep', 'portable', 'private-data', 'project-skills', 'python-utf8', 'repo-rules', 'review-rules-guards', 'safe-area', 'test-export'].map(n => `test/${n}.test.mjs`);
+export { chatServerFiles } from '../lib/restart-scope.mjs';
 export const platformTouched = files => files.some(f => PLATFORM_COVER.some(p => f === p || f.startsWith(`${p}/`)));
-
-// 对话服务（chat-server.mjs）直接、间接引到的平台文件：改到任何一个，只重启主服务它还在跑旧代码
-export function chatServerFiles(platDir) {
-  const seen = new Set(), queue = [path.join(platDir, 'chat-server.mjs')];
-  while (queue.length) {
-    const file = queue.pop();
-    if (seen.has(file) || !existsSync(file)) continue;
-    seen.add(file);
-    for (const m of readFileSync(file, 'utf8').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.\.?\/[^'"]+)['"]/g)) queue.push(path.resolve(path.dirname(file), m[1]));
-  }
-  return new Set([...seen].map(f => `platform/${path.relative(platDir, f).split(path.sep).join('/')}`));
-}
 
 // 一批步骤跑完：各多少、算不算过、退出码（跳过的不算没过）
 export function tally(results) {

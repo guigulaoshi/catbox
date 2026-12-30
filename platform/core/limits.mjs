@@ -19,24 +19,35 @@ const sleep = ms => new Promise(r => setTimeout(r, ms).unref?.());
 const MAX_WAIT = 24 * 3600e3;  // 定时器一次最多定这么久（超过 2^31-1 毫秒的会立刻触发），没到点再接着定
 const KEEP_MS = 7 * 86400e3;  // 处理过的记号留一周，免得重启后同一次停下又处理一回
 
-export function createLimits({ chat, agents, switcher, store, file = '', every = 10 * 60e3, after = AFTER_MS, now = Date.now, log = line => console.error(line), alerts = null, gap = 3000 }) {
-  // id → { at: 处理过的那次 limit.at, due: 几点接着做（0 = 不用等）, resetAt: 已知的恢复时间, tries: 不知道几点恢复时连着试了几回, poked: 上回去试的时间 }
+export function createLimits({ chat, agents, switcher, store, file = '', every = 10 * 60e3, after = AFTER_MS, now = Date.now, log = line => console.error(line), alerts = null, gap = 3000, uidOf = async id => id, idOf = async uid => uid }) {
+  // 按对话的 uid 记（移动不变，新建同名的不沾旧的）。uidOf(编号)、idOf(uid, 上回的编号)：没有这段对话回空
+  // uid → { id: 上回的编号, parked: 到点时对话不在（归档了），不再自动发, at: 处理过的那次 limit.at, due: 几点接着做（0 = 不用等）, resetAt: 已知的恢复时间, tries: 不知道几点恢复时连着试了几回, poked: 上回去试的时间 }
   const handled = new Map();
-  const timers = new Map();    // id → 等恢复的定时器
+  const timers = new Map();    // uid → 等恢复的定时器
   let loop = null, loaded = null, saving = Promise.resolve();
 
   const load = () => (loaded ||= (async () => {
     if (!file) return;
     let j = {};
     try { j = JSON.parse(await readFile(file, 'utf8').catch(() => '{}') || '{}'); } catch { j = {}; }
-    for (const [id, v] of Object.entries(j && typeof j === 'object' ? j : {})) if (v && Number(v.at) && (now() - v.at < KEEP_MS || Number(v.due))) handled.set(id, { at: Number(v.at), due: Number(v.due) || 0, resetAt: Number(v.resetAt) || 0, tries: Number(v.tries) || 0, poked: Number(v.poked) || 0, miss: Number(v.miss) || 0, text: String(v.text || '') });
+    let old = false;
+    for (const [k, v] of Object.entries(j && typeof j === 'object' ? j : {})) {
+      if (!v || !Number(v.at) || !(now() - v.at < KEEP_MS || Number(v.due) || v.parked)) continue;
+      // 老记录是按编号存的：找到那段补上 uid；对话已经没了的认不出是谁，拿掉
+      const uid = v.id ? k : await Promise.resolve(uidOf(k)).catch(() => k);
+      if (!v.id) old = true;
+      if (uid) handled.set(uid, { id: String(v.id || k), ...(v.parked ? { parked: true } : {}), at: Number(v.at), due: Number(v.due) || 0, resetAt: Number(v.resetAt) || 0, tries: Number(v.tries) || 0, poked: Number(v.poked) || 0, miss: Number(v.miss) || 0, text: String(v.text || '') });
+    }
+    if (old) await save();
   })().catch(() => { loaded = null; }));
   const save = () => {
     if (!file) return saving;
     saving = saving.then(() => writeText(file, JSON.stringify(Object.fromEntries(handled)), { mode: 0o644 })).catch(e => log(`额度：记号写不进去：${e.message || e}`));
     return saving;
   };
-  const mark = (id, at, due = 0, more = {}) => { const prev = handled.get(id); handled.set(id, { resetAt: 0, tries: 0, poked: 0, miss: 0, text: '', ...(prev?.at === at ? prev : {}), ...more, at, due }); return save(); };
+  const mark = (uid, at, due = 0, more = {}) => { const prev = handled.get(uid); handled.set(uid, { id: prev?.id || uid, resetAt: 0, tries: 0, poked: 0, miss: 0, text: '', ...(prev?.at === at ? prev : {}), ...more, at, due }); return save(); };
+  // 这次停下还归这里管：等的工夫里对话可能删了，或又停了一次
+  const still = (uid, at) => handled.get(uid)?.at === at;
 
   async function sessions() {
     const r = await chat.term('sessions').catch(() => null);
@@ -44,8 +55,12 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     return j?.sessions || [];
   }
   // 对话开着就直接说；没开着先开起来；换 Agent 刚重开的，起好之前会被拒，多试几次
-  async function say(id, text) {
+  // 每回都重新按 uid 找：试的这会儿对话移走、归档了不会发到别的对话里
+  async function say(uid, text) {
+    let id = '';
     for (let i = 0; i < 10; i++) {
+      id = await idOf(uid, handled.get(uid)?.id);
+      if (!id) return false;
       await chat.ensure(id).catch(() => null);
       const r = await chat.term('agent/send', { method: 'POST', id, body: { text } }).catch(() => null);
       if (r?.ok) return true;
@@ -62,45 +77,53 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
     } catch { return true; }
   }
   // 到点 due 接着做；重启后照落盘的 due 重新定上（已经过了的马上做）
-  function arm(id, at, due) {
-    clearTimeout(timers.get(id));
+  function arm(uid, at, due) {
+    clearTimeout(timers.get(uid));
     const left = due - now();
-    const t = setTimeout(left > MAX_WAIT ? () => arm(id, at, due) : async () => {
-      timers.delete(id);
+    const t = setTimeout(left > MAX_WAIT ? () => arm(uid, at, due) : async () => {
+      timers.delete(uid);
       // 排上以后你改成了「停下不动」：不发
-      if ((await agents.onLimit().catch(() => null))?.mode === 'stop') { await mark(id, at, 0); return; }
+      if ((await agents.onLimit().catch(() => null))?.mode === 'stop') { await mark(uid, at, 0); return; }
+      if (!still(uid, at)) return;
+      // 对话不在了（归档、删了）：不发也不再试，记号留着；恢复回来由用户自己接着说
+      const id = await idOf(uid, handled.get(uid).id);
+      if (!still(uid, at)) return;
+      if (!id) { await mark(uid, at, 0, { parked: true }); return; }
       // 对话服务重启过、这一条还没开：先开起来，它会带回落盘的额度记号
       await chat.ensure(id).catch(() => null);
       const s = (await sessions()).find(x => x.id === id);
-      const had = handled.get(id) || {}, known = (had.resetAt || 0) > 0;
+      if (!still(uid, at)) return;
+      const had = handled.get(uid), known = (had.resetAt || 0) > 0;
       // 期间你自己说过话、或者已经接着在干：不用再催
-      if (s && (!s.limit || s.limit.at !== at || s.phase === 'run')) { await mark(id, at, 0, { poked: now() }); return; }
+      if (s && (!s.limit || s.limit.at !== at || s.phase === 'run')) { await mark(uid, at, 0, { id, poked: now() }); return; }
       log(`额度：${id} 到点了，接着做`);
       // 不知道几点恢复的只是去试一下，不说「恢复了」；发出去了才算完，没发出去的隔一阵再来
-      if (await say(id, had.text || (known ? '额度应该恢复了，接着刚才没做完的事继续做。' : '试一下额度恢复了没有：恢复了就接着刚才没做完的事继续做。'))) await mark(id, at, 0, { poked: now(), miss: 0, text: '' });
-      else await again(id, at);
+      const sent = await say(uid, had.text || (known ? '额度应该恢复了，接着刚才没做完的事继续做。' : '试一下额度恢复了没有：恢复了就接着刚才没做完的事继续做。'));
+      if (!still(uid, at)) return;
+      if (sent) await mark(uid, at, 0, { id, poked: now(), miss: 0, text: '' });
+      else await again(uid, id, at);
     }, Math.max(0, Math.min(left, MAX_WAIT)));
     t.unref?.();
-    timers.set(id, t);
+    timers.set(uid, t);
   }
   // 没发出去：1 分钟后再来，每次翻倍，最多隔半小时；连着几次都不行就报给用户，照样接着试
-  async function again(id, at, text = handled.get(id)?.text || '') {
-    const miss = (handled.get(id)?.miss || 0) + 1, due = now() + Math.min(MISS_MAX, MISS_MS * 2 ** (miss - 1));
-    await mark(id, at, due, { miss, text });
+  async function again(uid, id, at, text = handled.get(uid)?.text || '') {
+    const miss = (handled.get(uid)?.miss || 0) + 1, due = now() + Math.min(MISS_MAX, MISS_MS * 2 ** (miss - 1));
+    await mark(uid, at, due, { id, miss, text });
     if (miss === 3) await alerts?.report({ key: `limit:${id}:${at}`, to: id, title: '额度恢复了但没接上', text: `⚠️ 额度到点了，但「${id}」一直打不开或发不进去（可能正开在 Claude 应用里），刚才没做完的事还停着。平台会接着试；也可以自己打开那段对话说一声「接着做」。` }).catch(() => {});
-    arm(id, at, due);
+    arm(uid, at, due);
   }
   // prev：这段对话上一次停下的记号（处理新的一次之前取）
-  async function waitFor(id, at, resetAt, prev = null) {
+  async function waitFor(uid, at, resetAt, prev = null) {
     // 这次没说几点恢复，但前面报过、还没到：照前面的等
     if (!resetAt && prev?.resetAt > now()) resetAt = prev.resetAt;
     // 不知道几点恢复：上回去试了、没多久又撞上，间隔翻倍
     const tries = !resetAt && prev?.poked && at - prev.poked < TRIED_MS ? (prev.tries || 0) + 1 : 0;
     const due = now() + (resetAt ? Math.max(0, resetAt - now()) + after : Math.min(RETRY_MS * 2 ** tries, RETRY_MAX));
-    await mark(id, at, due, { resetAt, tries, poked: 0 });
-    arm(id, at, due);
+    await mark(uid, at, due, { resetAt, tries, poked: 0 });
+    arm(uid, at, due);
   }
-  async function handOff(id, at, resetAt, fallbacks, prev = null) {
+  async function handOff(uid, id, at, resetAt, fallbacks, prev = null) {
     const cur = await switcher.current(id).catch(() => null);
     const list = await switcher.catalog({ includeHidden: true }).catch(() => []);
     const curKey = cur ? `${cur.agent}:${cur.model}` : '';
@@ -129,23 +152,25 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
           if (r?.said) return;
         }
       } catch (e) { log(`额度：${id} 换 ${key} 没换成：${e.message || e}`); continue; }
-      if (!(await say(id, text))) await again(id, at, text);
+      if (!(await say(uid, text)) && still(uid, at)) await again(uid, id, at, text);
       return;
     }
     log(`额度：${id} 备用模型都没额度，等恢复`);
-    await waitFor(id, at, resetAt, prev);
+    if (still(uid, at)) await waitFor(uid, at, resetAt, prev);
   }
   async function check() {
     await load();
     const list = await sessions();
     const { mode, fallbacks } = await agents.onLimit();
     for (const s of list) {
-      if (!s.limit || handled.get(s.id)?.at === s.limit.at || s.phase === 'run') continue;
-      const prev = handled.get(s.id) || null;
-      await mark(s.id, s.limit.at, 0);
+      if (!s.limit || s.phase === 'run') continue;
+      const uid = await Promise.resolve(uidOf(s.id)).catch(e => { log(`额度：${s.id} 认不出是哪段对话：${e.message || e}`); return ''; });
+      if (!uid || handled.get(uid)?.at === s.limit.at) continue;
+      const prev = handled.get(uid) || null;
+      await mark(uid, s.limit.at, 0, { id: s.id });
       if (mode === 'stop') continue;
-      if (mode === 'switch' && fallbacks.length) await handOff(s.id, s.limit.at, s.limit.resetAt || 0, fallbacks, prev);
-      else await waitFor(s.id, s.limit.at, s.limit.resetAt || 0, prev);
+      if (mode === 'switch' && fallbacks.length) await handOff(uid, s.id, s.limit.at, s.limit.resetAt || 0, fallbacks, prev);
+      else await waitFor(uid, s.limit.at, s.limit.resetAt || 0, prev);
     }
   }
   const run = () => check().catch(e => log(`额度：${e.message || e}`));
@@ -153,7 +178,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
   async function resume() {
     await load();
     const cut = now() - KEEP_MS;
-    for (const [id, v] of handled) if (v.at < cut && !v.due) handled.delete(id); else if (v.due && !timers.has(id)) arm(id, v.at, v.due);
+    for (const [uid, v] of handled) if (v.at < cut && !v.due && !v.parked) handled.delete(uid); else if (v.due && !timers.has(uid)) arm(uid, v.at, v.due);
     await run();
   }
   // POST /api/limits/hit（对话服务在一段对话因为额度用完停下时发）：马上处理
@@ -166,33 +191,34 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
   }
   async function isLimited(id) {
     await load();
-    if (handled.get(id)?.due) return true;
+    if (handled.get(await uidOf(id))?.due) return true;
     const s = (await sessions()).find(x => x.id === id);
     return !!(s?.limit && s.phase !== 'run');
   }
   async function clear(id) {
     await load();
-    clearTimeout(timers.get(id));
-    timers.delete(id);
-    const prev = handled.get(id);
-    if (prev?.due) { handled.set(id, { ...prev, due: 0 }); await save(); }
+    const uid = await uidOf(id);
+    clearTimeout(timers.get(uid));
+    timers.delete(uid);
+    const prev = handled.get(uid);
+    if (prev?.due) { handled.set(uid, { ...prev, due: 0 }); await save(); }
   }
-  async function forget(ids) {
+  async function forget(uids) {
     await load();
     let hit = false;
-    for (const id of ids || []) {
-      clearTimeout(timers.get(id));
-      timers.delete(id);
-      if (handled.delete(id)) hit = true;
+    for (const uid of uids || []) {
+      clearTimeout(timers.get(uid));
+      timers.delete(uid);
+      if (handled.delete(uid)) hit = true;
     }
     if (hit) await save();
   }
-  // 对话换了编号：等恢复的记号和定时器跟着走
+  // 对话换了编号：记着的「上回的编号」跟着改（目录被拷过、几段 uid 一样时靠它认）
   async function remap(map) {
     await load();
-    const hit = [...handled].filter(([id]) => map[id]);
-    for (const [id] of hit) { clearTimeout(timers.get(id)); timers.delete(id); handled.delete(id); }
-    for (const [id, v] of hit) { handled.set(map[id], v); if (v.due) arm(map[id], v.at, v.due); }
+    const uids = new Set(await Promise.all(Object.values(map).map(id => uidOf(id))));
+    const hit = [...handled].filter(([uid, v]) => map[v.id] && uids.has(uid));
+    for (const [, v] of hit) v.id = map[v.id];
     if (hit.length) await save();
   }
   return {

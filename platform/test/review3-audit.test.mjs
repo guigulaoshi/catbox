@@ -119,3 +119,26 @@ test('静态守卫：review-tests 监听、templateDir、os.homedir 脱敏、ses
   const osSrc = await readFile(path.join(plat, 'lib/os.mjs'), 'utf8');
   assert.match(osSrc, /ERRORLEVEL/, 'withExitCode 兼容 Windows cmd.exe');
 });
+
+test('存 README：动笔后别处改过的不盖掉，回 409；带现在这份的 hash 存得上；不带的照旧能存', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'cb-readme-base-')), file = path.join(top, 'README.md');
+  const skills = createSkills({ root: top, selfDir: top, tree: { nodes: async () => [{ id: 'catbox', dir: top }] } });
+  const call = async (method, body = null) => {
+    let out;
+    await skills.handle({ req: { method, headers: {} }, res: {}, url: new URL('http://127.0.0.1/api/about/readme?id=catbox&lang=en'), send: (code, j) => { out = { code, j }; }, body: async () => ({ id: 'catbox', lang: 'en', ...body }) });
+    return out;
+  };
+  try {
+    await writeFile(file, '# 一');
+    const { j: { readme } } = await call('GET');
+    await writeFile(file, '# 别处改的');
+    const no = await call('POST', { text: '# 我改的', baseHash: readme.hash });
+    assert.equal(no.code, 409);
+    assert.equal(await readFile(file, 'utf8'), '# 别处改的');
+    const ok = await call('POST', { text: '# 二', baseHash: (await call('GET')).j.readme.hash });
+    assert.equal(ok.code, 200);
+    assert.equal((await call('POST', { text: '# 三', baseHash: ok.j.readme.hash })).code, 200, '存完接着改接着存');
+    assert.equal((await call('POST', { text: '# 旧页面存的' })).code, 200);
+    assert.equal(await readFile(file, 'utf8'), '# 旧页面存的');
+  } finally { await rm(top, { recursive: true, force: true }); }
+});

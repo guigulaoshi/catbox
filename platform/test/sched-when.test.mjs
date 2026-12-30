@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openBrowser } from './_browser.mjs';
-import { atText, summarizeSched, whenText } from '../tabs/dev/sched.js';
+import { atText, kindOf, summarizeSched, whenText } from '../tabs/dev/sched.js';
 import { createSchedules, nextAfter, parseWhen } from '../core/schedules.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -174,6 +174,12 @@ const t = setInterval(() => {
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('列在哪一栏：夜里每天一次的算每晚，每小时或更密的算每小时，别的都算其他', () => {
+  const by = k => ['nightly', ' Nightly', '30 4 * * *', '0 23 * * *', '0 6 * * *', '7 * * * *', '*/10 * * * *', '0 9 * * *', '15 */6 * * *', '0 5 1 * *', '0 4 * * 1', '2027-01-02 04:00', ''].filter(w => kindOf(w) === k);
+  assert.deepEqual([by('nightly'), by('hourly')], [['nightly', ' Nightly', '30 4 * * *', '0 23 * * *', '0 6 * * *'], ['7 * * * *', '*/10 * * * *']]);
+  assert.equal(by('other').length, 6);
 });
 
 test('只读 GET /api/schedules 读取（含顺手收已结束任务）不触发 onChange 事件', async () => {

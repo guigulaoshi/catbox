@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apply, installedRepos, mergingFile, plan, recover } from '../bin/self-update.mjs';
+import { apply, finish, installedRepos, mergingFile, plan, recover, sick } from '../bin/self-update.mjs';
 import { createSelfUpdate, runFile } from '../core/self-update.mjs';
 import { writeJson } from '../lib/agent/jsonfile.mjs';
 import { createCatbox } from '../server.mjs';
@@ -62,9 +62,10 @@ test('查到新版、换代码、记下要收尾的；换完是最新、提示�
     assert.equal(run.phase, 'applied');
     assert.deepEqual(run.repos.map(r => [r.slug, r.from]), [['guigulaoshi/catbox', from]]);
     v = await up.view();
-    assert.deepEqual([v.current, v.available, v.needsRestart], ['v0.0.10', false, true]);
+    assert.deepEqual([v.current, v.available, v.needsRestart], ['v0.0.10', false, false], '只换了服务不加载的文件：不用重启');
+    await release(s.src, 'platform/core/x.mjs', 'export const x = 1;\n', 'v0.0.11'); await apply(s); await up.check(); v = await up.view(); assert.deepEqual([v.current, v.needsRestart], ['v0.0.11', true]);
     // 收尾没做完又来新版：还记得最早从哪换过来的，外壳要不要重打才算得对
-    await release(s.src, 'platform/a.txt', 'three\n', 'v0.0.11');
+    await release(s.src, 'platform/a.txt', 'three\n', 'v0.0.12');
     await apply(s);
     assert.equal(JSON.parse(await text(runFile(s.home))).repos[0].from, from);
   } finally { await s.done(); }
@@ -209,10 +210,46 @@ test('收尾半路被收掉（电脑重启）：主服务起来接着做，几�
   } finally { await s.done(); }
 });
 
+test('更新后自检：新版跑不起来就退回这次更新前、再起一遍、说清原因；更新后又提交过的不退；没新毛病的照常收尾', async () => {
+  const s = await setup();
+  try {
+    await release(s.src, 'platform/a.txt', 'two\n', 'v0.0.10'); await apply(s); const good = g(s.root, 'rev-parse', 'HEAD');
+    // 上一版只差外壳没换：欠着的收尾还在，这次更新退也只退一版
+    await finish({ ...s, start: async () => 0, check: async () => '', shell: async () => { throw new Error('桌面外壳没换新：网络不通'); } });
+    const run = async () => JSON.parse(await text(runFile(s.home))), up = createSelfUpdate({ root: s.root, home: s.home }), sent = [], tell = createSelfUpdate({ root: s.root, home: s.home, report: async x => sent.push(x) });
+    assert.equal((await run()).phase, 'app'); let v = await up.view(); assert.deepEqual([v.error, v.appOld, v.restarting], ['', '桌面外壳没换新：网络不通', false], '外壳没换不算更新失败');
+    await tell.reportFailure(); await tell.reportFailure(); assert.equal(sent.length, 1); assert.match(sent[0].text, /能照常用/); assert.equal(await up.leftover(), false, '不自己反复重打');
+
+    // 再点一次只重打外壳，服务不重启
+    const calls = []; await apply(s); assert.equal(await up.takeFinish(), true);
+    await finish({ ...s, start: async a => { calls.push(a.join(' ')); return 0; }, check: async () => '', shell: async () => { calls.push('shell'); throw new Error('桌面外壳没换新：网络不通'); } }); assert.deepEqual(calls.splice(0), ['shell']);
+
+    await release(s.src, 'platform/a.txt', 'three\n', 'v0.0.11'); await apply(s);
+    const states = ['对话打不开：坏了', '']; process.exitCode = 0;
+    await finish({ ...s, start: async a => { calls.push(a.join(' ')); return 0; }, check: async () => states.shift(), shell: async () => { calls.push('shell'); } }); process.exitCode = 0;
+    assert.deepEqual(calls.splice(0), ['all --wait', 'restart']); assert.equal(g(s.root, 'rev-parse', 'HEAD'), good, '退到上一版，不是最早那版'); assert.equal(await text(path.join(s.root, 'platform', 'a.txt')), 'two\n');
+    let r = await run(); assert.equal(r.phase, 'failed'); assert.match(r.error, /对话打不开：坏了.*已经自动退回/); assert.deepEqual(r.repos, []);
+    await tell.reportFailure(); assert.match(sent.at(-1).text, /命令行 Agent[\s\S]*INSTALL\.md/);
+
+    // 更新后又提交过别的：不退，照实说
+    await apply(s); await put(s.root, 'mine.txt', 'x'); g(s.root, 'add', '-A'); g(s.root, 'commit', '-qm', 'mine'); const mine = g(s.root, 'rev-parse', 'HEAD');
+    await finish({ ...s, start: async () => 0, check: async () => '主服务没起来', shell: async () => {} }); process.exitCode = 0;
+    r = await run(); assert.match(r.error, /没能自动退回/); assert.equal(g(s.root, 'rev-parse', 'HEAD'), mine);
+  } finally { process.exitCode = 0; await s.done(); }
+});
+
+test('自检：主服务、对话服务、「猫窝」这段都好用才算好；一时没起来的多等一会儿，说得出是哪一样和原因', async () => {
+  const world = bad => async url => { const p = new URL(url).pathname; if (bad[p] === 'down') throw new Error('x'); return bad[p] ? Response.json({ error: bad[p] }, { status: 500 }) : Response.json({}); };
+  const ask = f => sick('http://127.0.0.1:1', { tries: 3, wait: 1, fetchImpl: f });
+  assert.equal(await ask(world({})), ''); assert.equal(await ask(world({ '/api/ping': 'down' })), '主服务没起来');
+  assert.equal(await ask(world({ '/term/api/sessions': 'down' })), '对话服务没起来'); assert.equal(await ask(world({ '/api/chat/resolve': '打开对话时出错：x' })), '对话打不开：打开对话时出错：x');
+  let n = 0; assert.equal(await ask(async u => (n++ < 2 ? world({ '/api/ping': 'down' })(u) : world({})(u))), '');
+});
+
 test('设置 › 通用：有新版显示提醒和更新按钮，点了显示更新中，换好提示重启；中英文都不折行', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
   const s = await setup();
   await writeFile(path.join(s.home, 'roots.json'), '[]');
-  await release(s.src, 'platform/a.txt', 'two\n', 'v0.0.10');
+  await release(s.src, 'platform/core/x.mjs', 'export const x = 1;\n', 'v0.0.10');
   const box = createCatbox({ home: s.home, selfDir: plat, catboxDir: path.join(s.top, 'nest'), templatesDir: path.join(s.top, 'templates'), agentOptions: { models: async () => ({}) }, selfUpdateOptions: { root: s.root } });
   await createSelfUpdate({ root: s.root, home: s.home }).check();
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));

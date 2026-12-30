@@ -25,6 +25,8 @@ test('没变的不再问电脑；电脑上改了代码、换了图标，再打�
   const box = createCatbox({ home, selfDir: self, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), templatesDir: path.dirname(tpl), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
   const id = await box.tree.add({ name: '甲', template: 'film' });
+  const lists = await Promise.all([1, 2, 3].map(() => fetch(`http://127.0.0.1:${box.server.address().port}/api/tree`).then(r => r.json())));
+  assert.ok(lists.every(x => x.stamp && x.code.shell), '刚启动时几个一起来问，个个都拿到代码版本');
   const seen = [];
   box.server.prependListener('request', req => { const p = new URL(req.url, 'http://x').pathname; if (!/^\/(term\/)?api\/(?!templates\/icon)/.test(p) && !p.startsWith('/term/') && p !== '/sw.js') seen.push(p); });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -37,11 +39,14 @@ test('没变的不再问电脑；电脑上改了代码、换了图标，再打�
     await open();
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => {}));
     await open(); await open();
-    // 还不知道代码版本时就存下的那几样，下次用到才重取、记上版本：多打开几次，都记上了再数
-    const tagged = () => page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); return (await Promise.all(['/loading.svg', '/raw/catbox/web/vendor/marked.umd.js', '/raw/catbox/web/tables.js', '/raw/catbox/lib/agent/model-picker.js', '/raw/catbox/lib/agent/model-picker.css'].map(u => c.match(location.origin + u)))).every(r => r?.headers.get('X-Catbox-Tag')); });
-    for (let i = 0; i < 40 && !(await tagged()); i++) await open();
-    assert.ok(await tagged(), '用过的都记上了版本');
-    await page.waitForFunction(() => [...document.querySelectorAll('iframe')].every(f => f.contentDocument?.readyState === 'complete'));
+    // 还不知道代码版本时就存下的那几样，下次用到才重取、记上版本：多打开几次，都记上了再数。
+    // 连着重开时图片直接从浏览器内存里拿、不经过离线层，另要一次
+    const untagged = () => page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'), stamp = await caches.match('/__catbox-stamp').then(r => r?.json()); return (await Promise.all(['/loading.svg', '/logo-box.png', '/logo-head.png', '/raw/catbox/web/vendor/marked.umd.js', '/raw/catbox/web/tables.js', '/raw/catbox/lib/agent/model-picker.js', '/raw/catbox/lib/agent/model-picker.css'].map(async u => { const r = await c.match(location.origin + u); return r?.headers.get('X-Catbox-Tag') ? '' : `${u}（${r ? '没记版本' : '没存'}，${JSON.stringify(stamp)}）`; }))).filter(Boolean); });
+    // 框里的页也载完再开下一次，不然框里用的脚本还没取就换页了
+    const framed = () => page.waitForFunction(() => [...document.querySelectorAll('iframe')].every(f => f.contentDocument?.readyState === 'complete'));
+    for (let i = 0; i < 40 && (await untagged()).length; i++) { await open(); await framed(); await page.evaluate(() => Promise.all(['/logo-box.png', '/logo-head.png'].map(u => fetch(u, { cache: 'no-cache' })))); }
+    assert.deepEqual(await untagged(), [], '用过的都记上了版本');
+    await framed();
     seen.length = 0;
     await open();
     assert.deepEqual(seen.filter(p => p !== '/theme.css'), [], '再打开一次，页面、脚本、图标一趟都不跑');

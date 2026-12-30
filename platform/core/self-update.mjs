@@ -6,15 +6,18 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { alive as aliveNow, startedAt as startedNow } from '../lib/os.mjs';
+import { restartScope } from '../lib/restart-scope.mjs';
+import { rescueText } from '../lib/rescue.mjs';
 import { sameProc } from './proc-id.mjs';
+import { HANDS, readState as upgradeState, upgradeView } from './upgrade.mjs';
 import { githubSlug, latestVersion, tagHeads } from './release.mjs';
 
 export const OFFICIAL = 'guigulaoshi/catbox';
 export const UPDATE_INTERVAL = 6 * 3600e3;
 export const runFile = home => path.join(home, 'self-update-run.json');
 // 只读地问 Git：不弹登录、不等输入；出错回 null
-export const git = (dir, args, { timeout = 60000 } = {}) => new Promise(resolve => {
-  execFile('git', ['-C', dir, ...args], { timeout, windowsHide: true, maxBuffer: 16 << 20, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } }, (err, out) => resolve(err ? null : String(out).trim()));
+export const git = (dir, args, { timeout = 60000, maxBuffer = 16 << 20, env = process.env } = {}) => new Promise(resolve => {
+  execFile('git', ['-C', dir, ...args], { timeout, windowsHide: true, maxBuffer, env: { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } }, (err, out) => resolve(err ? null : String(out).trim()));
 });
 
 // 指向公开仓库的那个远端（自己的私有仓库当 origin、公开版当 upstream 的也认）。读配置里写的原地址，不受 insteadOf 影响
@@ -39,7 +42,7 @@ export const localVersion = async dir => await git(dir, ['describe', '--tags', '
 export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow, startedAt = startedNow, onChange = () => {}, report = async () => {} }) {
   const file = path.join(home, 'self-update.json');
   // 主服务起来时是哪个提交：代码换过、还没重启的看得出来
-  const bootAt = now(), boot = git(root, ['rev-parse', 'HEAD:platform']);
+  const bootAt = now(), boot = git(root, ['rev-parse', 'HEAD']);
   async function check() {
     const remote = await officialRemote(root);
     if (!remote) return { source: true };
@@ -55,14 +58,23 @@ export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow,
     if (run?.phase !== 'restart') return { active: false, error: run?.phase === 'failed' && run.at >= bootAt ? run.error || '更新没做完' : '' };   // 重启过就翻篇
     return { active: run.pid ? sameProc(run, { alive, startedAt }) : now() - run.at < 60000, error: '' };
   }
-  async function view() {
+  // hand：点「更新」会由哪家 Agent 来做（没有能用的是空的，走脚本）
+  // 从起来时那个提交到现在，改没改到服务加载着的代码；比不出来的当改了
+  let compared = {};
+  async function oldCode(from, to) {
+    if (compared.from !== from || compared.to !== to) { const out = await git(root, ['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', from, to, '--', 'platform']); const files = String(out || '').split('\n').filter(Boolean), at = out == null ? { main: true } : files.length ? restartScope(path.join(root, 'platform'), files) : {}; compared = { from, to, yes: !!(at.main || at.chat) }; }
+    return compared.yes;
+  }
+  async function view({ hand = null } = {}) {
     if (!await officialRemote(root)) return { source: true };
-    const [cache, current, head, started, end] = await Promise.all([readJson(file, null), localVersion(root), git(root, ['rev-parse', 'HEAD:platform']), boot, finishing()]);
-    const { latest = '', sha = '', checkedAt = 0, stale = false } = cache || {};
+    const [cache, current, head, started, end, run] = await Promise.all([readJson(file, null), localVersion(root), git(root, ['rev-parse', 'HEAD']), boot, finishing(), readJson(runFile(home), null)]);
+    const { latest = '', sha = '', checkedAt = 0, stale = false } = cache || {}, agent = await upgradeView(home, { alive, startedAt });
     const has = !!sha && await contains(root, sha);
     return {
       source: false, current: has ? latest : current, latest, available: !!sha && !has, checkedAt, stale: !!stale,
-      restarting: end.active, needsRestart: !end.active && !!started && !!head && started !== head, error: end.error,
+      restarting: end.active && !['agent', 'repair'].includes(agent?.active && agent.phase), needsRestart: !end.active && !agent?.active && !!started && !!head && started !== head && await oldCode(started, head), error: agent?.active ? '' : end.error || (agent?.stopped && !end.active ? '更新到一半停了，再点一次接着做' : ''), ask: run?.phase === 'failed' && !!run.ask && run.at >= bootAt,
+      hand: hand ? HANDS[hand]?.name || '' : '', upgrade: agent,
+      appOld: run?.phase === 'app' ? run.error || '桌面外壳没换新' : '',
       url: latest ? `https://github.com/${OFFICIAL}/releases/tag/${latest}` : '',
     };
   }
@@ -77,16 +89,21 @@ export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow,
     if (!await leftover()) return false;
     const run = await readJson(runFile(home), null), tries = (run.tries || 0) + 1;
     if (tries > MAX_TRIES) { await writeJson(runFile(home), { ...run, phase: 'failed', error: '收尾几次都没做完', at: now() }); await reportFailure(); return false; }
-    await writeJson(runFile(home), { phase: 'restart', at: now(), tries, repos: run.repos });
+    await writeJson(runFile(home), { phase: 'restart', at: now(), tries, repos: run.repos, ...(run.appOnly ? { appOnly: true } : {}) });
     return true;
   }
   // 收尾没做成的报进猫窝，只报一次；主服务起来时和收尾脚本叫它时都看一眼
   async function reportFailure() {
     const run = await readJson(runFile(home), null);
-    if (run?.phase !== 'failed' || run.reported) return;
+    if (!['failed', 'app'].includes(run?.phase) || run.reported) return;
     await writeJson(runFile(home), { ...run, reported: true });
     onChange();
-    await report({ title: '更新猫窝没做完', text: [`⚠️ 猫窝的新代码已经装好，但后面没做完：${run.error}`, `日志：${path.join(home, 'logs', 'self-update.log')}`].join('\n'), ask: '请诊断原因并接着做完。不要强行打断正在干活的对话，遇到需要用户决定的问题就汇报。' });
+    const undone = (await upgradeState(home))?.saved;
+    const log = `日志：${path.join(home, 'logs', 'self-update.log')}`;
+    if (run.ask) return void await report({ title: '更新猫窝，有件事要你定', text: ['更新还没做，猫窝照常能用。Agent 查完这台电脑的情况，有一件事要你定：', '', run.error].join('\n'), ask: `用户回了怎么定以后，接着把猫窝更新做完：先读 ${path.join(home, 'upgrade', 'plan.md')}（上次写的方案）和 INSTALL.md 的「升级」，照用户定的改好方案再做。用户还没说怎么定，就先问清楚，不要动手。` });
+    if (run.phase === 'app' && /^重启以后/.test(run.error)) return void await report({ title: '猫窝更新好了，还有几步没做完', text: ['猫窝已经是新版，能照常用。重启以后要做的几步没做成：', run.error, '到「设置 › 通用 › 版本」点「重试」接着做。', log].join('\n'), ask: `照 ${path.join(home, 'upgrade', 'plan.md')} 和 state.json 里的 after 把剩下几步做完。不要强行打断正在干活的对话。` });
+    if (run.phase === 'app') return void await report({ title: '猫窝更新好了，桌面外壳还是旧的', text: ['猫窝已经更新好，能照常用。只有桌面外壳没换新，不急着处理。', `原因：${run.error}`, '想换新的：到「设置 › 通用 › 版本」点「重试」。', log].join('\n'), ask: '请诊断桌面外壳为什么没打成并修好（node platform/scripts/build-app.mjs）。不要强行打断正在干活的对话。' });
+    await report({ title: '更新猫窝没做完', text: [`⚠️ 更新猫窝没做完：${run.error}`, log, ...(undone?.length ? [`换到一半的样子（连同那阵子别处的改动）留在分支里：${undone.join('、')}`] : []), '', '在猫窝里点「执行」没反应时，把下面这段发给你平时用的命令行 Agent（Claude Code、Codex 这类）：', rescueText({ problem: `更新猫窝没做完：${run.error}`, root, home })].join('\n'), ask: '请诊断原因并接着做完。不要强行打断正在干活的对话，遇到需要用户决定的问题就汇报。' });
   }
   return { check, view, reportFailure, leftover, takeFinish };
 }

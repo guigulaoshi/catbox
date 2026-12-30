@@ -6,8 +6,10 @@ import { networkInterfaces, hostname } from 'node:os';
 import { readJsonStrict, writeJson } from './agent/jsonfile.mjs';
 
 const CODE_MS = 10 * 60e3;
-const PW_LOCK_MS = 60e3;
-const PW_MAX_MISSES = 5;
+const LOCK_MS = 60e3;
+const PW_MAX_MISSES = 5, PIN_MAX_MISSES = 10;
+// 全部来源加起来一分钟错了这么多次以上：后面的一个个来，隔 SLOW_MS 看一个；等着的最多这么多
+const WIDE_MISSES = 30, SLOW_MS = 500, WAIT_MAX = 500;
 const PW_CHARS = '23456789abcdefghjkmnpqrstuvwxyz';
 const sha = t => createHash('sha256').update(t).digest();
 const normPw = s => String(s || '').normalize('NFKC').trim().toLowerCase().replace(/[\s-]+/g, '');
@@ -36,7 +38,46 @@ export function reachHosts(nets = networkInterfaces(), host = hostname()) {
   return [...new Set([...ips.filter(tail), ...ips.filter(ip => !tail(ip)), `${host.replace(/\.local$/, '')}.local`])];
 }
 
-export function createDevices({ file, now = Date.now, onChange = null, onCode = null }) {
+// 试错的闸。按来源（对方的地址）算：连错 max 次，这个来源先挡 LOCK_MS，别的来源照常。
+// 换着来源试的靠总限速拦：只减速、不锁，错得少的来源先看，拿着对的那个人排得到
+function createGuard({ max, now, later }) {
+  const by = new Map(), waiting = [];
+  let wide = { at: 0, n: 0 }, timer = null;
+  const recOf = from => { const r = by.get(from); if (r && r.until <= now() && now() - r.at > LOCK_MS * 10) { by.delete(from); return null; } return r || null; };
+  const left = from => { const r = recOf(from); return r && r.until > now() ? Math.ceil((r.until - now()) / 1000) : 0; };
+  const slow = () => now() - wide.at < LOCK_MS && wide.n >= WIDE_MISSES;
+  const missesOf = from => recOf(from)?.total || 0;
+  const pump = () => {
+    if (timer || !waiting.length) return;
+    timer = later(() => {
+      timer = null;
+      waiting.sort((a, b) => missesOf(a.from) - missesOf(b.from) || a.seq - b.seq);
+      waiting.shift()?.go(true);
+      pump();
+    }, SLOW_MS);
+    timer?.unref?.();
+  };
+  let seq = 0;
+  // 轮到才回 true；等的人太多、挤出去的回 false
+  const turn = from => (!slow() && !waiting.length ? Promise.resolve(true) : new Promise(go => {
+    waiting.push({ from, go, seq: ++seq });
+    if (waiting.length > WAIT_MAX) { waiting.sort((a, b) => missesOf(a.from) - missesOf(b.from) || a.seq - b.seq); waiting.pop().go(false); }
+    pump();
+  }));
+  function miss(from) {
+    const t = now();
+    if (t - wide.at >= LOCK_MS) wide = { at: t, n: 0 };
+    wide.n++;
+    if (by.size > 5000) for (const k of [...by.keys()]) recOf(k);
+    const r = recOf(from) || { n: 0, total: 0, until: 0, at: t };
+    r.n++; r.total++; r.at = t;
+    if (r.n >= max) { r.n = 0; r.until = t + LOCK_MS; }
+    by.set(from, r);
+  }
+  return { left, turn, miss, ok: from => by.delete(from), reset: () => by.clear() };
+}
+
+export function createDevices({ file, now = Date.now, later = setTimeout, onChange = null, onCode = null }) {
   const codes = new Map();
   let book = null, loading = null, corrupt = false;
   let writeQ = Promise.resolve();
@@ -81,7 +122,7 @@ export function createDevices({ file, now = Date.now, onChange = null, onCode = 
   };
   // 一次性的配对码：长的放进配对地址；同时配一个 6 位数字（iPhone 主屏幕 App 里手输，和 Safari 不共用登录状态，拷不了地址）
   const pins = new Map();
-  let misses = 0;
+  const pinGuard = createGuard({ max: PIN_MAX_MISSES, now, later });
   function sweep() {
     for (const [c, until] of codes) if (until < now()) codes.delete(c);
     for (const [p, x] of pins) if (x.until < now() || !codes.has(x.code)) pins.delete(p);
@@ -97,20 +138,21 @@ export function createDevices({ file, now = Date.now, onChange = null, onCode = 
     return code;
   }
   const pinOf = code => [...pins].find(([, x]) => x.code === code)?.[0] || '';
-  // 输 6 位数字配对：对上了就当那条配对地址用；连错 10 次把手上的码全作废（要在电脑上重新点）
-  async function pairPin(pin, name, opts) {
+  // 输 6 位数字配对：对上了就当那条配对地址用。from：对方的地址；同一个来源连错 10 次先挡一分钟，码和配对地址都不作废
+  async function pairPin(pin, name, { from = '', ...opts } = {}) {
+    const wait = () => { const sec = pinGuard.left(from); if (sec) throw Object.assign(new Error('配对码错太多次，请稍后再试'), { status: 429, retryAfter: sec }); };
+    wait();
+    if (!await pinGuard.turn(from)) throw Object.assign(new Error('配对码错太多次，请稍后再试'), { status: 429, retryAfter: 60 });
+    wait();
     sweep();
     const hit = pins.get(String(pin || ''));
-    if (!hit) {
-      if (++misses >= 10) { codes.clear(); pins.clear(); misses = 0; onCode?.(); }
-      return '';
-    }
-    misses = 0;
+    if (!hit) { pinGuard.miss(from); return ''; }
+    pinGuard.ok(from);
     return pair(hit.code, name, opts);
   }
   // 网页版固定访问密码：默认关闭，在本机「设置 › 连接 › 网页版」开启、查看、复制、重置或关闭；
-  // 密码连错 5 次锁定 1 分钟防撞库；校验通过后发与配对一致的设备凭据（Cookie），并记入设备列表可随时单独移除。
-  let pwMisses = 0, pwLockedUntil = 0;
+  // 同一个来源密码连错 5 次锁定 1 分钟防撞库；校验通过后发与配对一致的设备凭据（Cookie），并记入设备列表可随时单独移除。
+  const pwGuard = createGuard({ max: PW_MAX_MISSES, now, later });
   async function issueToken(name, { fp = '', oldToken = '' } = {}) {
     return inLine(async () => {
       const token = randomBytes(32).toString('hex');
@@ -144,26 +186,26 @@ export function createDevices({ file, now = Date.now, onChange = null, onCode = 
         nextPw = genPassword();
       }
       b.web = { enabled: nextEnabled, password: nextPw, at: now() };
-      pwMisses = 0; pwLockedUntil = 0;
+      pwGuard.reset();
       await save();
       onChange?.();
       return { enabled: !!(b.web.enabled && b.web.password), password: String(b.web.password || ''), at: Number(b.web.at || 0) };
     });
   }
-  async function pairPassword(input, name, opts) {
-    const t = now();
-    const locked = () => (pwLockedUntil > t ? { ok: false, locked: true, retryAfter: Math.ceil((pwLockedUntil - t) / 1000) } : null);
+  async function pairPassword(input, name, { from = '', ...opts } = {}) {
+    const locked = () => { const sec = pwGuard.left(from); return sec ? { ok: false, locked: true, retryAfter: sec } : null; };
     if (locked()) return locked();
+    if (!await pwGuard.turn(from)) return { ok: false, locked: true, retryAfter: 60 };
     const info = await webInfo();
     // 读设置的工夫里同时来的别的尝试可能已经把次数用完：再看一次，不然一次并发发多少个就能试多少个
     if (locked()) return locked();
     if (!info.enabled || !info.password) return { ok: false };
     const a = sha(normPw(input)), b = sha(normPw(info.password));
     if (!normPw(input) || !timingSafeEqual(a, b)) {
-      if (++pwMisses >= PW_MAX_MISSES) { pwLockedUntil = t + PW_LOCK_MS; pwMisses = 0; return { ok: false, locked: true, retryAfter: Math.ceil(PW_LOCK_MS / 1000) }; }
-      return { ok: false };
+      pwGuard.miss(from);
+      return locked() || { ok: false };
     }
-    pwMisses = 0; pwLockedUntil = 0;
+    pwGuard.ok(from);
     return { ok: true, token: await issueToken(name, opts) };
   }
   // 设备拿配对码来换凭据：对、没过期就给一把新的（回凭据），不然回空。

@@ -4,7 +4,7 @@
     '连接猫窝': 'Connect to CatBox', '连接': 'Connect', '密码': 'Password', '配对码': 'Pairing code',
     '输入访问密码': 'Enter password', '显示密码': 'Show password', '隐藏密码': 'Hide password',
     '换电脑': 'Switch computer', '回到本机': 'Back to this computer', '配对码不对或过期了': 'Wrong or expired code', '密码不对': 'Wrong password',
-    '密码错太多次，请稍后再试': 'Too many attempts, try again later', '连不上猫窝': "Can't reach CatBox",
+    '配对码错太多次，请稍后再试': 'Too many wrong codes, try again later', '密码错太多次，请稍后再试': 'Too many attempts, try again later', '连不上猫窝': "Can't reach CatBox",
   };
   const qLang = new URLSearchParams(location.search).get('lang');
   const sLang = (() => { try { return localStorage.getItem('catbox.lang'); } catch { return ''; } })();
@@ -114,7 +114,7 @@
       const r = await fetch('/api/devices/pin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ pin: pin.value }) });
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.ok) { location.replace(j.to || '/'); return; }
-      err.textContent = t('配对码不对或过期了');
+      err.textContent = t(r.status === 429 ? '配对码错太多次，请稍后再试' : '配对码不对或过期了');
     } catch { err.textContent = t('连不上猫窝'); }
     pin.value = ''; pin.focus(); syncGo();
   });

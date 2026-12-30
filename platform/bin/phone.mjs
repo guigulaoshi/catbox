@@ -87,5 +87,6 @@ const open = entry => run(adb, ['-s', serial, 'shell', 'am', 'start', '-n', `${A
 let go = await open('.Pair');
 if (!go.ok || /does not exist|Error/i.test(go.out + go.err)) go = await open('.MainActivity');
 if (!go.ok) fail(`App 装好了，但没能打开它带入配对：${go.err.trim()}`);
-const ts = info.links.some(l => /\.ts\.net:/.test(l));
+// 有 Tailscale 的名字，或它给的地址（100.64.0.0/10）
+const ts = info.links.some(l => /\.ts\.net:/.test(l) || /\/\/100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+:/.test(l));
 console.log(`配好了：手机上的猫窝 App 已经打开并连上这台电脑（手机上原来配过的电脑还留着，顶栏左边点电脑名能换）。\n${ts ? '连着 Tailscale，人在外面也能用。' : '现在只能在同一个 Wi‑Fi 里用；想在外面也能用，照 docs/phone.md 装 Tailscale，装好后重启猫窝、再跑一次这条。'}`);

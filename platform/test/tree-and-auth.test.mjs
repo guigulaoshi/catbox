@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { renameRetry } from '../lib/portable.mjs';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -704,7 +705,7 @@ test('外部目录缺失时保留自定义对话名（add 与 rename 缓存进 r
   // 挪走外部目录模拟暂时缺失
   const movedAway = path.join(top, 'moved-away');
   const { rename } = await import('node:fs/promises');
-  await rename(extDir, movedAway);
+  await renameRetry(extDir, movedAway);
 
   let data = await fetch(`${base}/api/tree`).then(r => r.json());
   let node = data.nodes.find(n => n.id === id);
@@ -712,9 +713,9 @@ test('外部目录缺失时保留自定义对话名（add 与 rename 缓存进 r
   assert.equal(node?.name, '我的自定义项目', 'add 挂载后目录缺失仍保留自定义名称');
 
   // 挪回来改名，再挪走，仍保留改后的名字
-  await rename(movedAway, extDir);
+  await renameRetry(movedAway, extDir);
   await box.tree.rename(id, '改名后的项目');
-  await rename(extDir, movedAway);
+  await renameRetry(extDir, movedAway);
 
   data = await fetch(`${base}/api/tree`).then(r => r.json());
   node = data.nodes.find(n => n.id === id);

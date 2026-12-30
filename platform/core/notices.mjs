@@ -1,18 +1,23 @@
 // 平台写给用户看的留痕：在那段对话里记一行（不叫 Agent、不花额度），左栏亮黄点，手机通知栏也列出来，看过就灭。
 // 定时脚本说有事要看（⚠️）、平台自己发现的问题记进「待办」时用。
 // 「干完了、出错停下，还没看」也记在这里：对话进程闲久了会被收掉、状态跟着没了，左栏黄点和手机通知都读这一份，两边不会对不上，看过、又开始干活才划掉。
-// 记在 <home>/notices.json：{ marks: { 对话编号: { at, text } }, done: { 对话编号: { at, phase } }, pending: [{ id, text, at }] }（无痕对话的 done 只在内存里）；对话服务正好没起来写不进去的，隔一会儿再写，三天还不行才作罢。
+// 记在 <home>/notices.json：{ marks: { 对话: { at, text } }, done: { 对话: { at, phase } }, pending: [{ id, text, at }] }，盘上写的是 uid（core/uid-book.mjs），这里用编号（无痕对话的 done 只在内存里）；对话服务正好没起来写不进去的，隔一会儿再写，三天还不行才作罢。
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
+import { carry, createUidBook } from './uid-book.mjs';
 
-export function createNotices({ home, chat, onChange = () => {}, now = Date.now, retryMs = 60e3 }) {
+export function createNotices({ home, chat, onChange = () => {}, now = Date.now, retryMs = 60e3, uids = createUidBook() }) {
   const file = path.join(home, 'notices.json');
   // 删掉、改名走了的编号：发出请求时还在的那一拍可能晚到，不能把它又记回来（同名重建的会凭空亮黄点）
   const goneAt = new Map();
   let book = null, loading = null, line = Promise.resolve(), timer = null;
   // 只读一次：同时来读的共用这一回，后读完的不会盖掉已经记下的
-  const load = () => (loading ||= readJson(file, {}).then(j => (book = { marks: { ...j?.marks }, done: { ...j?.done }, pending: Array.isArray(j?.pending) ? j.pending : [] })));
-  const change = fn => (line = line.catch(() => {}).then(async () => { const b = await load(); const out = await fn(b); await writeJson(file, { ...b, done: Object.fromEntries(Object.entries(b.done).filter(([, x]) => !x.mem)) }); return out; }));
+  const load = () => (loading ||= readJson(file, {}).then(async j => (book = { marks: await uids.decode({ ...j?.marks }, { keys: true }), done: await uids.decode({ ...j?.done }, { keys: true }), pending: await uids.decode(Array.isArray(j?.pending) ? j.pending : [], { fields: ['id'] }) })));
+  const put = async b => writeJson(file, { marks: await uids.encode(b.marks, { keys: true }), done: await uids.encode(carry(Object.fromEntries(Object.entries(b.done).filter(([, x]) => !x.mem)), b.done), { keys: true }), pending: await uids.encode(b.pending, { fields: ['id'] }) });
+  const change = fn => (line = line.catch(() => {}).then(async () => { const b = await load(); const out = await fn(b); await put(b); return out; }));
+  // 归档走了的放一边（恢复回来还在），新建同名的不沾；pairs：[[编号, uid]]
+  const park = pairs => change(b => { uids.park(b.marks, pairs); uids.park(b.done, pairs); const gone = new Map(pairs); b.pending = b.pending.filter(x => !gone.has(x.id)); }).then(onChange);
+  const revive = () => change(async b => { await uids.revive(b.marks); await uids.revive(b.done); }).then(onChange);
   const write = async (id, text) => !!(await chat.term('agent/note', { method: 'POST', id, body: { text } }).catch(() => null))?.ok;
   // 只亮黄点，不往对话里写
   async function mark(id, text = '') { await change(b => { b.marks[id] = { at: now(), text: String(text).split('\n')[0].slice(0, 300) }; }); onChange(); }
@@ -82,7 +87,7 @@ export function createNotices({ home, chat, onChange = () => {}, now = Date.now,
           if (to !== id) hit = true;
           if (!next[to] || Number(v?.at || 0) > Number(next[to]?.at || 0)) next[to] = v;
         }
-        b[k] = next;
+        b[k] = carry(next, b[k]);
       }
       for (const x of b.pending) if (map[x.id]) { x.id = map[x.id]; hit = true; }
     });
@@ -110,5 +115,5 @@ export function createNotices({ home, chat, onChange = () => {}, now = Date.now,
     return !m || phase === 'run' || phase === 'ask' || m.at <= seenAt || m.at <= doneAt ? { phase, doneAt } : { phase: 'done', doneAt: m.at, notice: m.text };
   };
   void load().then(b => { if (b.pending.length) again(); }).catch(() => {});
-  return { mark, post, flush, forget, remap, over, load };
+  return { mark, post, flush, forget, remap, park, revive, over, load };
 }

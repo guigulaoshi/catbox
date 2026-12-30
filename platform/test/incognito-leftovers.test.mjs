@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createAlerts } from '../core/alerts.mjs';
 import { dropAgentFiles } from '../core/agent-files.mjs';
+import { alive, killTree } from '../lib/os.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { createCatbox } from '../server.mjs';
 
@@ -61,6 +62,7 @@ test('彻底删除无痕对话后，catbox.sqlite3 / limit-waits.json / bg-waiti
     headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' },
     body: JSON.stringify(body),
   });
+  const pids = [];
   try {
     const added = await (await post('/api/tree/add', { name: '绝密房间', hidden: true })).json();
     const sid = added.id;
@@ -97,6 +99,20 @@ test('彻底删除无痕对话后，catbox.sqlite3 / limit-waits.json / bg-waiti
       [kid]: { to: 'codex', model: 'm' },
     }));
 
+    // 后台命令的日志：无痕的一份已经跑完（登记划掉了）、一份还在跑；普通对话的一份
+    const cwd = chatsDir;
+    const ended = await box.runs.start({ from: sid, name: '绝密任务', command: 'echo 绝密输出', cwd });
+    for (let i = 0; i < 400 && !/绝密输出/.test(readFileSync(ended.log, 'utf8')); i++) await new Promise(r => setTimeout(r, 25));
+    const { [ended.id]: _ended, ...left } = JSON.parse(readFileSync(path.join(home, 'runs.json'), 'utf8'));
+    writeFileSync(path.join(home, 'runs.json'), JSON.stringify(left));
+    const going = await box.runs.start({ from: sid, name: '绝密服务', command: `"${process.execPath.replace(/\\/g, '/')}" -e "setInterval(() => {}, 1e3)"`, cwd });
+    pids.push(going.pid);
+    const plain = await box.runs.start({ from: kid, name: '普通任务', command: 'echo 普通输出', cwd });
+    // 对话服务没开着：按对话存的几份由主服务直接清
+    const uidOf = async id => (await box.tree.find(id)).uid, [su, ku] = [await uidOf(sid), await uidOf(kid)];
+    mkdirSync(path.join(home, 'run'), { recursive: true });
+    for (const f of ['limits.json', 'interrupted.json', 'agent-modes.json']) writeFileSync(path.join(home, 'run', f), JSON.stringify({ [su]: { uid: su }, [ku]: { uid: ku } }));
+
     // 3. 彻底删除无痕对话
     const del = await post('/api/tree/remove', { id: sid, purge: true });
     assert.equal(del.status, 200);
@@ -104,17 +120,24 @@ test('彻底删除无痕对话后，catbox.sqlite3 / limit-waits.json / bg-waiti
     // 4. 验证四处零无痕对话编号/路径/会话号残留，且普通对话数据完好
     const limitsJson = JSON.parse(readFileSync(path.join(home, 'limit-waits.json'), 'utf8'));
     assert.equal(sid in limitsJson, false, 'limit-waits.json 不应残留无痕对话');
-    assert.equal(kid in limitsJson, true, 'limit-waits.json 保留普通对话');
+    assert.equal(sid in limitsJson || Object.values(limitsJson).some(v => v.id === sid), false);
+    assert.equal(Object.values(limitsJson).some(v => v.id === kid), true, 'limit-waits.json 保留普通对话');
 
     const bgJson = JSON.parse(readFileSync(path.join(home, 'bg-waiting.json'), 'utf8'));
     for (const k of ['chats', 'owed', 'wakes']) {
-      assert.equal(sid in (bgJson[k] || {}), false, `bg-waiting.json.${k} 不应残留无痕对话`);
-      assert.equal(kid in (bgJson[k] || {}), true, `bg-waiting.json.${k} 保留普通对话`);
+      assert.equal(sid in (bgJson[k] || {}) || su in (bgJson[k] || {}), false, `bg-waiting.json.${k} 不应残留无痕对话`);
+      assert.equal(ku in (bgJson[k] || {}), true, `bg-waiting.json.${k} 保留普通对话`);
     }
 
     const movesJson = JSON.parse(readFileSync(path.join(home, 'pending-moves.json'), 'utf8'));
-    assert.equal(sid in movesJson, false, 'pending-moves.json 不应残留无痕对话');
-    assert.equal(kid in movesJson, true, 'pending-moves.json 保留普通对话');
+    assert.equal(sid in movesJson || su in movesJson, false, 'pending-moves.json 不应残留无痕对话');
+    assert.equal(ku in movesJson, true, 'pending-moves.json 保留普通对话');
+
+    assert.equal(existsSync(ended.log) || existsSync(going.log), false, '跑完的、还在跑的日志都删了');
+    assert.equal(alive(going.pid), false, '还在跑的收掉了');
+    assert.equal(existsSync(plain.log), true, '别的对话的日志不动');
+    for (const f of ['runs.json', 'run-logs.json']) assert.ok(!readFileSync(path.join(home, f), 'utf8').includes(sid), f);
+    for (const f of ['limits.json', 'interrupted.json', 'agent-modes.json']) assert.deepEqual(Object.keys(JSON.parse(readFileSync(path.join(home, 'run', f), 'utf8'))), [ku], f);
 
     const db2 = new DatabaseSync(box.tokens.dbFile);
     try {
@@ -135,6 +158,7 @@ test('彻底删除无痕对话后，catbox.sqlite3 / limit-waits.json / bg-waiti
     assert.equal(rawDb.includes(secretNative), false, 'SQLite 文件字节中不留无痕对话会话号');
     assert.equal(rawDb.includes(secretPath), false, 'SQLite 文件字节中不留无痕对话路径');
   } finally {
+    for (const pid of pids) killTree(pid, 'SIGKILL');
     box.server.closeAllConnections(); box.server.close();
     rmSync(top, { recursive: true, force: true });
   }

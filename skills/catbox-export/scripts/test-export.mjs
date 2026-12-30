@@ -15,8 +15,8 @@ const top = path.resolve(targetArg || '');
 if (!targetArg || !existsSync(top)) { console.error('用法：node test-export.mjs [--strict-skips] <导出目录>'); process.exit(2); }
 
 // --strict-skips 下只放行明确的平台专属、独立导出版边界或可选大模型边界；
-// 缺核心运行环境（如无头浏览器、Playwright、Chrome、Python、ffmpeg）或没写原因的跳过一律算失败
-const ALLOWED_SKIP_RE = /(?:独立导出的|导出的公开版|导出版没有|导出的仓库不带|单独的仓库里没有平台|脱离平台单独用|没有导出清单|没有导出技能的脚本|不含外部模板|没有自媒体模板|没有模板|不随公开版发布|只支持 !?(?:darwin|linux|win32)|Windows 上没有|Windows 上不适用|Windows 不打安卓包|Windows 不走|Windows 上改权限拦不住|Windows 建软链要特权|Windows 上 spawnCommand|Windows 上收进程是硬杀|非 macOS|只在 macOS|只在 Mac|只在 mac \/ Linux|不是 macOS|只有 Mac 用|这台不是 Windows|对话没支持 Windows|这里改权限拦不住|这里去掉读权限也照样读得出来|这里用只读目录模拟占用|建软链要权限|打包脚本只在 Mac 上跑|假 .* (?:是|用的是).*脚本|桩是 shell 脚本|这台没有 \/usr\/bin\/openssl|没装 JDK|本机语音合成|本机没有 whisper-cli|没装官方 OpenTimelineIO)/;
+// 只看跳过的原因，不看测试标题；缺核心运行环境（如无头浏览器、Playwright、Chrome、Python、ffmpeg）或没写原因的跳过一律算失败
+const ALLOWED_SKIP_RE = /(?:独立导出的|导出的公开版|导出版没有|导出的仓库不带|单独的仓库里没有平台|脱离平台单独用|没有导出清单|没有导出技能的脚本|不含外部模板|没有自媒体模板|没有模板|不随公开版发布|只支持 !?(?:darwin|linux|win32)|Windows 上|Windows 不打安卓包|Windows 不走|Windows 建软链要特权|只在 Windows|只有 Windows|非 macOS|只在 macOS|只在 Mac|只在 mac \/ Linux|不是 macOS|只有 Mac 用|这台不是 Windows|对话没支持 Windows|这里改权限拦不住|这里去掉读权限也照样读得出来|这里用只读目录模拟占用|建软链要权限|打包脚本只在 Mac 上跑|假 .* (?:是|用的是).*脚本|假的 Python 是 sh 写的|假命令是带 #! 的脚本|钩子由 Git 自带的 sh 跑|桩是 shell 脚本|没下找脸的模型|没装防抖的环境|这台没有 \/usr\/bin\/openssl|没装 JDK|本机语音合成|本机没有 whisper-cli|没装官方 OpenTimelineIO)/;
 // 导出的仓库不带 tools/（界面测试用的 Playwright 等装在这台机器 CatBox 根目录的 tools/ 里）：指给测试，
 // 不然界面测试在导出版里全部跳过、等于没测。已经设了 CATBOX_TOOLS 的照用。
 // 在工作树里（<根>/.worktrees/<名>/skills/…）往上找到主目录那份。
@@ -46,7 +46,7 @@ for (const dir of pkgs) {
   // package.json 的 os 写了只支持哪些系统（npm 的写法：列出能用的，或 !系统 排除），这台不在里面就不测，照实列为跳过
   const os = Array.isArray(pkg.os) ? pkg.os : [];
   if (os.includes(`!${process.platform}`) || (os.some(o => !o.startsWith('!')) && !os.includes(process.platform))) {
-    suites.push({ name: `${path.relative(top, dir) || '.'}`, pass: 0, fail: 0, out: '', skips: [`只支持 ${os.join('、')}，这台是 ${process.platform}`] });
+    suites.push({ name: `${path.relative(top, dir) || '.'}`, pass: 0, fail: 0, out: '', skips: [{ why: `只支持 ${os.join('、')}，这台是 ${process.platform}`, text: `只支持 ${os.join('、')}，这台是 ${process.platform}` }] });
     continue;
   }
   const names = Object.keys(pkg.scripts || {}).filter(k => k === 'test' || (k.startsWith('test:') && !['test:all', 'test:push', 'test:release'].includes(k)));
@@ -77,13 +77,13 @@ for (const s of suites) {
     // Node 22 往管道里打的是 TAP（「# pass N」「ok 1 - 名字 # SKIP 原因」「not ok 1 - 名字」），新版是 spec，两种都认；Windows 的行尾带 \r
     const num = k => Number([...out.matchAll(new RegExp(`^(?:ℹ|#) ${k} (\\d+)\r?$`, 'gm'))].at(-1)?.[1] || 0);
     Object.assign(s, { pass: num('pass'), fail: num('fail') || (r.status === 0 ? 0 : 1), out,
-      skips: [...new Set([...out.matchAll(/^\s*﹣ (.*?) \([\d.]+m?s\) # (.*?)\r?$/gm), ...out.matchAll(/^\s*ok \d+ - (.*?) # SKIP(?: (.*?))?\r?$/gm)].map(m => `${m[1]}（${m[2] || '没写原因'}）`))] });
+      skips: [...new Map([...out.matchAll(/^\s*﹣ (.*?) \([\d.]+m?s\) # (.*?)\r?$/gm), ...out.matchAll(/^\s*ok \d+ - (.*?) # SKIP(?: (.*?))?\r?$/gm)].map(m => { const why = m[2] || '没写原因', text = `${m[1]}（${why}）`; return [text, { why, text }]; })).values()] });
   }
-  const badSkips = strictSkips ? s.skips.filter(k => !ALLOWED_SKIP_RE.test(k)) : [];
+  const badSkips = strictSkips ? s.skips.filter(k => !ALLOWED_SKIP_RE.test(k.why)) : [];
   const suiteFail = s.fail + badSkips.length;
   failed += suiteFail;
   console.log(`${suiteFail ? '✖' : '✔'} ${s.name}：过 ${s.pass}，挂 ${s.fail}，跳过 ${s.skips.length}${badSkips.length ? `（其中 ${badSkips.length} 条不允许跳过）` : ''}`);
-  for (const k of s.skips) console.log(`    ${badSkips.includes(k) ? '✖ 不允许的跳过' : '跳过'}：${k}`);
+  for (const k of s.skips) console.log(`    ${badSkips.includes(k) ? '✖ 不允许的跳过' : '跳过'}：${k.text}`);
   if (s.fail) {
     const names = [...new Set([...s.out.matchAll(/^\s*✖ (.*?) \([\d.]+m?s\)\r?$/gm), ...s.out.matchAll(/^\s*not ok \d+ - (.*?)\r?$/gm)].map(m => m[1]))];
     for (const m of names) console.log(`    挂了：${m}`);

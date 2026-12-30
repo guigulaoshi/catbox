@@ -12,7 +12,7 @@ const shortCmd = c => cut(String(c || '')
   .replace(/^"?(?:[^"]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"?(?:\s+-(?!c(?:ommand)?\b)\w+(?:\s+(?!-)\S+)?)*\s+-c(?:ommand)?\s+([\s\S]*)$/i, (_, x) => x.replace(/^(['"])([\s\S]*)\1$/, '$2'))
   .replace(/^"?(?:[^"]*[\\/])?cmd(?:\.exe)?"?\s+\/[cC]\s+([\s\S]*)$/, (_, x) => x.replace(/^"([\s\S]*)"$/, '$1')), 40);
 // 一段段来的字、开始了哪一步这些不用管，也不用记
-const QUIET = /^(item\/(started|updated|agentMessage|reasoning|commandExecution\/outputDelta|fileChange)|thread\/|turn\/(diff|plan)|codex\/event|account\/)/;
+const QUIET = /^(item\/(started|updated|agentMessage|reasoning|commandExecution\/outputDelta|fileChange)|thread\/|turn\/(diff|plan)|codex\/event|account\/|deprecationNotice$)/;
 const textOf = content => (content || []).filter(c => c?.type === 'text').map(c => c.text).join('\n').trim();
 
 // 线程里的一条 → 对话里的一条（只要人看得懂的几样）

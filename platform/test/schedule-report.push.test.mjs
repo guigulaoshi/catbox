@@ -278,3 +278,21 @@ test('手动点的交给对话的任务发不进去：当场回原因，不发�
     assert.deepEqual([told, filed], [[], []]);
   } finally { await cleanup(); }
 });
+
+test('删了又撤销：上次的结果和日志跟着回来；不带原位置新建的同名任务不接老的', async () => {
+  const { s, done, cleanup } = await setup({ auto: false });
+  try {
+    const { id } = await s.save('life', { name: '每日备份', when: '0 4 * * *', command: 'echo 好了' });
+    await s.start('life', id); await done();
+    const was = (await s.list('life')).find(x => x.id === id);
+    assert.ok(was.last, '跑过一次');
+    await s.remove('life', id);
+    await s.save('life', { id, name: '每日备份', when: '0 4 * * *', command: 'echo 好了', at: 0 });
+    const back = (await s.list('life')).find(x => x.id === id);
+    assert.deepEqual(back.last, was.last);
+    assert.match(JSON.stringify(await s.log('life', id)), /好了/);
+    await s.remove('life', id);
+    await s.save('life', { id, name: '每日备份', when: '0 4 * * *', command: 'echo 好了' });
+    assert.ok(!(await s.list('life')).find(x => x.id === id).last);
+  } finally { await cleanup(); }
+});

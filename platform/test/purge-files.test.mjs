@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { renameRetry } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,10 +93,26 @@ test('彻底删除的无痕对话目录本身是软链：只删链接，指着�
   const post = async (p, b) => { const r = await fetch(`http://127.0.0.1:${box.server.address().port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(b) }); return r.json(); };
   try {
     const h = (await post('/api/tree/add', { name: '悄悄', hidden: true })).id, dir = (await box.tree.find(h)).dir;
-    await rename(dir, outside); await writeFile(path.join(outside, 'keep.txt'), 'x');
+    await renameRetry(dir, outside); await writeFile(path.join(outside, 'keep.txt'), 'x');
     await symlink(outside, dir, 'junction');
     assert.equal((await post('/api/tree/remove', { id: h })).purged, true);
     assert.equal(existsSync(path.join(outside, 'keep.txt')), true);
     assert.equal(existsSync(dir), false);
   } finally { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test('彻底删除无痕对话：被篡改的 uid（如 .. 或 ../..）绝不越界删除 runtime 目录外的文件', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-purge-safe-')), home = path.join(top, 'runtime'), keep = path.join(home, 'keep.txt');
+  await mkdir(path.join(home, 'uploads'), { recursive: true });
+  await mkdir(path.join(home, 'handoffs'), { recursive: true });
+  await mkdir(path.join(home, 'schedules'), { recursive: true });
+  await writeFile(keep, 'safe');
+  try {
+    for (const badUid of ['..', '../..', 'a/../../keep.txt', '..\\..']) {
+      const nodes = [{ id: 'h', uid: badUid, hidden: true, dir: path.join(top, 'h') }];
+      const bin = createRecycle({ home, dir: path.join(top, 'archived'), tree: { nodes: async () => nodes, remove: async () => ({ ids: ['h'] }) }, talks: { all: async () => ({}), forget: async () => {} } });
+      await bin.put('h');
+      assert.equal(existsSync(keep), true, `uid=${badUid} 不得删到 runtime 根目录`);
+    }
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inside, leak, NO_PRINTER } from '../lib/isolate.mjs';
+import { inside, leak, NO_PRINTER, quitWhenGone, quitWhenIdle, quitWithMain } from '../lib/isolate.mjs';
 import { foreign, ownPids } from '../lib/own-port.mjs';
 import { homeTag } from '../lib/home-tag.mjs';
 import { createTree } from '../core/tree.mjs';
@@ -125,4 +125,31 @@ test('试用版启动异常清理、冲突日志与错误日志覆盖 .err.log',
     await new Promise(r => srv.close(r));
     await clean(top);
   }
+});
+
+test('试用版的数据目录整个没了：服务自己退；只是一时看不到的不退', async () => {
+  const seen = [true, false, true, false, false], left = Promise.withResolvers(); let looks = 0;
+  const t = quitWhenGone('/demo', { every: 1, exists: () => seen[looks++], quit: () => left.resolve(looks) }); t.ref();
+  assert.equal(await left.promise, 5);
+  const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  for (const f of ['server.mjs', 'chat-server.mjs']) assert.match(await readFile(path.join(plat, f), 'utf8'), /if \(process\.env\.CATBOX_STAGING\) quitWhenGone\(/, f);
+});
+
+test('试用版没人用就自己退：开着的页面、有对话在干活、刚有人用过都不退；自家服务来问的不算；主服务没了对话服务也退', async () => {
+  let at = 0, busy = true, asks = 0, quit = false; const held = [];
+  const srv = http.createServer((q, r) => { if (q.url === '/api/events') held.push(r); else r.end('ok'); }); await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`, until = async f => { for (const end = Date.now() + 5000; !f();) { if (Date.now() > end) assert.fail('等不到'); await new Promise(r => setImmediate(r)); } };
+  const t = quitWhenIdle(srv, { idleMs: 100, every: 1, now: () => at, busy: async () => { asks++; return busy; }, quit: () => { quit = true; } });
+  try {
+    const page = new AbortController(); fetch(`${base}/api/events`, { signal: page.signal }).catch(() => {}); await until(() => held.length);
+    at = 1000; await fetch(`${base}/api/ping`); assert.equal(asks, 0, '页面开着：问都不问');
+    page.abort(); await until(() => held[0].destroyed); await fetch(`${base}/api/tree`).then(r => r.text());
+    at = 1050; await fetch(`${base}/api/ping`); assert.equal(asks, 0, '刚用过');
+    at = 1200; await fetch(`${base}/api/chat/waiting?id=a`); await until(() => asks === 1); assert.equal(quit, false, '有对话在干活');
+    busy = false; at = 1290; await fetch(`${base}/api/ping`); assert.equal(quit, false, '从干活那会儿重新算');
+    at = 1400; await until(() => quit); assert.equal(asks, 2);
+    let left = false; const w = quitWithMain(base, { every: 1, times: 3, quit: () => { left = true; } }); w.ref();
+    await fetch(`${base}/api/ping`); assert.equal(left, false);
+    srv.closeAllConnections(); srv.close(); await until(() => left);
+  } finally { clearInterval(t); srv.closeAllConnections(); srv.close(); }
 });

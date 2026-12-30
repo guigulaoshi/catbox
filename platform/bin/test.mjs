@@ -4,6 +4,7 @@
 //                                  再跑这次改动碰到的推送档测试（*.push.test.mjs，不计时）；结果记进数据目录的 dev-tests.json
 //   node bin/test.mjs --push       推送档：全部 *.push.test.mjs 各开一个进程跑（各记各碰过哪些源文件的哪几行，test-touch.json）
 //   node bin/test.mjs --template <名> [--push]   模板自己的测试（template.json 的 test：command 是提交档，push 是推送档），记进 dev-tests/<名>.json
+//   node bin/test.mjs --template <名> <文件…>   只跑模板的这几份（绝对路径），环境跟整档跑时一样，不记
 //   node bin/test.mjs test/x.test.mjs …   只跑这几个，不记
 // 核心那批最近三次的中位数超过 130 秒就打一行提醒：照规范现在就优化到 120 秒以下。
 import { spawn } from 'node:child_process';
@@ -14,12 +15,14 @@ import path from 'node:path';
 import { codeStamp, parseTestOutput, recordTestRun, testHome } from '../core/dev.mjs';
 import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, affectedPushTests, calmMedian, changedLines, inWorktree, listTests, orderByDuration, patchStamp, readDurations, readTouch, saveDurations, savePendingRun, saveTouch, setLive, templateTests, touchedFiles } from '../core/test-plan.mjs';
 import { spawnShell } from '../lib/os.mjs';
+import { SNAPSHOT_ENV } from '../lib/push-snapshot.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const plat = path.dirname(here);
 const root = path.dirname(plat);
 const home = testHome(plat);
-const wt = inWorktree(plat);
+// 推送前另检出的那份测的就是 main 上的提交：直接入主记录，不当工作树暂存
+const wt = inWorktree(plat) && !process.env[SNAPSHOT_ENV];
 const argv = process.argv.slice(2);
 const pushMode = argv.includes('--push');
 const tplAt = argv.indexOf('--template'), tplName = tplAt >= 0 ? argv[tplAt + 1] : '';
@@ -49,6 +52,8 @@ const baseEnv = {
   NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import="${tempImport}"`].filter(Boolean).join(' '),
   GIT_CONFIG_COUNT: String(gitN + 1), [`GIT_CONFIG_KEY_${gitN}`]: 'core.autocrlf', [`GIT_CONFIG_VALUE_${gitN}`]: 'false',
 };
+
+delete baseEnv[SNAPSHOT_ENV];   // 只管这一层，测试里起的不算
 
 // 跑一次 node --test，输出照样打出来（quiet 时攒着最后一起打），回 { code, text, ms, durations }（durations：各文件用例耗时加起来）
 // 默认并发比核数少 2、最多 4 路，避免多核机吃满并发拉起大量 Node 与 Chromium 子进程；支持 CATBOX_TEST_CONCURRENCY 覆盖
@@ -103,10 +108,11 @@ async function runPush(files) {
 }
 
 // 模板自己的测试：在模板目录跑它写的命令，输出照样打出来，记进 dev-tests/<名>.json
-function runTemplate(t, push) {
+function runTemplate(t, push, files = []) {
   return new Promise(resolve => {
     const t0 = Date.now(), chunks = [];
-    const child = spawnShell(push ? t.push : t.command, { cwd: t.cwd, env: { ...baseEnv, CATBOX_HEADLESS: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const opts = { cwd: t.cwd, env: { ...baseEnv, CATBOX_HEADLESS: '1' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true };
+    const child = files.length ? spawn(process.execPath, ['--test', `--test-timeout=${TEST_TIMEOUT_MS}`, ...files], opts) : spawnShell(push ? t.push : t.command, opts);
     const out = d => { process.stdout.write(d); chunks.push(d); };
     child.stdout.on('data', out); child.stderr.on('data', out);
     child.on('error', () => resolve({ code: 1, text: '', ms: Date.now() - t0 }));
@@ -127,7 +133,7 @@ try {
     else {
       const before = testedCode(t.dir);
       if (record) { liveKey = `tpl:${tplName}:${pushMode ? 'push' : 'commit'}`; setLive(home, liveKey, pushMode ? t.push : t.command); }
-      const r = await runTemplate(t, pushMode);
+      const r = await runTemplate(t, pushMode, picked);
       const parsed = parseTestOutput(r.text);
       const has = parsed.pass + parsed.fail > 0;
       const ok = r.code === 0 && (!has || parsed.ok) && !changedDuringTest(t.dir, before);
@@ -140,7 +146,7 @@ try {
           await recordTestRun(path.join(home, t.file), entry);
         }
       }
-      console.log(`\n模板「${t.name}」${pushMode ? '推送档' : '提交档'}测试：过了 ${parsed.pass}，没过 ${parsed.fail}，用了 ${Math.round(r.ms / 1000)} 秒`);
+      console.log(`\n模板「${t.name}」${picked.length ? '挑出来的' : pushMode ? '推送档' : '提交档'}测试：过了 ${parsed.pass}，没过 ${parsed.fail}，用了 ${Math.round(r.ms / 1000)} 秒`);
     }
   } else if (picked.length) {
     if (showLive) { liveKey = `run:${process.pid}`; setLive(home, liveKey, picked.map(f => path.basename(f))); }

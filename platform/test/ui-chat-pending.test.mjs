@@ -105,3 +105,27 @@ test('对话页：手机切后台回来或恢复在线时，自动静默重连�
     await page.waitForFunction(() => [...document.querySelectorAll('#log .row.ai')].some(r => r.textContent.includes('离线期间的新回复')), null, { timeout: 5000 });
   } finally { await ctx.close(); srv.close(); }
 });
+
+test('发之前要等定位：连着发的两句按先后送到', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const sent = [];
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = body => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'ai', text: '你好' }], phase: 'done', now: Date.now() })}\n\n`); return new Promise(() => {}); }
+    if (p === '/term/api/agent/send') { let raw = ''; for await (const c of req) raw += c; sent.push(JSON.parse(raw).text); return json({}); }
+  });
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${srv.base}/term/chat?id=k`);
+    await page.waitForFunction(() => document.querySelector('.row.ai'));
+    // 第一句在等定位，第二句外壳说正忙、不用等
+    await page.evaluate(() => { let n = 0; window.catboxSyncLocation = () => (n++ ? false : new Promise(r => { window.located = r; })); });
+    await page.fill('#text', '第一句'); await page.click('#go');
+    await page.waitForFunction(() => window.located);
+    await page.fill('#text', '第二句'); await page.click('#go');
+    await page.waitForFunction(() => document.querySelectorAll('.row.sending').length === 2);
+    await page.evaluate(() => window.located(true));
+    await page.waitForFunction(() => !document.querySelector('.row.sending'));
+    assert.deepEqual(sent, ['第一句', '第二句']);
+  } finally { await page.close(); srv.close(); }
+});

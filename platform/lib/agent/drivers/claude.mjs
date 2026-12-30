@@ -71,10 +71,21 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
   // inTurn：这一轮开着（发了话、还没等到 result）。没开着却来了它的回话或工具动作：后台命令、Monitor、子 Agent 跑完把它叫醒，自己开了一轮，
   // 也标「在干」（左栏、中栏显示忙，平台不当它闲着去收它起的东西），等这一轮的 result 再标做完
   let inTurn = false;
+  // 现在用的模型（拼好上下文的那个名字）、强度；wantModel：这一轮完了再换成的模型
+  const modelFor = m => { const f = splitCommand(tuneFlags('claude', { model: m, context, window })), i = f.indexOf('--model'); return i < 0 ? '' : f[i + 1]; };
+  let curModel = modelFor(model), curEffort = effort || '', wantModel = '', tunes = 0;
+  const tune = request => proc.write({ type: 'control_request', request_id: `tune-${++tunes}`, request });
+  const useModel = m => { wantModel = ''; if (m !== curModel) { curModel = m; tune({ subtype: 'set_model', model: m }); } };
 
   function onMessage(m) {
     if (m.type === 'system' && m.subtype === 'init') { if (m.session_id && m.session_id !== nativeId) { nativeId = m.session_id; emit({ t: 'id', id: nativeId }); } return; }
-    if (m.type === 'control_response') { if (m.response?.request_id === initId) ready?.resolve(); return; }
+    if (m.type === 'control_response') {
+      const id = String(m.response?.request_id || '');
+      if (id === initId) ready?.resolve();
+      // 这一版命令行不认当场换：交回去重起
+      else if (id.startsWith('tune-') && m.response.subtype === 'error') { emit({ t: 'log', text: `当场换不成：${m.response.error || ''}` }); emit({ t: 'retune-lost' }); }
+      return;
+    }
     if (m.type === 'control_cancel_request') { if (asks.delete(m.request_id)) emit({ t: 'asked', id: m.request_id, skipped: true }); return; }
     if (m.type === 'control_request') return onRequest(m);
     if (!inTurn && (m.type === 'assistant' || m.type === 'user' || m.type === 'stream_event')) { inTurn = true; emit({ t: 'turn', phase: 'run' }); }
@@ -109,6 +120,7 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
     if (m.type === 'system' && /retry/i.test(m.subtype || '')) { emit({ t: 'retry', text: String(m.error || m.error_status || m.subtype) }); return; }
     if (m.type === 'result') {
       inTurn = false;
+      if (wantModel) useModel(wantModel);
       for (const id of [...asks.keys()]) { asks.delete(id); emit({ t: 'asked', id, skipped: true }); }
       // 额度用完、接口出错时它报的是 subtype success 加 is_error，也算出错
       // 这一轮出错、又有它明说的额度记号：标成 kind: 'limit'，上面照这个认，不看原话
@@ -228,6 +240,17 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
         emit({ t: 'asked', id, skipped: true });
       }
       proc?.write({ type: 'control_request', request_id: `stop-${Date.now()}`, request: { subtype: 'interrupt' } });
+    },
+    // 在同一个进程里换，后台起的东西都还在。强度当场生效（正干着的，下一步就用新的）；模型等手上这一轮完了再换。
+    // 回 'now' 是换好了，'later' 是这一轮完了换，false 是当场换不了
+    retune({ model: m = '', effort: e = '' } = {}) {
+      const to = modelFor(m);
+      if (!proc || (!to && curModel)) return false;
+      if (e !== curEffort) { curEffort = e; tune({ subtype: 'apply_flag_settings', settings: { effortLevel: e || null } }); }
+      if (!to || to === curModel) { wantModel = ''; return 'now'; }
+      if (inTurn) { wantModel = to; return 'later'; }
+      useModel(to);
+      return 'now';
     },
     close() { proc?.kill(); },
   };

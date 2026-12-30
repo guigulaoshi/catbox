@@ -15,6 +15,7 @@ import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { alive as aliveDefault, ancestors, badExit, cwdMap, descendants, etimeMs as etimeOs, listeners as listenersDefault, processRows, shellArgv, spawnCommand, startedAt, systemProgram, withExitCode, withPath, openLog } from '../lib/os.mjs';
 import { strayNetPath } from '../lib/portable.mjs';
 import { sameProc } from './proc-id.mjs';
+import { findChat, sameChat } from './same-chat.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const EMULATOR = /(?:^|\/)(?:qemu-system-\S+|emulator)\s.*-no-window\b/;
@@ -24,6 +25,7 @@ const SCRIPT = /\.(?:mjs|cjs|js|ts|py|sh)$/;
 const SHARED = /(?:^|\/)adb\b.*\bfork-server\b|(?:^|\/)ollama\s+serve\b/;
 // Agent 命令行跑后台命令时套在外面的那层 shell：Claude 的命令都先 source 它自己存的 shell 快照
 const AGENT_WRAP = /[\\/]\.claude[\\/]shell-snapshots[\\/]snapshot-/;
+const GONE = '起它的对话没了';
 const IDLE_MIN = 15, EMU_GRACE_MS = 3 * 60e3, QUICK_EXIT_MS = 1500;
 // 临时目录的真实路径（Mac 上 /var 是 /private/var 的软链，命令行里常写的是真实路径）
 const realTmp = () => { try { return realpathSync.native(tmpdir()); } catch { return tmpdir(); } };
@@ -105,6 +107,13 @@ export function createRuns({
   const soft = [...new Set([rootDir && path.join(path.resolve(rootDir), '.worktrees'), ...temps].filter(Boolean))];
   const idleSince = new Map(), emuSeen = new Map(), stopping = new Set();
   const changed = () => onChange?.();
+  const uidOf = async id => (id && await Promise.resolve(tree.uidFor?.(id)).catch(() => '')) || '';
+  // 每份日志是哪段对话的（{ from, uid }）：进程退了登记就划掉，日志还留几天，删对话时靠它找得到
+  const logBook = path.join(home, 'run-logs.json');
+  const noteLog = async (id, who) => {
+    const was = await readJson(logBook, {});
+    await writeJson(logBook, { ...Object.fromEntries(Object.entries(was).filter(([k]) => exists(logOf(k)))), [id]: who });
+  };
   const logOf = id => path.join(logs, `run-${id}.log`), exitOf = id => path.join(logs, `run-${id}.exit`);
   // 这个主服务自己起的：退出当场就知道；上一个主服务起的没了，sweep 照退出码补报
   const mine = new Set();
@@ -173,9 +182,10 @@ export function createRuns({
       if (observed || stopping.delete(id) || !(code > 0) || !alerts || now() - bornAt < quickExitMs) return;
       void crashed({ id, name: String(name || command.slice(0, 40)), from: String(from), command, cwd: cwd || process.cwd() }, code);
     });
-    const runs = await readJson(book, {});
-    runs[id] = { id, from: String(from), name: String(name || command.slice(0, 40)), command, cwd: cwd || process.cwd(), port, pid: child.pid, idle: Math.max(0, Number(idle ?? IDLE_MIN)), at: now(), reg: Date.now(), ...(keepExit ? { keepExit: true } : {}) };
+    const runs = await readJson(book, {}), uid = await uidOf(String(from));
+    runs[id] = { id, from: String(from), ...(uid ? { uid } : {}), name: String(name || command.slice(0, 40)), command, cwd: cwd || process.cwd(), port, pid: child.pid, idle: Math.max(0, Number(idle ?? IDLE_MIN)), at: now(), reg: Date.now(), ...(keepExit ? { keepExit: true } : {}) };
     await writeJson(book, runs);
+    if (from) await noteLog(id, { from: String(from), uid });
     changed();
     return { ...runs[id], log: logOf(id) };
   }
@@ -192,7 +202,8 @@ export function createRuns({
     // 系统自带的程序不认领：认了就会跟着对话一起收掉（端口上查到的进程号可能是系统服务）
     if (row && systemProgram(row.cmd.split(/\s+/)[0])) throw new Error(`进程 ${pid} 是系统自带的程序，不认领`);
     const id = `r${now().toString(36)}${randomBytes(2).toString('hex')}`;
-    runs[id] = { id, from: String(from), name: String(name || row?.cmd.slice(0, 40) || pid), command: row?.cmd || '', cwd: (await cwds([pid])).get(pid) || '', port: 0, pid, idle: Math.max(0, Number(idle ?? IDLE_MIN)), at: now(), reg: Date.now(), adopted: true };
+    const uid = await uidOf(String(from));
+    runs[id] = { id, from: String(from), ...(uid ? { uid } : {}), name: String(name || row?.cmd.slice(0, 40) || pid), command: row?.cmd || '', cwd: (await cwds([pid])).get(pid) || '', port: 0, pid, idle: Math.max(0, Number(idle ?? IDLE_MIN)), at: now(), reg: Date.now(), adopted: true };
     await writeJson(book, runs);
     changed();
     return runs[id];
@@ -219,7 +230,8 @@ export function createRuns({
       await kill(fam.filter(p => p > 1 && p !== process.pid));
       delete runs[r.id];
       idleSince.delete(r.id);
-      if (why) console.log(`收了临时进程「${r.name}」（${r.from || '没有对话'}）：${why}`);
+      // 对话没了的不写名字：可能是删掉的无痕对话
+      if (why) console.log(why === GONE ? `收了临时进程 ${r.id}：${why}` : `收了临时进程「${r.name}」（${r.from || '没有对话'}）：${why}`);
     }
     await writeJson(book, runs);
     changed();
@@ -269,7 +281,9 @@ export function createRuns({
         if (!r.keepExit) await rm(exitOf(r.id), { force: true }).catch(() => {});
         delete runs[r.id]; idleSince.delete(r.id); dirty = true; continue; }
       let why = '';
-      if (r.from && !nodes.has(r.from)) why = '起它的对话没了';
+      const chat = r.from ? findChat([...nodes.values()], { uid: r.uid, id: r.from }) : null;
+      if (chat && (chat.id !== r.from || (chat.uid && !r.uid))) { r.from = chat.id; if (chat.uid) r.uid = chat.uid; dirty = true; }
+      if (r.from && !chat) why = GONE;
       else if (r.cwd && !exists(r.cwd)) why = '工作目录没了';
       else if (r.idle > 0) {
         if (r.from && busyNow.has(r.from)) idleSince.delete(r.id);
@@ -344,6 +358,16 @@ export function createRuns({
     changed();
   });
 
+  // 彻底删掉的对话：它起的进程收掉，日志、退出码一起删；别的对话的（按 uid 认）不动
+  const forget = serial(async (ids, uids = []) => {
+    const theirs = who => ids.some((id, i) => sameChat({ id, uid: uids[i] || '' }, { id: who?.from, uid: who?.uid }));
+    const live = Object.values(await readJson(book, {})).filter(theirs), owned = await readJson(logBook, {});
+    for (const r of live) await stopNow({ id: r.id });
+    const logIds = [...new Set([...live.map(r => r.id), ...Object.keys(owned).filter(id => theirs(owned[id]))])];
+    for (const id of logIds) { await rm(logOf(id), { force: true }); await rm(exitOf(id), { force: true }); delete owned[id]; }
+    if (logIds.length) await writeJson(logBook, owned);
+  });
+
   const startQ = serial(start), adoptQ = serial(adopt), stop = serial(stopNow), sweepQ = serial(sweep);
-  return { list, start: startQ, adopt: adoptQ, stop, orphans, killOrphan, sweep: sweepQ, remap, tail, result, forgetResult, handle };
+  return { list, start: startQ, adopt: adoptQ, stop, orphans, killOrphan, sweep: sweepQ, remap, forget, tail, result, forgetResult, handle };
 }

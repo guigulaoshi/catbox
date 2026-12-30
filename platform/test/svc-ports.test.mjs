@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createSvcOwner, shiftTemplate, svcMap } from '../core/svc-ports.mjs';
 import { createProcs } from '../core/procs.mjs';
-import { createSvcProxy } from '../lib/svc-proxy.mjs';
+import { createSvcProxy, ticketed } from '../lib/svc-proxy.mjs';
 import { agentEnv } from '../lib/agent/proc.mjs';
 import { svcOffset, svcPort, tagResponse } from '../lib/portable.mjs';
 
@@ -111,4 +111,16 @@ test('对话里的 Agent 拿到这一套的偏移，别套继承来的不带', (
   assert.equal(agentEnv({ CATBOX_PORT: '4600', PATH: '' }).CATBOX_SVC_OFFSET, '100');
   assert.equal(agentEnv({ CATBOX_PORT: '4500', CATBOX_SET: 'aaa', PATH: '' }).CATBOX_SVC_OFFSET, undefined);
   assert.equal(agentEnv({ CATBOX_SET: 'aaa', PATH: '' }).CATBOX_SET, undefined);
+});
+
+test('剪辑动画的带口令地址：没配对也能读，只放行这一种写法；转过去带上浏览器看到的地址', async t => {
+  const seen = [], up = http.createServer((q, r) => { seen.push([q.url, q.headers['x-catbox-base'], q.headers.cookie]); r.writeHead(200, { 'content-type': 'text/javascript' }); r.end('ok'); }), port = await listen(up);
+  const key = 'a'.repeat(64), ok = u => ticketed({ method: 'GET' }, new URL(u, 'http://x'));
+  assert.deepEqual([`/svc/1/vibecut/graphic/${key}/`, `/svc/1/vibecut/graphic/${key}/lib/a.mjs`].map(ok), [true, true]);
+  for (const u of [`/svc/1/vibecut/graphic?doc=x`, `/svc/1/vibecut/graphic/${key.slice(1)}/a`, `/svc/1/vibecut/graphic/${key}/%2e%2e/%2e%2e/doc`, `/svc/1/vibecut/graphic/${key}/..%2f..%2fdoc`, `/svc/1/vibecut/doc?path=/svc/1/vibecut/graphic/${key}/`, `/x/svc/1/vibecut/graphic/${key}/a`]) assert.equal(ok(u), false, u);
+  assert.equal(ticketed({ method: 'POST' }, new URL(`/svc/1/vibecut/graphic/${key}/a`, 'http://x')), false);
+  const proxy = createSvcProxy({ allowedPorts: async () => new Set([port]) }), front = http.createServer((q, r) => proxy(q, r, new URL(q.url, 'http://x'))), at = await listen(front);
+  t.after(async () => { await shut(front); await shut(up); });
+  await fetch(`http://127.0.0.1:${at}/svc/${port}/vibecut/graphic/${key}/a.mjs`, { headers: { cookie: 'catbox_dev=secret', 'x-catbox-base': 'http://evil' } });
+  assert.deepEqual(seen, [[`/vibecut/graphic/${key}/a.mjs`, `http://127.0.0.1:${at}/svc/${port}`, undefined]]);
 });

@@ -151,3 +151,36 @@ test('给人看的路径：只把开头的家目录换成 ~，中间碰巧含着
   assert.equal(tildify('/tmp/u2/x', '/tmp/u'), '/tmp/u2/x', '名字前缀一样的别的目录不换');
   assert.equal(tildify('C:\\Users\\a\\CatBox', 'C:\\Users\\a'), '~\\CatBox');
 });
+
+test('起来时自动搬长期上下文：老版本登记在运行数据目录、在对话总目录外面的也搬；只搬一次；退回老版本能放回去，搬完又改过的留着', async t => {
+  const { moveOnce, putAgentsBack, agentsBackup } = await import('../core/agents-move.mjs');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-move-')); t.after(() => rm(top, { recursive: true, force: true })); const chatsDir = path.join(top, 'chats'), home = path.join(top, 'home'), dataDir = path.join(chatsDir, '.catbox'), out = path.join(top, '外面'), at = { chatsDir, home, dataDir };
+  for (const [d, s] of [[path.join(chatsDir, '甲'), '# 甲\n蓝色\n'], [path.join(chatsDir, '乙'), '红色\n'], [out, '绿色\n']]) { await mkdir(path.join(d, '.catbox'), { recursive: true }); await writeFile(path.join(d, '.catbox', 'context.md'), s); }
+  await mkdir(home); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'w', dir: out }])); await writeFile(path.join(chatsDir, '乙', 'AGENTS.md'), '# 乙\n');
+  const read = (...p) => readFile(path.join(...p), 'utf8');
+  assert.equal((await moveOnce(at)).length, 3); assert.equal(await read(out, '.catbox', 'AGENTS.md'), '绿色\n'); assert.equal(await read(chatsDir, '乙', 'AGENTS.md'), '# 乙\n\n红色\n'); assert.deepEqual(await moveOnce(at), []);
+  await writeFile(path.join(out, '.catbox', 'AGENTS.md'), '绿色\n后来加的\n'); assert.equal(await putAgentsBack(home), true);
+  assert.deepEqual([await read(chatsDir, '甲', '.catbox', 'context.md'), await read(out, '.catbox', 'context.md'), await read(chatsDir, '乙', 'AGENTS.md'), await read(out, '.catbox', 'AGENTS.md')], ['# 甲\n蓝色\n', '绿色\n', '# 乙\n', '绿色\n后来加的\n']);
+  const { existsSync } = await import('node:fs'); assert.equal(existsSync(path.join(chatsDir, '甲', 'AGENTS.md')), false); assert.equal(existsSync(agentsBackup(home)), false);
+});
+
+test('搬长期上下文：换好了、原件没删掉的，下次只补删，不再接一遍；退回还是原来的样子', { skip: process.platform === 'win32' && 'Windows 上改权限拦不住删除' }, async t => {
+  const { moveOnce, putAgentsBack } = await import('../core/agents-move.mjs'), { chmod } = await import('node:fs/promises');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-move-')), chatsDir = path.join(top, 'chats'), home = path.join(top, 'home'), at = { chatsDir, home, dataDir: path.join(chatsDir, '.catbox') }, d = path.join(chatsDir, '甲'), box = path.join(d, '.catbox');
+  t.after(async () => { await chmod(box, 0o755).catch(() => {}); await rm(top, { recursive: true, force: true }); });
+  await mkdir(box, { recursive: true }); await mkdir(home); await writeFile(path.join(box, 'context.md'), '红色\n'); await writeFile(path.join(d, 'AGENTS.md'), '# 甲\n'); await chmod(box, 0o555);
+  for (let i = 0; i < 3; i++) assert.ok((await moveOnce(at))[0].error);
+  assert.equal(await readFile(path.join(d, 'AGENTS.md'), 'utf8'), '# 甲\n\n红色\n'); await writeFile(path.join(d, 'AGENTS.md'), '# 甲\n\n红色\n后来加的\n');
+  await chmod(box, 0o755); assert.equal((await moveOnce(at))[0].how, '补删原件'); assert.equal(await readFile(path.join(d, 'AGENTS.md'), 'utf8'), '# 甲\n\n红色\n后来加的\n'); assert.deepEqual(await moveOnce(at), []);
+  await writeFile(path.join(d, 'AGENTS.md'), '# 甲\n\n红色\n'); assert.equal(await putAgentsBack(home), true); assert.equal(await readFile(path.join(d, 'AGENTS.md'), 'utf8'), '# 甲\n');
+});
+
+test('搬长期上下文：一段搬不动不挡别的，下次再试；外置盘没插的插上后再搬；恢复归档的当场搬', async t => {
+  const { moveOnce, moveBack, moveAgents } = await import('../core/agents-move.mjs');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-move-')); t.after(() => rm(top, { recursive: true, force: true })); const chatsDir = path.join(top, 'chats'), home = path.join(top, 'home'), at = { chatsDir, home, dataDir: path.join(chatsDir, '.catbox') }, disk = path.join(top, '外置盘');
+  const old = async (d, s) => { await mkdir(path.join(d, '.catbox'), { recursive: true }); await writeFile(path.join(d, '.catbox', 'context.md'), s); }, has = (...p) => existsSync(path.join(...p));
+  await mkdir(home); await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'w', dir: disk }])); await mkdir(path.join(chatsDir, 'a', '.catbox', 'context.md'), { recursive: true }); await old(path.join(chatsDir, 'b'), '乙\n');
+  let got = await moveOnce(at); assert.deepEqual(got.map(x => !!x.error), [true, false]); assert.ok(has(chatsDir, 'b', 'AGENTS.md'));
+  await old(disk, '盘里的\n'); await rm(path.join(chatsDir, 'a', '.catbox', 'context.md'), { recursive: true }); await old(path.join(chatsDir, 'a'), '甲\n'); got = await moveOnce(at); assert.equal(got.filter(x => !x.error).length, 2); assert.ok(has(disk, '.catbox', 'AGENTS.md') && has(chatsDir, 'a', 'AGENTS.md')); assert.deepEqual(await moveOnce(at), []);
+  await old(path.join(chatsDir, 'c'), '丙\n'); await moveBack({ ...at, dir: path.join(chatsDir, 'c') }); assert.ok(has(chatsDir, 'c', 'AGENTS.md')); assert.deepEqual(await moveAgents({ chatsDir, backup: path.join(top, 'x') }), []);
+});

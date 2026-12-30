@@ -96,7 +96,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -127,12 +126,14 @@ public class MainActivity extends Activity {
   private int pickSeq = 0;
 
   private final ExecutorService pool = Executors.newCachedThreadPool();
+  private final ExecutorService headsetLine = Executors.newSingleThreadExecutor();   // 切耳机、切回来排着做：先放再切的不会颠倒
+  private Headset headset;
   private final Handler main = new Handler(Looper.getMainLooper());
   private SharedPreferences prefs;
   private FrameLayout shell;
   private FrameLayout root;
   private LinearLayout saveBar;
-  private TextView saveLabel;
+  private TextView saveLabel, saveStop;
   private ProgressBar saveProgress;
   private int saveInsetTop;
   private WebView web;
@@ -163,6 +164,7 @@ public class MainActivity extends Activity {
     super.onCreate(saved);
     prefs = getSharedPreferences("catbox", MODE_PRIVATE);
     updater = new Updater(this, pool, main, this::tellUpdate);
+    headset = new Headset(this);
     migrate();
     setRequestedOrientation(defaultOrientation());
     dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -178,12 +180,15 @@ public class MainActivity extends Activity {
   }
 
   @Override protected void onDestroy() {
+    if (headset != null) headset.drop();
     bootSeq++;
     main.removeCallbacksAndMessages(null);
     if (updater != null) updater.close();
     pool.shutdown();   // 正在存的文件让它存完
     dropWeb();
+    headsetLine.shutdown();
     if (Uploads.listener == uploadEvents) Uploads.listener = null;
+    if (front == this) front = null;
     super.onDestroy();
   }
   private void dropWeb() {
@@ -228,6 +233,8 @@ public class MainActivity extends Activity {
   // 在不在屏幕上：通知照它决定弹不弹；从系统设置里开关了通知权限回来，设置页跟着变
   @Override protected void onStart() {
     super.onStart();
+    front = this;
+    drawSaveBar();   // 界面重建过：还在存的接着画
     if (reopen) { reopen = false; boot(); }
     Notify.apply(this);
     Notify.tidy(this, 0);
@@ -1015,16 +1022,14 @@ public class MainActivity extends Activity {
     + "if(i===0&&t!=='HTML'&&t!=='BODY'){var m=/url\\([\"']?([^\"')]+)/.exec(doc.defaultView.getComputedStyle(e).backgroundImage||'');if(m)try{return new URL(m[1],doc.baseURI).href;}catch(_){}}}return '';}"
     + "try{return f(document,x,y);}catch(_){return '';}})";
 
-  // 同一个地址正在存时忽略连点，免得并发存出两份；多任务并发时用任务 ID 维护顶部进度浮层显隐
-  private final java.util.Set<String> savingUrls = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-  private final AtomicInteger saveSeq = new AtomicInteger(0);
-  private final java.util.LinkedHashMap<Integer, long[]> activeSaves = new java.util.LinkedHashMap<>();
+  // 页面要自己显示进度的地址 → 过了什么时候不算；负的是还没开始就取消了，这之前来的不存
+  private final java.util.concurrent.ConcurrentHashMap<String, Long> saveHere = new java.util.concurrent.ConcurrentHashMap<>();
 
   private void ensureSaveBar() {
     if (saveBar != null || shell == null) return;
     LinearLayout bar = new LinearLayout(this);
     bar.setOrientation(LinearLayout.VERTICAL);
-    bar.setPadding(dp(14), dp(10), dp(14), dp(10));
+    bar.setPadding(dp(14), dp(2), dp(4), dp(10));
     bar.setElevation(dp(4));
     bar.setClickable(false);
     bar.setFocusable(false);
@@ -1034,13 +1039,24 @@ public class MainActivity extends Activity {
     label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
     label.setSingleLine(true);
     label.setEllipsize(TextUtils.TruncateAt.END);
-    bar.addView(label, new LinearLayout.LayoutParams(-1, -2));
+    LinearLayout line = new LinearLayout(this);
+    line.setGravity(Gravity.CENTER_VERTICAL);
+    line.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+    TextView stop = new TextView(this);
+    stop.setText(Saver.t("取消", "Cancel"));
+    stop.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+    stop.setGravity(Gravity.CENTER);
+    stop.setMinWidth(dp(56));
+    stop.setMinHeight(dp(40));
+    stop.setOnClickListener(v -> { final SaveService.Task t = shownSave(); if (t == null) return; v.setEnabled(false); saveLabel.setText(Saver.t("正在停下…", "Stopping…")); pool.execute(t.stop::now); });
+    line.addView(stop, new LinearLayout.LayoutParams(-2, -2));
+    bar.addView(line, new LinearLayout.LayoutParams(-1, -2));
 
     ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
     pb.setMax(100);
     pb.setIndeterminate(true);
     LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, dp(5));
-    plp.topMargin = dp(6);
+    plp.rightMargin = dp(10);
     bar.addView(pb, plp);
 
     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
@@ -1064,6 +1080,7 @@ public class MainActivity extends Activity {
     });
     saveBar = bar;
     saveLabel = label;
+    saveStop = stop;
     saveProgress = pb;
     styleSaveBar();
     shell.addView(bar, lp);
@@ -1079,84 +1096,91 @@ public class MainActivity extends Activity {
     int honey = Color.parseColor("#F5B92E");
     saveBar.setBackground(roundBg(fill, 12, line));
     saveLabel.setTextColor(ink);
+    saveStop.setTextColor(ink);
     saveProgress.setProgressTintList(ColorStateList.valueOf(honey));
     saveProgress.setIndeterminateTintList(ColorStateList.valueOf(honey));
     saveProgress.setProgressBackgroundTintList(ColorStateList.valueOf(track));
   }
 
-  private void renderSaveBar(long done, long total, boolean started) {
+  // 条上现在画的那一份：App 自己显示的里面最后开始的
+  private SaveService.Task shownSave() {
+    SaveService.Task last = null;
+    for (SaveService.Task t : SaveService.all()) if (!t.here) last = t;
+    return last;
+  }
+  private void drawSaveBar() {
+    final SaveService.Task t = shownSave();
+    if (t == null) { if (saveBar != null) saveBar.setVisibility(View.GONE); return; }
     ensureSaveBar();
     if (saveBar == null) return;
-    if (!started) {
-      saveLabel.setText(Saver.t("正在存到手机…", "Saving to phone…"));
-      saveProgress.setIndeterminate(true);
-    } else if (total > 0) {
-      long d = Math.max(0L, done);
-      int pct = d >= total ? 100 : (int) Math.min(99L, Math.round((d * 100.0) / total));
-      saveLabel.setText(Saver.formatProgress(done, total));
-      saveProgress.setIndeterminate(false);
-      saveProgress.setProgress(pct);
-    } else {
-      saveLabel.setText(Saver.formatProgress(done, total));
-      saveProgress.setIndeterminate(true);
-    }
+    final boolean stopping = t.stop.asked();
+    saveStop.setEnabled(!stopping);
+    saveStop.setAlpha(stopping ? .45f : 1f);
+    saveLabel.setText(stopping ? Saver.t("正在停下…", "Stopping…") : t.done < 0 ? Saver.t("正在存到手机…", "Saving to phone…") : Saver.formatProgress(t.done, t.total));
+    final boolean known = t.done >= 0 && t.total > 0;
+    saveProgress.setIndeterminate(!known);
+    if (known) saveProgress.setProgress(t.done >= t.total ? 100 : (int) Math.min(99L, Math.round((t.done * 100.0) / t.total)));
     saveBar.setVisibility(View.VISIBLE);
     saveBar.bringToFront();
   }
 
-  private void saveProgressStart(int taskId) {
-    activeSaves.put(taskId, new long[] { -1L, -1L });
-    renderSaveBar(0L, -1L, false);
-  }
+  // 现在这个界面：存的时候界面可能重建过，进度交给新的那个
+  private static volatile MainActivity front;
+  private MainActivity face() { final MainActivity a = front; return a == null ? this : a; }
 
-  private void saveProgressUpdate(int taskId, long done, long total) {
-    if (!activeSaves.containsKey(taskId)) return;
-    activeSaves.put(taskId, new long[] { done, total });
-    renderSaveBar(done, total, true);
+  // 报给要自己显示的那一页（web/shell.js 的 catboxSave 转过去）。那一页没了、外壳没应：改由 App 自己说
+  private void tellSave(final SaveService.Task t, final String state) {
+    main.post(() -> {
+      if (!t.here) { saySave(t, state); return; }
+      JSONObject d = new JSONObject();
+      try { d.put("url", t.url); d.put("state", state); d.put("loaded", Math.max(0L, t.done)); d.put("total", Math.max(0L, t.total)); } catch (Exception ignored) { }
+      if (web == null) { t.here = false; saySave(t, state); return; }
+      web.evaluateJavascript("(window.catboxSave&&window.catboxSave(" + d + "))===true", v -> { if (!"true".equals(v)) { t.here = false; saySave(t, state); } });
+    });
   }
-
-  private void saveProgressFinish(int taskId) {
-    activeSaves.remove(taskId);
-    if (activeSaves.isEmpty()) {
-      if (saveBar != null) saveBar.setVisibility(View.GONE);
-      return;
-    }
-    long[] latest = null;
-    for (long[] st : activeSaves.values()) latest = st;
-    if (latest != null) renderSaveBar(latest[0], latest[1], latest[0] >= 0L);
+  private void saySave(SaveService.Task t, String state) {
+    if ("done".equals(state)) Toast.makeText(this, t.said, Toast.LENGTH_SHORT).show();
+    else if ("failed".equals(state)) Toast.makeText(this, Saver.t("没存上", "Couldn't save"), Toast.LENGTH_SHORT).show();
+    else drawSaveBar();
   }
 
   private void saveToPhone(String url, String mime, String disposition) {
     if (url == null || url.isEmpty()) return;
-    if (!savingUrls.add(url)) {
-      Toast.makeText(this, Saver.t("正在存到手机…", "Saving to phone…"), Toast.LENGTH_SHORT).show();
+    final Long until = saveHere.remove(url);
+    final long now = android.os.SystemClock.elapsedRealtime();
+    if (until != null && until < 0 && now < -until) return;
+    final boolean here = until != null && now < until, inline = url.startsWith("data:");
+    final SaveService.Task t = SaveService.add(url, here);
+    if (t == null) {
+      if (!here) { Toast.makeText(this, Saver.t("正在存到手机…", "Saving to phone…"), Toast.LENGTH_SHORT).show(); return; }
+      // 同一份正在存（页面重开过，进度改由 App 弹了）：接回给这一页
+      final SaveService.Task on = SaveService.find(url);
+      if (on == null) { saveHere.put(url, now + 60000); main.post(() -> saveToPhone(url, mime, disposition)); return; }   // 刚好存完：重新来
+      on.here = true;
+      tellSave(on, "downloading");
+      drawSaveBar();
       return;
     }
-    final boolean ours = url.startsWith("data:") || sameSite(Uri.parse(url), activeUrl == null || activeUrl.isEmpty() ? null : Uri.parse(activeUrl));
+    final boolean ours = inline || sameSite(Uri.parse(url), activeUrl == null || activeUrl.isEmpty() ? null : Uri.parse(activeUrl));
     final String p = pin;
-    final int taskId = saveSeq.incrementAndGet();
-    final boolean showBar = !url.startsWith("data:");
-    if (showBar) main.post(() -> saveProgressStart(taskId));
+    if (!inline) { SaveService.start(this); if (here) tellSave(t, "downloading"); else drawSaveBar(); }
     pool.execute(() -> {
-      String msg;
+      String state = "done";
       try {
-        Saver.Progress cb = showBar ? (done, total) -> main.post(() -> saveProgressUpdate(taskId, done, total)) : null;
-        Saver.Saved got = Saver.save(this, url, mime, disposition, ours, p, cb);
-        if (got.existed) {
-          msg = got.image ? Saver.t("相册里已有这张图", "Already in Photos") : got.video ? Saver.t("相册里已有这份视频：", "Video already in Photos: ") + got.name : Saver.t("「下载」里已有这份文件：", "Already in Downloads: ") + got.name;
-        } else {
-          msg = got.image ? Saver.t("已存到相册", "Saved to Photos") : got.video ? Saver.t("视频已存到相册：", "Video saved to Photos: ") + got.name : Saver.t("已存到「下载」：", "Saved to Downloads: ") + got.name;
-        }
-      } catch (Exception e) {
+        final Saver.Progress cb = inline ? null : (done, total) -> { t.done = done; t.total = total; SaveService.changed(); face().tellSave(t, "downloading"); };
+        final Saver.Saved got = Saver.save(this, url, mime, disposition, ours, p, cb, t.stop);
+        if (got.existed) t.said = got.image ? Saver.t("相册里已有这张图", "Already in Photos") : got.video ? Saver.t("相册里已有这份视频：", "Video already in Photos: ") + got.name : Saver.t("「下载」里已有这份文件：", "Already in Downloads: ") + got.name;
+        else t.said = got.image ? Saver.t("已存到相册", "Saved to Photos") : got.video ? Saver.t("视频已存到相册：", "Video saved to Photos: ") + got.name : Saver.t("已存到「下载」：", "Saved to Downloads: ") + got.name;
+      } catch (Saver.Stopped e) { state = "cancelled"; }
+      catch (Exception e) {
         // 地址里可能带凭据，日志只写出错的原因
         android.util.Log.w("CatBox", "存到手机没成", e);
-        msg = Saver.t("没存上", "Couldn't save");
-      } finally {
-        savingUrls.remove(url);
-        if (showBar) main.post(() -> saveProgressFinish(taskId));
+        state = "failed";
       }
-      final String m = msg;
-      main.post(() -> Toast.makeText(MainActivity.this, m, Toast.LENGTH_SHORT).show());
+      SaveService.end(this, t, inline || "cancelled".equals(state) ? "" : "done".equals(state) ? t.said : Saver.t("没存上", "Couldn't save"));
+      final MainActivity a = face();
+      a.tellSave(t, state);
+      a.main.post(a::drawSaveBar);
     });
   }
 
@@ -1230,10 +1254,11 @@ public class MainActivity extends Activity {
     "clipboard.read", "clipboard.write",
     "share.open", "share.takePending", "intent.open",
     "camera.capture",
-    "location.get", "device.info",
+    "mic.headset", "location.get", "device.info",
     "kv.get", "kv.set", "kv.remove",
     "host.list", "host.use", "host.add", "host.remove", "host.rename", "host.choose", "host.pair", "host.reconnect", "host.retry", "host.offlineReady",
     "outbox.all", "outbox.host", "outbox.put", "outbox.del", "outbox.count",
+    "save.here", "save.cancel",
     "upload.picked", "upload.start", "upload.list", "upload.cancel", "upload.retry", "upload.remove",
     "web.debugGet", "web.debugSet",
     "update.state", "update.install", "update.allowInstall"
@@ -1521,6 +1546,20 @@ public class MainActivity extends Activity {
       }
       case "upload.picked": case "upload.start": case "upload.list": case "upload.cancel": case "upload.retry": case "upload.remove":
         return uploadBridge(method, p);
+      // 页面说这个地址的进度它自己显示：一分钟内开始存的，App 不弹进度和提示，一路报给 window.catboxSave
+      case "save.here": {
+        final String at = p.optString("url", "");
+        if (!at.startsWith("https://") && !at.startsWith("http://")) return errRes("bad url");
+        saveHere.put(at, android.os.SystemClock.elapsedRealtime() + 60000);
+        return okRes(true);
+      }
+      case "save.cancel": {
+        final String at = p.optString("url", "");
+        final SaveService.Task t = SaveService.find(at);
+        if (t != null) pool.execute(t.stop::now);   // 存完了才点的：照样报「存好了」
+        else if (saveHere.containsKey(at)) { saveHere.put(at, -android.os.SystemClock.elapsedRealtime() - 60000); tellSave(new SaveService.Task(0, at, true), "cancelled"); }   // 还没开始存：等它来了不存
+        return okRes(true);
+      }
       case "ui.toast": {
         final String raw = p.optString("message", "");
         final String msg = raw.length() > 300 ? raw.substring(0, 300) : raw;
@@ -1807,6 +1846,17 @@ public class MainActivity extends Activity {
         JSONObject loc = buildLocation(false, fresh, tzOnly, highAccuracy);
         return loc != null ? okRes(loc) : errRes("unavailable");
       }
+      // 收音走蓝牙耳机：on 切过去（回 { name }，没有耳机回 null），不带是切回来
+      case "mic.headset": {
+        if (!p.optBoolean("on", false)) { headsetLine.execute(headset::drop); return okRes(true); }
+        if (asyncReqId == null || asyncReqId.isEmpty()) return errRes("async only");
+        headsetLine.execute(() -> {
+          String name = null;
+          try { name = headset.take(); } catch (Exception ignored) { }
+          try { replyBridge(asyncReqId, okRes(name == null ? null : new JSONObject().put("name", name))); } catch (Exception e) { headset.drop(); replyBridge(asyncReqId, errRes("unavailable")); }
+        });
+        return null;
+      }
       case "kv.get": {
         String key = p.optString("key", "");
         if (key.isEmpty()) return errRes("missing key");
@@ -2000,6 +2050,7 @@ public class MainActivity extends Activity {
           handler.cancel();
         }
         @Override public void onPageStarted(WebView view, String started, Bitmap favicon) {
+          headsetLine.execute(headset::drop);   // 录着音整页重载的：没人来放了
           mainHttpErr = false;
           mainNetErr = false;
         }

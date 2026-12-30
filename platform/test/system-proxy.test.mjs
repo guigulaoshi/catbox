@@ -87,6 +87,22 @@ test('withSystemProxy：注入代理与 NODE_USE_ENV_PROXY=1，本机回环必�
   assert.equal(mergeNoProxy('a,localhost', ['b', '127.0.0.1']), 'a,localhost,127.0.0.1,::1,b');
 });
 
+test('系统代理关了、换了以后从旧服务的环境重启：上次加的去掉重读，用户自己配的和后来改过的不动', () => {
+  const p = port => ({ http: `http://127.0.0.1:${port}`, https: '', socks: '', exceptions: [] }), off = { http: '', https: '', socks: '', exceptions: [] };
+  const mine = { PATH: '/usr/bin', NO_PROXY: 'corp.internal' };
+  const on = withSystemProxy(mine, { proxy: p(7890) });
+  assert.equal(on.HTTPS_PROXY, undefined, '系统只开了 HTTP 代理：HTTPS 不走它');
+  assert.deepEqual(withSystemProxy(on, { proxy: off }), mine, '关了：回到原来的样子');
+  assert.equal(withSystemProxy(withSystemProxy(on, { proxy: p(7890) }), { proxy: p(8080) }).HTTP_PROXY, 'http://127.0.0.1:8080', '重启过几次再换端口也跟着换');
+  assert.equal(withSystemProxy({ ...on, HTTP_PROXY: 'http://10.0.0.1:3128' }, { proxy: off }).HTTP_PROXY, 'http://10.0.0.1:3128');
+});
+
+test('Windows：代理地址空着当没开；网段例外换成认得的写法', () => {
+  const reg = (srv, over) => `    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    ${srv}\r\n    ProxyOverride    REG_SZ    ${over}\r\n`;
+  assert.equal(parseWinProxy(reg('', '<local>')).http, '');
+  assert.deepEqual(parseWinProxy(reg('127.0.0.1:7890', '10.*;192.168.*;*.corp;999.*')).exceptions, ['10.0.0.0/8', '10.0.0.0-10.255.255.255', '192.168.0.0/16', '192.168.0.0-192.168.255.255', '*.corp', '999.*']);
+});
+
 const [nodeMaj, nodeMin] = process.versions.node.split('.').map(Number);
 const hasNodeEnvProxy = nodeMaj > 24 || (nodeMaj === 24 && nodeMin >= 5) || (nodeMaj === 22 && nodeMin >= 21);
 

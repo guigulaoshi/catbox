@@ -7,9 +7,8 @@ import { relayBody, relayRequest } from './proxy-relay.mjs';
 // 整页打开对话页（浏览器要 HTML）时对话服务不在：给一张自己重试的等待页，通了换回真页面；接口请求照旧回 JSON（对话页靠 proxy: true 认出是暂时的）
 const WAIT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent)}
-i{display:inline-block;width:6px;height:6px;margin:0 3px;border-radius:50%;background:#f5b92e;animation:b 1s infinite}i:nth-child(2){animation-delay:.15s}i:nth-child(3){animation-delay:.3s}
-@keyframes b{50%{opacity:.25}}p{margin:10px 0 0;white-space:nowrap}</style><link rel="stylesheet" href="/theme.css" id="theme"></head>
-<body><main style="text-align:center"><div><i></i><i></i><i></i></div><p id="t">对话服务正在启动</p></main>
+p{margin:10px 0 0;white-space:nowrap}</style><link rel="stylesheet" href="/loading.css"><link rel="stylesheet" href="/theme.css" id="theme"></head>
+<body><main style="text-align:center"><div class="cb-loading" style="min-height:0"></div><p id="t">对话服务正在启动</p></main>
 <script>
 const applyLang=v=>{document.getElementById('t').textContent=v==='en'?'Starting the chat service':'对话服务正在启动'};
 const q=new URLSearchParams(location.search),ql=q.get('lang');
@@ -54,6 +53,7 @@ export function createTermProxy({ termInfo }) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-store' });
       return res.end(body);
     }
+    if (sub === '/api/forget' || sub.startsWith('/api/forget/')) return proxyErr(res, 403, '只允许平台清记录');
     if (sub === '/api/agent/note' || sub.startsWith('/api/agent/note/')) return proxyErr(res, 403, '只允许平台写入运行记录');
     const t = await termInfo();
     if (res.destroyed) return;   // 等的时候对方走了

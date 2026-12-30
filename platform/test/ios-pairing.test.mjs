@@ -14,7 +14,7 @@ import { selfTls, createTailscaleTls } from '../lib/tls.mjs';
 
 const platRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('6 位配对码：对上发凭据、用过作废、连错 10 次全部作废', async () => {
+test('6 位配对码：对上发凭据、用过作废；一个地址连错 10 次只挡它自己，码和配对地址照样能用', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'pin-'));
   try {
     const devices = createDevices({ file: path.join(top, 'devices.json') });
@@ -23,9 +23,40 @@ test('6 位配对码：对上发凭据、用过作废、连错 10 次全部作�
     assert.match(await devices.pairPin(pin, 'iPhone Safari'), /^[0-9a-f]{64}$/);
     assert.equal(await devices.pairPin(pin, 'iPhone Safari'), '', '用过的码作废');
     const code2 = devices.newCode(), pin2 = devices.pinOf(code2);
-    for (let i = 0; i < 10; i++) assert.equal(await devices.pairPin(pin2 === '000000' ? '000001' : '000000', 'x'), '');
-    assert.equal(await devices.pairPin(pin2, 'x'), '', '连错 10 次后手上的码全作废');
-    assert.equal(devices.pinOf(code2), '');
+    const wrong = pin2 === '000000' ? '000001' : '000000';
+    for (let i = 0; i < 10; i++) assert.equal(await devices.pairPin(wrong, 'x', { from: '10.0.0.9' }), '');
+    await assert.rejects(devices.pairPin(pin2, 'x', { from: '10.0.0.9' }), { status: 429 });
+    assert.match(await devices.pairPin(pin2, 'iPhone', { from: '10.0.0.7' }), /^[0-9a-f]{64}$/, '别的地址不受影响');
+    const code3 = devices.newCode(), pin3 = devices.pinOf(code3);
+    for (let i = 0; i < 10; i++) await devices.pairPin(pin3 === '000000' ? '000001' : '000000', 'x', { from: '10.0.0.8' });
+    assert.match(await devices.pair(code3, 'x'), /^[0-9a-f]{64}$/, '配对地址不因别人试错作废');
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('换着地址试配对码、密码：总数多了只一个个慢慢看，拿着对的那个人先轮到，不被锁', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'pin-wide-'));
+  try {
+    const slow = [];
+    const devices = createDevices({ file: path.join(top, 'devices.json'), later: fn => { slow.push(fn); return {}; } });
+    const { password } = await devices.setWeb({ enabled: true });
+    const code = devices.newCode(), pin = devices.pinOf(code), wrong = pin === '000000' ? '000001' : '000000';
+    for (const [bad, good, ok] of [
+      [from => devices.pairPin(wrong, 'x', { from }), from => devices.pairPin(pin, 'x', { from }), r => /^[0-9a-f]{64}$/.test(r)],
+      [from => devices.pairPassword('wrong-pass-0000', 'x', { from }), from => devices.pairPassword(password, 'x', { from }), r => r.ok],
+    ]) {
+      for (let i = 0; i < 30; i++) await bad(`10.1.0.${i}`);
+      assert.equal(slow.length, 0, '没到总数以前不减速');
+      let seen = 0;
+      const rest = Array.from({ length: 5 }, (_, i) => bad(`10.1.0.${i}`).then(() => { seen++; }));
+      const mine = good('10.0.0.5');
+      assert.equal(slow.length, 1, '后面的排着队，一次只看一个');
+      slow.shift()();
+      assert.ok(ok(await mine), '没错过的先轮到');
+      assert.equal(seen, 0);
+      for (let i = 0; i < 5; i++) slow.shift()();
+      await Promise.all(rest);
+      slow.length = 0;
+    }
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 

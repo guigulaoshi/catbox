@@ -108,3 +108,11 @@ test('草稿：拼版本和系统、全部抹过；设置里反馈时附最近�
     assert.doesNotMatch(empty.body, /太旧的|正常一行|Resolution/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('程序装在主目录外面：错误信息里不带它在哪', async () => {
+  const root = path.join(path.parse(process.cwd()).root, 'opt', '某人的盘', 'app');
+  const f = createFeedback({ root, version: async () => '1', who: { ...who, chats: [] } });
+  const out = JSON.stringify(await f.draft({ title: '坏了', log: `at send (file://${root.replaceAll('\\', '/')}/platform/lib/server.mjs:77:23)` }));
+  assert.doesNotMatch(out, /某人的盘/);
+  assert.match(out, /CatBox\/platform\/lib\/server\.mjs:77/);
+});

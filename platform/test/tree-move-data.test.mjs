@@ -1,7 +1,7 @@
 // 移动对话时数据不丢：无痕跟着走、出错全部还原、按编号记的各处一起改；彻底删除不留痕；正在变长的文件按说好的长度发
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { createFiles } from '../core/files.mjs';
+import { createProcs } from '../core/procs.mjs';
+import { createChat } from '../chat-server.mjs';
+import { IS_WIN, alive, endTreeWin, killTree, portPids } from '../lib/os.mjs';
+import net from 'node:net';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -105,11 +109,13 @@ test('换了编号：临时进程、待办指定的对话、定时结果和日�
   await box.runs.sweep();
   assert.deepEqual((await box.runs.list()).map(r => r.from), [id], '没被当成「对话没了」收掉');
   assert.doesNotThrow(() => process.kill(child.pid, 0));
-  assert.equal((await get(`/api/dev/todos?id=${encodeURIComponent(b)}`)).items?.[0]?.target ?? JSON.parse(await readFile(path.join((await box.tree.find(b)).dir, '.catbox', 'todos.json'), 'utf8')).items[0].target, id);
+  assert.equal((await get(`/api/dev/todos?id=${encodeURIComponent(b)}`)).todos[0].target, id);
   const state = JSON.parse(await readFile(path.join(home, 'schedules', 'state.json'), 'utf8'));
-  assert.equal(state[`${id}/x`].history[0].summary, '结论');
-  assert.equal(state[`${a}/x`], undefined);
-  assert.deepEqual(state.__nightly.queue, [`${id}/x`]);
+  // 盘上按 uid 记，换了编号也不用改
+  const { uid } = await box.tree.find(id);
+  assert.equal(state[`${uid}/x`].history[0].summary, '结论');
+  assert.deepEqual([state[`${a}/x`], state[`${id}/x`]], [undefined, undefined]);
+  assert.deepEqual(state.__nightly.queue, [`${uid}/x`]);
   assert.equal((await box.schedules.log(id, 'x', '20260101-030000')).text, '日志');
   const now = await box.tokens.scan(true);
   assert.equal(now.grandTotal.total, was.grandTotal.total, '总量不重复数');
@@ -164,4 +170,180 @@ test('正在变长的文件：发出去的字节数等于说好的长度', async
   for await (const c of res) got += c.length;
   assert.equal(want, 300000);
   assert.equal(got, want);
+});
+
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+const until = async (ok, what) => { for (let i = 0; i < 600; i++) { if (await ok()) return; await new Promise(r => setTimeout(r, 25)); } assert.fail(`等不到：${what}`); };
+const json = async f => JSON.parse(await readFile(f, 'utf8'));
+
+test('等额度恢复按对话的 uid 认：移走的到点照样接着做，归档的不发给新建的同名对话，恢复回来不补发', async t => {
+  const { top, home, box, base, post, add } = await setup(t);
+  const sent = [];
+  const driver = (o, emit) => ({ kind: 'acp', id: () => 'native-0001', async start() {}, async history() { return []; }, answer() { return false; }, interrupt() {}, close() {},
+    send(text) { sent.push([path.basename(o.cwd), text]); emit({ t: 'ai', text: '好' }); emit({ t: 'turn', phase: 'done' }); } });
+  const chat = await createChat({ mainPort: Number(new URL(base).port), port: 0, runtimeDir: path.join(home, 'run'), archiveDir: path.join(top, 'hist'), uploadsDir: path.join(top, 'up'), drivers: { claude: driver, codex: driver, antigravity: driver } });
+  t.after(() => chat.close());
+  const a = await add('甲'), b = await add('乙'), up = await add('上级'), at = Date.now() - 1000;
+  // 没带 uid 的老记录
+  await writeFile(path.join(home, 'limit-waits.json'), JSON.stringify(Object.fromEntries([a, b].map(id => [id, { at, due: at + 10, resetAt: at + 5 }]))));
+  await writeFile(path.join(home, 'run', 'limits.json'), JSON.stringify(Object.fromEntries([a, b].map(id => [id, { at, resetAt: at + 5 }]))));
+  await writeFile(path.join(home, 'run', 'agent-modes.json'), JSON.stringify({ [a]: 'chat', [b]: 'chat' }));
+  assert.equal(await box.limits.isLimited(b), true);
+  assert.equal(await chat.agents.modeOf(b), 'chat');
+  const uid = (await box.tree.find(a)).uid, ub = (await box.tree.find(b)).uid;
+  assert.deepEqual(Object.keys(await json(path.join(home, 'run', 'limits.json'))).sort(), [uid, ub].sort(), '老记录补上 uid');
+  const { tid } = await post('/api/tree/remove', { id: a });
+  assert.equal(await add('甲'), a, '新建的同名对话占着同一个编号');
+  const moved = (await post('/api/tree/move', { id: b, parent: up })).id;
+  assert.notEqual(moved, b);
+  await box.limits.resume();
+  const waits = () => json(path.join(home, 'limit-waits.json'));
+  await until(async () => { const w = await waits(); return w[uid].parked && w[ub].due === 0; }, '两条都到点处理完');
+  assert.deepEqual(sent.map(x => x[0]), ['乙'], '只发给移走的那段');
+  assert.match(sent[0][1], /额度应该恢复了/);
+  // 新的那段归档掉，把原来的恢复回来、打开：过了点的不补发
+  await post('/api/tree/remove', { id: a });
+  assert.equal((await post('/api/trash/restore', { tid })).status, 200);
+  assert.equal((await fetch(`${base}/term/api/open?id=${encodeURIComponent(a)}`, { method: 'POST', headers: { 'X-Catbox': '1' }, body: '{"page":"chat","bg":true}' })).status, 200);
+  assert.equal(chat.agents.get(a).limit()?.at, at, '额度的记号还在');
+  await box.limits.check();
+  assert.equal((await waits())[uid].due, 0);
+  assert.equal(sent.length, 1);
+  box.limits.stop();
+});
+
+const service = async (dir, port, command) => { await writeFile(path.join(dir, 'catbox.json'), JSON.stringify({ services: [{ name: '小站', command, port, cwd: '.' }] })); };
+const serve = port => `"${process.execPath.replace(/\\/g, '/')}" -e "require('node:http').createServer((q, r) => r.end('ok')).listen(${port}, '127.0.0.1')"`;
+
+test('归档时停掉它起的服务；别的对话也在用同一个服务的不停、交给那段；移动的跟着走', async t => {
+  const { home, box, post, add } = await setup(t);
+  const port = await freePort(), book = () => json(path.join(home, 'procs.json'));
+  const a = await add('甲'), b = await add('乙'), up = await add('上级');
+  for (const id of [a, b]) { const { dir } = await box.tree.find(id); await service(dir, port, serve(port)); }
+  assert.equal((await post('/api/procs/wake', { port, wait: 20000 })).up, true);
+  const running = async () => Object.values(await book())[0]?.pid, pid = await running(), listening = async () => (await portPids(port)).length;
+  t.after(async () => { for (const p of [pid, await running().catch(() => 0), ...await portPids(port)]) if (p) killTree(p, 'SIGKILL'); });
+  assert.deepEqual(Object.keys(await book()), [`${a}/小站`]);
+  const gone = await post('/api/tree/remove', { id: a });
+  assert.equal(gone.status, 200, gone.error);
+  // Windows 上目录里停着进程挪不动：停了在乙的目录里重新起一份，别的系统上一直是原来那个
+  await until(listening, '乙还在用');
+  if (!IS_WIN) assert.equal(await running(), pid);
+  assert.deepEqual(Object.keys(await book()), [`${b}/小站`]);
+  const moved = (await post('/api/tree/move', { id: b, parent: up })).id;
+  assert.deepEqual(Object.keys(await book()), [`${moved}/小站`]);
+  await until(listening, '移动以后还在');
+  const last = await running();
+  assert.equal((await post('/api/tree/remove', { id: moved })).status, 200);
+  assert.equal(alive(last), false, '没人用了就停');
+  assert.equal(await listening(), 0, '里面真正在听的那个也停了');
+  assert.deepEqual(await book(), {});
+});
+
+// 假的进程表和 taskkill：说的话照真的写，每行都带上级的号；onKill 收之前先出点事
+const fakeWin = (list, onKill = () => {}) => {
+  const table = new Map(list), asked = [];
+  return { table, asked, rows: async () => [...table].map(([pid, ppid]) => ({ pid, ppid })), taskkill: async pids => {
+    asked.push(pids); onKill(table, pids);
+    const said = pids.map(p => (table.has(p) ? `SUCCESS: The process with PID ${p} (child process of PID ${table.get(p)}) has been terminated.` : `ERROR: The process "${p}" not found.`));
+    for (const p of pids) table.delete(p);
+    return said.join('\r\n');
+  } };
+};
+test('Windows 收一整棵：起它的那个早退了，同一个上级起的别的服务不碰', async () => {
+  // 100 是退掉的旧主服务；200 要停，300、400 是它起的别的服务
+  const w = fakeWin([[200, 100], [201, 200], [202, 201], [300, 100], [301, 300], [400, 100]]);
+  assert.deepEqual((await endTreeWin(200, w)).sort((a, b) => a - b), [200, 201, 202]);
+  assert.deepEqual([...w.table.keys()], [300, 301, 400]);
+});
+test('Windows 收一整棵：进程表没拿到时交给系统连带收，不只收外层', async () => {
+  const asked = []; assert.deepEqual(await endTreeWin(200, { rows: async () => [], taskkill: async (...a) => { asked.push(a); } }), [200]); assert.deepEqual(asked, [[[200], true]]);
+});
+test('Windows 收一整棵：名单定完才冒出来的子进程也收掉，不相干的不碰', async () => {
+  const w = fakeWin([[10, 1], [11, 10], [20, 1], [21, 20], [30, 99]], (t, pids) => {
+    if (pids.includes(10)) t.set(12, 11).set(14, 12).set(31, 99);   // 收之前 11 又起了一个、它也起了一个；别处同时也起了一个
+    if (pids.includes(12)) t.set(13, 12);
+  });
+  assert.deepEqual((await endTreeWin(10, w)).sort((a, b) => a - b), [10, 11, 12, 13, 14]);
+  assert.deepEqual(w.asked, [[10, 11], [12, 14], [13]]);
+  assert.deepEqual([...w.table.keys()], [20, 21, 30, 31]);
+});
+test('Windows 实机：旧上级已经退了，停它起的一个服务，另一个连同子进程都还在', { skip: IS_WIN ? false : '只在 Windows 上' }, async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-endtree-')), files = ['a', 'b'].map(n => path.join(dir, n)), pids = [];
+  t.after(async () => { for (const p of pids) killTree(p, 'SIGKILL'); await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  // 服务：再起一个子进程，把两个号写下来
+  const svc = path.join(dir, 'svc.cjs'), top = path.join(dir, 'top.cjs');
+  await writeFile(svc, "const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e3)'], { stdio: 'ignore', windowsHide: true }), fs = require('fs'), f = process.argv[2]; fs.writeFileSync(f + '.tmp', JSON.stringify([process.pid, c.pid])); fs.renameSync(f + '.tmp', f); setInterval(() => {}, 1e3);");
+  await writeFile(top, `for (const f of process.argv.slice(2)) require('child_process').spawn(process.execPath, [${JSON.stringify(svc)}, f], { detached: true, stdio: 'ignore', windowsHide: true }).unref();`);
+  execFileSync(process.execPath, [top, ...files], { windowsHide: true });
+  const two = async f => { await until(() => json(f).then(() => true, () => false), '服务起来'); const x = await json(f); pids.push(...x); return x; };
+  const a = await two(files[0]), b = await two(files[1]);
+  const ended = await endTreeWin(a[0]);   // 名单里还会有系统给它配的 conhost
+  assert.deepEqual([a.every(p => ended.includes(p)), b.some(p => ended.includes(p))], [true, false]);
+  await until(() => !a.some(alive), '停掉的那个和它的子进程都没了');
+  assert.deepEqual(b.map(alive), [true, true]);
+});
+
+test('目录里停着进程就挪不动的系统：移动、归档前先停，挪完在新位置起回来；挪不成的在原处起回来', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-pin-')), port = await freePort(), was = path.join(home, 'was'), then = path.join(home, 'then'), far = path.join(home, 'was2');
+  for (const d of [was, then, far]) await mkdir(d);
+  const at = (id, dir) => ({ id, uid: 'uid-a', name: 'a', dir, services: [{ name: '小站', command: serve(port), port, cwd: dir }] });
+  let nodes = [at('a', was)];
+  const procs = createProcs({ home, pins: true, tree: { nodes: async () => nodes, find: async id => nodes.find(n => n.id === id), trail: async () => [], uidFor: async () => 'uid-a' } });
+  const entry = async () => Object.entries(await json(path.join(home, 'procs.json')));
+  t.after(async () => { for (const [, e] of await entry()) killTree(e.pid, 'SIGKILL'); await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
+  await procs.start('a', '小站');
+  const [[, first]] = await entry();
+  await (await procs.unpin([far]))();
+  assert.equal(alive(first.pid), true, '名字开头一样的别的目录不算');
+  const back = await procs.unpin([was]);
+  assert.equal(alive(first.pid), false); assert.deepEqual(await entry(), []);
+  nodes = [at('b.a', then)];
+  await back();
+  const [[key, second]] = await entry();
+  assert.equal(key, 'b.a/小站'); assert.equal(second.cwd, then); assert.equal(alive(second.pid), true);
+  const gone = await procs.unpin([then]);
+  nodes = [];
+  await gone();
+  assert.deepEqual(await entry(), [], '对话没了的不起回来');
+});
+
+test('对话已经不在、服务还开着的：有人用着不动，闲够了收掉；进程号给了别的程序的不碰', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-left-')), port = await freePort();
+  let now = Date.now(), nodes = [{ id: 'a', uid: 'uid-a', name: 'a', dir: home, services: [{ name: '小站', command: serve(port), port, cwd: home }] }];
+  const procs = createProcs({ home, now: () => now, links: async () => [], tree: { nodes: async () => nodes, find: async id => nodes.find(n => n.id === id), trail: async () => [], uidFor: async id => nodes.find(n => n.id === id)?.uid || '' } });
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  await procs.start('a', '小站');
+  const file = path.join(home, 'procs.json'), { pid } = (await json(file))['a/小站'];
+  t.after(() => killTree(pid, 'SIGKILL'));
+  nodes = [{ id: 'a', uid: 'uid-new', name: 'a', dir: home, services: [] }];   // 归档了，又新建了同名的
+  await procs.tick();
+  now += 14 * 60e3; procs.touch(port); await procs.tick();
+  now += 14 * 60e3; await procs.tick();
+  assert.equal(alive(pid), true, '刚有人用过，还没闲够');
+  now += 2 * 60e3; await procs.tick();
+  assert.equal(alive(pid), false);
+  assert.deepEqual(await json(file), {});
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e3)'], { stdio: 'ignore' });
+  t.after(() => other.kill('SIGKILL'));
+  await writeFile(file, JSON.stringify({ 'z/小站': { pid: other.pid, at: 1000, uid: 'uid-z', port } }));
+  await procs.tick();
+  assert.equal(alive(other.pid), true);
+  assert.deepEqual(await json(file), {});
+});
+
+test('服务连着崩到熔断：对话在忙、定时到点都不再叫醒，用户打开它的页面照起', async t => {
+  const { home, box, post, add } = await setup(t);
+  const a = await add('甲'), port = await freePort(), { dir } = await box.tree.find(a);
+  await service(dir, port, 'exit 3');
+  const crashes = async () => (await json(path.join(home, 'crash-history.json')).catch(() => ({ events: [] }))).events.length;
+  const told = async () => (await readFile(path.join(dir, '.catbox', 'todos.json'), 'utf8').catch(() => '')).includes('已停止自动拉起');
+  await box.procs.start(a, '小站');
+  await until(told, '熔断的提示');
+  const pid = async () => (await json(path.join(home, 'procs.json')))[`${a}/小站`].pid, was = await pid();
+  await box.procs.wakeFor(a);
+  assert.equal(await pid(), was, '平台不再自己叫醒');
+  await post('/api/procs/wake', { port });
+  assert.notEqual(await pid(), was, '用户打开页面照起');
+  await until(async () => await crashes() >= 5, '这一次的退出也记下');
 });

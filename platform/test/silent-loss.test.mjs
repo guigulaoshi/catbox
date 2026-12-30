@@ -192,7 +192,7 @@ test('定时：退出码文件是空的不算成功；对话还在打开时不�
   const state = async key => JSON.parse(await readFile(path.join(home, 'schedules', 'state.json'), 'utf8'))[key];
   await s.save('life', { name: 'say', when: '0 4 * * *', prompt: '看看' });
   const going = s.start('life', 'say');
-  while (!(await state('life/say').catch(() => null))?.run) await new Promise(r => setImmediate(r));
+  while (!(await state('life/say').catch(() => null))?.run) await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(await s.check(), []);
   gate.resolve(); await going;
   assert.equal((await s.check()).length, 1, '发进去以后照常收');
@@ -204,7 +204,7 @@ test('定时：退出码文件是空的不算成功；对话还在打开时不�
   await writeFile(path.join(home, 'schedules', 'life', 'cmd', `${run.log}.code`), '');
   assert.deepEqual(await s.check(), [], '空的退出码：还在跑');
   await writeFile(flag, '');
-  while (!(await s.check()).length) await new Promise(r => setImmediate(r));
+  while (!(await s.check()).length) await new Promise(r => setTimeout(r, 20));
   assert.equal((await state('life/cmd')).history[0].ok, false);
 });
 

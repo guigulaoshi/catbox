@@ -553,8 +553,8 @@ test('13. 模板页守卫：每一页都认 ?lang= 和外壳换语言，读数�
   for (const { page, text } of pages) {
     if (!/\.get\(['"]lang['"]\)/.test(text)) bad.push(`${page} 没读 ?lang=`);
     if (!/catbox\s*===\s*['"]lang['"]/.test(text)) bad.push(`${page} 没听外壳换语言的 { catbox: 'lang' }`);
-    // 蜂蜜色转圈：.cb-loading 或盖住整页的 .cover.wait，图用 loading.svg；也可以是页面自己画的 .cb-spinner
-    if (!NO_WAIT[page] && !(/loading\.svg/.test(text) && /cb-loading|\.cover\.wait/.test(text)) && !/\.cb-spinner\s*\{/.test(text)) bad.push(`${page} 没有加载动画`);
+    // 蜂蜜色转圈：共用那份 loading.css 的 .cb-loading，或盖住整页的 .cover.wait（图用 loading.svg）
+    if (!NO_WAIT[page] && !(/cb-loading/.test(text) && /\.cb-loading::?before|LOADING_CSS/.test(text)) && !(/loading\.svg/.test(text) && /\.cover\.wait/.test(text))) bad.push(`${page} 没有加载动画`);
     if (/4500\/api\/theme/.test(text)) bad.push(`${page} 写死轮询 4500/api/theme`);
   }
   assert.deepEqual(bad, []);
@@ -575,6 +575,8 @@ test('13b. 模板页守卫：自己画的弹层、抽屉接上外壳的返回（
   for (const { page, parts, text } of templatePages()) for (const [f, src] of parts) {
     if (!/\.(html|js|ts|tsx|mjs)$/.test(f) || !DRAWN.test(src.replace(/<dialog\b[^>]*>/g, ''))) continue;
     found.add(f);
+    // 写了 data-overlay 的，由 lang.js、tone.js 那段统一报、统一关
+    if (/data-overlay/.test(src) && /'catboxback'/.test(src) && /\[data-overlay\]/.test(text)) continue;
     if (!DESKTOP[f] && !(/catboxPageBack\b[^=\n]*=/.test(text) && /catbox: 'overlay'/.test(text) && /catbox === 'back'/.test(text))) bad.push(`${page}（${path.posix.basename(f)}）`);
   }
   assert.deepEqual(bad, []);

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile, rename } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { renameRetry } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readJsonStrict, renameRetrySync } from '../lib/agent/jsonfile.mjs';
@@ -330,7 +331,7 @@ test('归档以后整个 CatBox 目录挪了地方：恢复到现在的位置', 
   const { tid } = await recycle.put('note');
   const top = path.dirname(path.dirname(chat)), moved = `${top}-moved`;
   t.after(() => rm(moved, { recursive: true, force: true }));
-  await rename(top, moved);
+  await renameRetry(top, moved);
   const at = p => moved + p.slice(top.length);
   const { createTree } = await import('../core/tree.mjs'), { createRecycle } = await import('../core/recycle.mjs');
   const rootsFile = at(path.join(top, 'chats', '.catbox', 'roots.json'));
@@ -427,4 +428,27 @@ test('归档挪不动（只读、磁盘满）：对话留在原处，归档里�
   finally { await chmod(up, 0o700); }
   assert.ok((await stat(chat)).isDirectory());
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('定时：叫醒服务的当中任务被删掉，命令和交给对话的都不再跑、状态不冒出来；停了的按时不跑', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'cb-dl-sched-'));
+  try {
+    let during = async () => {};
+    const sent = [], node = { id: 'q', name: 'q', dir };
+    const s = createSchedules({ home: dir, tree: { nodes: async () => [node], find: async () => node }, wake: () => during(), notify() {}, alerts: { report: async () => {} },
+      chat: { ensure: async () => ({ ok: true, kind: 'chat' }), term: async api => { sent.push(api); return { ok: true, json: async () => ({}) }; } } });
+    for (const body of [{ command: 'echo 1' }, { prompt: '做一件事' }]) {
+      const { id } = await s.save('q', { name: '任务', when: '0 3 * * *', ...body });
+      during = () => s.remove('q', id);
+      assert.deepEqual(await s.start('q', id, { timer: true }), { stopped: true });
+      assert.deepEqual(JSON.parse(await readFile(path.join(dir, 'schedules', 'state.json'), 'utf8')), {});
+      during = async () => {};
+      const again = await s.save('q', { name: '任务', when: '0 3 * * *', ...body });
+      during = () => s.toggle('q', again.id, true);
+      assert.deepEqual(await s.start('q', again.id, { timer: true }), { stopped: true });
+      during = async () => {};
+      await s.remove('q', again.id);
+    }
+    assert.deepEqual(sent, []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

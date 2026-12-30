@@ -342,3 +342,41 @@ test('多文稿经 IndexedDB 重载保持模板顺序；写稿页文稿页签 tr
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('合稿改到一半：切去看别的一份再回来，改的还在；取消、改用现成的一份先问', { skip }, async () => {
+  const srv = await chatPageServer((req, res, p) => {
+    if (p !== '/api/sync') return;
+    const one = { id: 'c1', chat: 'aa', state: 'review', hash: 'h', clientHash: 'k', merged: '合好的', mergedHash: 'm', client: '离线的', server: '电脑的', base: '原来的', missing: [], notes: [], trace: { text: [{ text: '合好的', from: '' }], gone: [] } };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(new URL(req.url, 'http://x').searchParams.get('id') ? one : { conflicts: [{ id: 'c1', chat: 'aa' }] }));
+  });
+  const page = await browser.newPage(), asked = [], sent = [];
+  let yes = false;
+  page.on('dialog', d => { asked.push(d.message()); void (yes ? d.accept() : d.dismiss()); });
+  await page.route('**/api/sync/resolve', r => { sent.push(r.request().postDataJSON()); return r.fulfill({ status: 500, json: {} }); });
+  try {
+    await page.goto(`${srv.base}/raw/catbox/tabs/write/index.html?id=aa&lang=zh`);
+    await page.click('text=改一下再用');
+    await page.click('.picks button:has-text("电脑版")');
+    assert.deepEqual(asked, []);
+    await page.click('.picks button:has-text("合并稿")');
+    await page.click('text=改一下再用');
+    await page.fill('textarea', '我改了很久');
+    await page.click('.picks button:has-text("电脑版")');
+    assert.equal(await page.textContent('.text'), '电脑的');
+    await page.click('text=用电脑版');
+    assert.equal(asked.length, 1);
+    await page.click('.picks button:has-text("合并稿")');
+    assert.equal(await page.inputValue('textarea'), '我改了很久');
+    await page.click('button:has-text("取消")');
+    assert.equal(asked.length, 2);
+    assert.equal(await page.inputValue('textarea'), '我改了很久', '不同意就留着');
+    await page.click('text=用改好的');
+    await page.waitForSelector('.state.bad');
+    assert.deepEqual(sent.map(x => [x.use, x.text]), [['text', '我改了很久']], '没答应的那次没发出去');
+    assert.equal(await page.inputValue('textarea'), '我改了很久', '没存上也留着');
+    yes = true;
+    await page.click('button:has-text("取消")');
+    await page.waitForSelector('textarea', { state: 'detached' });
+  } finally { await page.close(); srv.close(); }
+});

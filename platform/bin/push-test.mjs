@@ -7,7 +7,7 @@
 //      - Windows 实机（runtime 下 release/windows.json 配的那台）：导出并远程并发跑 4 个仓库测试，等本机与实机全过后换装（bin/win-deploy.mjs）
 // 英文界面巡检、攻击测试在优化那类里跑（bin/export-checks.mjs），导出的仓库审不审归导出测试（bin/export-review.mjs）。结果记进数据目录的 push-tests.json（测试页「推送」那一档）。
 //   node platform/bin/push-test.mjs [unit pushunit tpl-<模板> windows]   只跑这几步
-//   node platform/bin/push-test.mjs --hook   pre-push 钩子用：这份代码已经整档全过就直接放行
+//   node platform/bin/push-test.mjs --hook   pre-push 钩子用：这份代码已经整档全过就直接放行；没过的另检出要推的那个提交来测（lib/push-snapshot.mjs）
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -18,6 +18,7 @@ import { codeStamp, commitStamp, recordTestRun, TEST_TIERS } from '../core/dev.m
 import { mayDeploy, setLive, tally, templateTests } from '../core/test-plan.mjs';
 import { releaseHome } from '../test/release/_remote.mjs';
 import { IS_WIN } from '../lib/os.mjs';
+import { SNAPSHOT_ENV, inSnapshot } from '../lib/push-snapshot.mjs';
 import { readConfig, winCheck } from './win-check.mjs';
 import { winDeploy } from './win-deploy.mjs';
 
@@ -58,6 +59,8 @@ if (hook) {
   const pushed = dir => (head ? commitStamp(dir, head) : '');
   if (done?.ok && done.stamp && done.stamp === pushed(plat) && (done.tplStamp || '') === pushed(path.join(path.dirname(plat), 'templates'))) { console.log('推送档：这份代码已经测过、全过，放行'); process.exit(0); }
   console.log('推送档测试：这份代码还没整档测过，现在跑（约 2–3 分钟，本机与 Windows 实机并行）；不想等可以 git push --no-verify 跳过');
+  // 另检出要推的那个提交来测，别的对话这时合代码不影响
+  if (head && !process.env[SNAPSHOT_ENV]) process.exit(await inSnapshot({ root: path.dirname(plat), head, home }));
 }
 
 // 模板推送档代码指纹跳过：显式点名时强制跑，整档跑时若该模板代码与上次推送档全过一致则直接跳过

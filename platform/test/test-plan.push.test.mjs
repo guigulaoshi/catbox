@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -364,4 +364,11 @@ test('合回以后该重启哪个服务：对话服务引到的 core、lib 文�
   const files = chatServerFiles(fileURLToPath(new URL('..', import.meta.url)));
   for (const f of ['platform/chat-server.mjs', 'platform/core/tree.mjs', 'platform/lib/os.mjs', 'platform/lib/term/service.mjs']) assert.ok(files.has(f), f);
   assert.ok(!files.has('platform/server.mjs'));
+});
+
+test('只改模板时跑的那几份：都在；平台里照仓库文件清单查模板的测试，一份不漏', async () => {
+  const { TEMPLATE_GUARDS } = await import('../core/test-plan.mjs'), dir = path.dirname(fileURLToPath(import.meta.url));
+  for (const f of TEMPLATE_GUARDS) assert.ok(existsSync(path.join(dir, path.basename(f))), f);
+  const scan = readdirSync(dir).filter(f => f.endsWith('.test.mjs') && !f.endsWith('.push.test.mjs') && /ls-files[^\n]*(?:templates|'-z'\]|'-z', '\*)/.test(readFileSync(path.join(dir, f), 'utf8')));
+  assert.deepEqual(scan.filter(f => !TEMPLATE_GUARDS.includes(`test/${f}`)), []);
 });

@@ -60,6 +60,10 @@ Antigravity 额度用完了，或者想让 Claude 帮着换个思路看看？不
 
 > 把 github.com/guigulaoshi/travelcat、github.com/guigulaoshi/cupcat 和 github.com/guigulaoshi/catmoney 装进我的猫窝。
 
+别人做的模板和技能也能装：在「设置 › 通用 › 模板和技能」贴上 GitHub 链接就行（非官方，风险自负）。你做的放到自己的 GitHub，别人也能这样装，做法见[模板约定](platform/docs/templates.md)。
+
+不想留下来的话题，新建对话时勾「无痕模式」：不进备份，左栏能一键藏起，删掉就真没了。
+
 ## 手机和浏览器随时访问
 
 <picture>

@@ -6,10 +6,11 @@
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { notify as osNotify } from '../lib/os.mjs';
+import { createUidBook } from './uid-book.mjs';
 
 export const NEST = 'catbox';
 
-export function createAlerts({ home = '', chat = null, auto = async () => false, file: record = null, isIncognito = async () => false, notify = osNotify, now = Date.now, every = 12 * 3600e3, retryMs = 60e3 } = {}) {
+export function createAlerts({ home = '', chat = null, auto = async () => false, file: record = null, isIncognito = async () => false, notify = osNotify, now = Date.now, every = 12 * 3600e3, retryMs = 60e3, uids = createUidBook() } = {}) {
   const file = home ? path.join(home, 'alerts.json') : '';
   let queue = Promise.resolve();
   // 这件事最近报过没有：报过就不再报；没报过记下时间
@@ -61,19 +62,21 @@ export function createAlerts({ home = '', chat = null, auto = async () => false,
     }
     return '';
   }
+  const io = uids.io({ fields: ['to'] });
   const waitFile = home ? path.join(home, 'alerts-pending.json') : '';
   let waiting = null, line = Promise.resolve(), timer = null;
   // 改没送出去的那份：排着队来，落盘，还有剩的就定下一次
   const hold = fn => (line = line.catch(() => {}).then(async () => {
-    waiting ||= (waitFile ? await readJson(waitFile, []) : []) || [];
+    waiting ||= (waitFile ? await io.read(waitFile, []) : []) || [];
     const next = (await fn(waiting)).filter(x => now() - x.at < 3 * 86400e3);
     const dirty = next.length || waiting.length;
     waiting = next;
-    if (waitFile && dirty) await writeJson(waitFile, waiting);
+    if (waitFile && dirty) await io.write(waitFile, waiting);
     clearTimeout(timer); timer = null;
     if (waiting.length) { timer = setTimeout(() => void retry().catch(() => {}), retryMs); timer.unref?.(); }
   }));
   const retry = () => hold(async list => { const left = []; for (const x of list) { const r = await hand(x); if (!r.sent && !r.filed) left.push(x); } return left; });
+  // ids：编号和 uid 都给（记事的键里写的是 uid，老的是编号）
   async function forget(ids) {
     const drop = new Set(Array.isArray(ids) ? ids : []);
     if (!drop.size) return;

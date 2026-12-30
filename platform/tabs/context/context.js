@@ -171,9 +171,10 @@ function drawReadme() {
       const res = await fetch('/api/about/readme', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' },
-        body: JSON.stringify({ id, lang: r.lang, text }),
+        body: JSON.stringify({ id, lang: r.lang, text, baseHash: r.hash }),
       });
       const j = await res.json().catch(() => ({}));
+      if (res.status === 409) void load();   // 别处改过：新的先取来，点取消就看得到
       if (!res.ok || !j?.ok) throw new Error(window.catboxErr ? window.catboxErr(res.status, j?.error, '没存上，稍后再试') : (j?.error || '没存上，稍后再试'));
       view.readme = j.readme;
       showEdit(false);
@@ -273,9 +274,17 @@ async function showDoc(level, rel, hash = '') {
     $('list').hidden = true; $('doc').hidden = false;
     scrollTo(0, 0);
   }
-  const j = await fetch(`/api/context/doc?${new URLSearchParams({ id, level: String(level), path: rel })}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const j = await fetch(`/api/context/doc?${new URLSearchParams({ id, level: String(level), path: rel })}`).then(r => (r.ok || r.status === 404 ? r.json() : null)).catch(() => null);
   if (openDoc !== request) return;
-  if (!j || j.error) { closeDoc(); return; }
+  if (!j || j.error) {
+    // 正看着的：没连上就留着，文件没了的回列表；新打开的说一声、能重试
+    if (!$('doc-body').querySelector('.cb-loading, .load-fail')) { if (j) closeDoc(); return; }
+    const box = el('div', 'empty load-fail'), again = el('button', 'btn sm', '重试'); again.type = 'button'; box.translate = true;   // 正文区整块不翻译，这句是界面的字
+    again.onclick = () => { $('doc-body').replaceChildren(el('div', 'cb-loading')); void showDoc(level, rel, hash); };
+    box.append(el('span', '', window.catboxErr?.(404, j?.error, '没连上，稍后再试') || '没连上，稍后再试'), ' ', again);
+    $('doc-body').replaceChildren(box);
+    return;
+  }
   // 同级的另一份文档在页内换过去，别的文件弹出来看
   const lv = levels.find(l => l.index === level), at = dirOf(`/${j.rel}`);
   showText(j.rel, j.text, (href, a) => {

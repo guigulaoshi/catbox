@@ -16,10 +16,11 @@ test('装手机 App：装上、要配对码、带进 App；没手机、没允许
   await writeFile(adb, `#!${process.execPath}\nconst fs=require('fs');fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n');\nconst a=process.argv.slice(2);\nif(a[0]==='devices'){process.stdout.write('List of devices attached\\n'+fs.readFileSync(${JSON.stringify(state)},'utf8'));}\nelse if(a.includes('install')){process.stdout.write('Performing Streamed Install\\nSuccess\\n');}\n`);
   await chmod(adb, 0o755);
   await writeFile(path.join(top, 'CatBox.apk'), 'apk');
+  let link = 'https://mac.x.ts.net:4502/p/abc';
   const server = http.createServer((req, res) => {
     if (req.url !== '/api/devices/pair') { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ links: ['https://mac.x.ts.net:4502/p/abc'], pin: 'f'.repeat(64), name: "Lee's Mac; rm -rf" }));
+    res.end(JSON.stringify({ links: [link], pin: 'f'.repeat(64), name: "Lee's Mac; rm -rf" }));
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const cleanEnv = { ...process.env, CATBOX_ADB: adb, CATBOX_HOME: top, CATBOX_PORT: String(server.address().port) };
@@ -42,6 +43,9 @@ test('装手机 App：装上、要配对码、带进 App；没手机、没允许
     const start = calls.find(c => c.includes('am'));
     assert.deepEqual(start.slice(-9), ['--es', 'links', 'https://mac.x.ts.net:4502/p/abc', '--es', 'pin', 'f'.repeat(64), '--es', 'name', "'Lees Mac rm -rf'"], '带上电脑名：手机上的 shell 会再拆一遍参数，只留字母数字空格、套单引号');
     assert.ok(start.includes('https://mac.x.ts.net:4502/p/abc'));
+    // 没有域名、只有 Tailscale 给的地址也算连着；局域网地址不算
+    link = 'https://100.101.2.3:4502/p/abc'; assert.match((await go()).out, /人在外面也能用/);
+    for (link of ['https://192.168.1.5:4502/p/abc', 'https://100.10.2.3:4502/p/abc']) assert.match((await go()).out, /只能在同一个 Wi/);
   } finally { server.close(); await rm(top, { recursive: true, force: true }); }
 });
 

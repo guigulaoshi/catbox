@@ -212,6 +212,9 @@ test('左栏：前台在干活底色流光，后台有活名字黄色轻轻起�
       assert.deepEqual(await settle(['paused']), ['paused'], '停在对话栏：左栏动画暂停');
       await phone.evaluate(() => { document.body.dataset.pane = 'left'; });
       assert.deepEqual(await settle(['running']), ['running'], '滑到左栏：动画走起来');
+      // 手机上流光照走，图标点了也不动
+      const icon = await phone.evaluate(() => { const row = document.querySelector('.node[data-id="a"]'), home = document.querySelector('.home'); for (const e of [row, home]) e.classList.add('picked'); return { row: getComputedStyle(row, '::before').animationName, icons: [row.querySelector('[data-motion]'), home.querySelector('.lhead img')].map(e => getComputedStyle(e).animationName) }; });
+      assert.deepEqual(icon, { row: 'runmove', icons: ['none', 'none'] });
     } finally { await phone.close(); }
   } finally {
     await page.close();

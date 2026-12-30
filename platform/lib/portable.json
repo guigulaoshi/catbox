@@ -13,11 +13,30 @@
   ],
   "pages": [
     {
+      "source": "platform/web/loading.css",
+      "copies": [
+        "templates/kidstudy/web/loading.css",
+        "templates/life/tasks/web/loading.css",
+        "templates/media/media/web/loading.css",
+        "templates/trip-planner/app/src/loading.css",
+        "templates/vibecut/engine/web/loading.css",
+        "templates/vibecut/web/recorder/loading.css",
+        "templates/wechat/web/loading.css"
+      ]
+    },
+    {
       "source": "platform/web/swipe.js",
       "copies": [
         "templates/kidstudy/web/swipe.js",
         "templates/media/media/cut/swipe.js",
         "templates/vibecut/web/recorder/swipe.js"
+      ]
+    },
+    {
+      "source": "platform/web/headset.js",
+      "copies": [
+        "templates/media/media/cut/headset.js",
+        "templates/vibecut/engine/web/headset.js"
       ]
     },
     {
@@ -36,6 +55,13 @@
       "source": "platform/lib/pack-run.mjs",
       "copies": [
         "templates/media/media/lib/pack-run.mjs"
+      ]
+    },
+    {
+      "source": "platform/lib/agent/chat.css",
+      "part": "共用输入框",
+      "copies": [
+        "templates/vibecut/engine/web/say.css"
       ]
     }
   ]

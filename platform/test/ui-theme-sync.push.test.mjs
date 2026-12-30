@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { shellBox, until } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -102,4 +103,31 @@ test('对话页收到外壳说的深浅：原地换颜色，再拿一次皮肤',
     for (let i = 0; i < 20 && themeHits < before + 2; i++) await page.waitForTimeout(50);
     assert.ok(themeHits >= before + 2, '每次都再拿一次皮肤');
   } finally { await page.close(); srv.close(); }
+});
+
+test('推送断着的时候别处改了皮肤、语言：重新连上后外壳自己跟上；没取到设置时深浅色不变', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]), page = await browser.newPage({ colorScheme: 'light' });
+  const set = j => fetch(`${b.base}/api/theme`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(j) });
+  const paper = want => page.waitForFunction(w => getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() === w, want);
+  // 推送由测试拨：连上、断开又连上
+  await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); this.readyState = 1; (window.__es ||= []).push(this); } close() { this.readyState = 2; } }; });
+  const open = () => page.evaluate(() => window.__es.at(-1).dispatchEvent(new Event('open')));
+  try {
+    await set({ mode: 'light', lang: 'zh' });
+    await page.goto(b.base);
+    await page.waitForSelector('.node[data-id="aa"]');
+    await paper('#ffffff'); await open();
+    await set({ mode: 'dark' }); await open(); await paper('#16171c');
+    const toned = () => page.evaluate(() => document.querySelector('#talks iframe').contentDocument.documentElement.dataset.mode);
+    await until('框里也是深色', async () => await toned() === 'dark');
+    await page.route('**/api/theme', r => r.fulfill({ status: 500, json: {} }));
+    const failed = page.waitForResponse(r => r.url().endsWith('/api/theme'));
+    await page.evaluate(() => { document.querySelector('#talks iframe').contentDocument.documentElement.dataset.mode = ''; });
+    await open(); await failed;
+    await until('重新告诉了框', async () => !!await toned());
+    assert.equal(await toned(), 'dark');
+    await page.unroute('**/api/theme');
+    await set({ lang: 'en' }); await open();
+    await page.waitForFunction(() => window.CATBOX_LANG === 'en');
+  } finally { await page.close(); await b.close(); }
 });
