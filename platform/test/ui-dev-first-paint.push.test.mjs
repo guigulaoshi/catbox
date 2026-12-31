@@ -1,5 +1,5 @@
-// 「系统 › 待办」和「开发」是同一页（tabs/dev，view=todo 区分；「后台」是开发里的一个页签）：数据还没回来时就该是自己那种样子，
-// 不能先闪一下带「待办 / 代码 / 服务……」页签和「跑测试」按钮的另一种页面；后台不等开发数据就画。
+// 「系统 › 待办」和「开发」是同一页（tabs/dev，view=todo 区分；「进行中」是开发里的一个页签）：数据还没回来时就该是自己那种样子，
+// 不能先闪一下带「待办 / 代码 / 服务……」页签和「跑测试」按钮的另一种页面；进行中不等开发数据就画。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -12,7 +12,7 @@ const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
 test.after(() => browser?.close());
 
-test('开发页：数据回来之前，待办页、后台页不露页签，开发页不露「待办」「服务」和「跑测试」；后台不等开发数据', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+test('开发页：数据回来之前，待办页不露页签，开发页不露「待办」「服务」和「跑测试」；「进行中」不等开发数据', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
   const asked = [];
   const server = http.createServer(async (req, res) => {
@@ -38,7 +38,6 @@ test('开发页：数据回来之前，待办页、后台页不露页签，开�
   try {
     await page.goto(`${base}?id=demo&view=todo`, { waitUntil: 'domcontentloaded' });
     assert.equal(await seen('#subtabs'), false, '待办页一开始就没有页签');
-    assert.equal(await seen('#runtest'), false, '待办页没有「跑测试」');
     // 页面载完、已经在等开发数据：不等数据能画的都画了
     await page.waitForLoadState('load');
     await page.waitForFunction(() => document.readyState === 'complete');
@@ -47,16 +46,15 @@ test('开发页：数据回来之前，待办页、后台页不露页签，开�
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.equal(await seen('#subtabs'), false, '等着数据时也没有页签');
 
-    // 旧地址 view=procs：打开「开发」停在「后台」，开发数据没回来也照样取服务、画出来
+    // 旧地址 view=procs：打开「开发」停在「进行中」，开发数据没回来也照样取服务、画出来
     await page.goto(`${base}?id=demo&view=procs`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !document.querySelector('#body .cb-loading'), null, { timeout: 3000 });
-    assert.ok(asked.includes('/api/procs'), '后台开发数据没回来也照样取服务、画出来');
-    assert.equal(await page.$eval('#subtabs [aria-selected="true"]', e => e.dataset.tab), 'procs', '停在「后台」页签');
+    assert.ok(asked.includes('/api/procs'), '开发数据没回来也照样取服务、画出来');
+    assert.equal(await page.$eval('#subtabs [aria-selected="true"]', e => e.dataset.tab), 'procs', '停在「进行中」页签');
 
     await page.goto(`${base}?id=demo`, { waitUntil: 'domcontentloaded' });
     assert.equal(await seen('#subtabs [data-tab="todo"]'), false, '开发页一开始就没有「待办」页签');
-    assert.equal(await seen('#subtabs [data-tab="procs"]'), true, '「后台」在开发页的页签里');
-    assert.equal(await seen('#runtest'), false, '还不知道有没有测试时不露「跑测试」');
+    assert.equal(await seen('#subtabs [data-tab="procs"]'), true, '「进行中」在开发页的页签里');
     await page.waitForFunction(() => document.querySelector('#subtabs [aria-selected="true"]'), null, { timeout: 3000 });
     assert.notEqual(await page.$eval('#subtabs [aria-selected="true"]', e => e.dataset.tab), 'todo', '不等数据就选中了开发自己的页签');
   } finally {

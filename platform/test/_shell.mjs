@@ -18,5 +18,4 @@ export async function shellBox(chats, more = {}) {
   const port = box.server.address().port;
   return { box, top, port, base: `http://127.0.0.1:${port}`, close: async () => { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
-// 记下某个接口有没有被叫到；until(条件) 等到为止
-export const until = async (what, fn, ms = 20000) => { for (const end = Date.now() + ms; ;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error(`等不到：${what}`); await new Promise(r => setTimeout(r, 30)); } };
+export { until } from './_until.mjs';

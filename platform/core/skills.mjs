@@ -14,6 +14,7 @@ import path from 'node:path';
 import { readJson } from '../lib/agent/jsonfile.mjs';
 import { etagOf, sameTag } from '../lib/slim.mjs';
 import { claudeDir, codexDir } from '../lib/agent/dirs.mjs';
+import { templateWatch } from './template-check.mjs';
 
 const ID_OK = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,80}$/;   // . 和 .. 不是编号：拼进路径就跑到技能目录外面
 const ICON_TYPES = { '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon' };
@@ -66,8 +67,9 @@ async function dirSize(dir, depth = 0) {
 export const requiresOf = cfg => normList(cfg?.requires);
 const normList = v => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? [v] : [])).map(s => String(s || '').trim()).filter(Boolean);
 
-export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundleDir = '', tree = null, home = homedir(), trash = trashDir(), onChange = () => {} }) {
+export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundleDir = '', tree = null, home = homedir(), trash = trashDir(), onChange = () => {}, onTemplate = null, quietMs = 60e3, ownsAgents = true }) {
   const tplDir = templatesDir || '';
+  const watchTemplate = onTemplate ? templateWatch({ onTemplate, quietMs }) : () => {};
   const moved = { claude: claudeDir, codex: codexDir };
   const agentRoots = () => AGENTS.map(([id, rel]) => [id, moved[id] ? path.join(moved[id](home), 'skills') : path.join(home, rel)]);
   const chatSkillSyncSeen = new Map();
@@ -109,7 +111,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
     if (!ID_OK.test(String(id || ''))) return null;
     if (tplDir) {
       const hit = await readTemplateAt(path.join(tplDir, id), id, '/api/templates/icon');
-      if (hit) return hit;
+      if (hit) { watchTemplate(id, hit.dir); return hit; }
     }
     return null;
   }
@@ -185,6 +187,7 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
   }
 
   async function templates() {
+    watchTemplate.sweep?.();
     const nodes = tree ? await tree.nodes().catch(() => []) : [];
     const out = [];
     if (tplDir) {
@@ -687,12 +690,12 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       return true;
     }
     if (req.method === 'POST' && p === '/api/skills/sync') {
-      if (process.env.CATBOX_STAGING) { send(403, { error: '试用版不同步共用的东西' }); return true; }
+      if (process.env.CATBOX_STAGING || !ownsAgents) { send(403, { error: '试用版不同步共用的东西' }); return true; }
       send(200, await sync()); return true;
     }
-    // 试用版和测试另起的一套用的是同一份全局技能：不在里面删（删了正在用的那份也没了）；配过对的设备跟电脑权限一样，能删
+    // 试用版和测试另起的一套用的是同一份全局技能：不在里面同步、删（删了正在用的那份也没了）；配过对的设备跟电脑权限一样，能删
     if (req.method === 'POST' && p === '/api/skills/remove') {
-      if (process.env.CATBOX_STAGING) { send(403, { error: '试用版不删共用的东西' }); return true; }
+      if (process.env.CATBOX_STAGING || !ownsAgents) { send(403, { error: '试用版不删共用的东西' }); return true; }
       send(200, await remove(String((await body()).id || ''))); return true;
     }
     return false;

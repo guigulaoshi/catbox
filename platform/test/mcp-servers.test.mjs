@@ -1,7 +1,7 @@
 // 用户自己配的 MCP 服务一直开着等人问，不当成后台命令；真的后台命令照样算，显示的是脚本名不是截断的长路径
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,61 @@ test('各家的配置都读得到（Claude 全局和按目录的、Codex 的多�
     assert.deepEqual(got.find(s => s.command === 'python3').args, ['/t/s.py', '--stdio']);
   } finally {
     if (old.c !== undefined) process.env.CODEX_HOME = old.c; if (old.k !== undefined) process.env.CLAUDE_CONFIG_DIR = old.k;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('Claude 插件自带的服务也认（插件目录的 .mcp.json 两种写法、plugin.json 里的 mcpServers、${CLAUDE_PLUGIN_ROOT}）；写坏的、没有服务的插件当没有', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-mcp-plug-')), old = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  try {
+    const at = n => path.join(home, '.claude', 'plugins', 'cache', n);
+    for (const n of ['wrap', 'flat', path.join('inline', '.claude-plugin'), 'bad', path.join('none', '.claude-plugin')]) await mkdir(at(n), { recursive: true });
+    await writeFile(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: Object.fromEntries(['wrap', 'flat', 'inline', 'bad', 'none', 'gone'].map(n => [`${n}@m`, [{ scope: 'user', installPath: at(n) }]])) }));
+    await writeFile(path.join(at('wrap'), '.mcp.json'), JSON.stringify({ mcpServers: { w: { command: 'tool', args: ['mcp', 'serve'] } } }));
+    await writeFile(path.join(at('flat'), '.mcp.json'), JSON.stringify({ f: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/srv.js'] } }));
+    await writeFile(path.join(at('inline'), '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'inline', author: { name: 'x' }, mcpServers: { i: { command: '${CLAUDE_PLUGIN_ROOT}/bin/srv' } } }));
+    await writeFile(path.join(at('bad'), '.mcp.json'), '{坏');
+    await writeFile(path.join(at('none'), '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'none', author: { name: 'x' }, mcpServers: './elsewhere.json' }));
+    const got = await createMcpServers({ homeDir: home })([]);
+    assert.deepEqual(got.map(s => [s.command, s.args]).sort(), [[`${at('inline')}/bin/srv`, []], ['node', [`${at('flat')}/srv.js`]], ['tool', ['mcp', 'serve']]].sort());
+    const is = mcpMatcher(got);
+    assert.equal(is('tool mcp serve'), true);
+    assert.equal(is(`node ${at('flat')}/srv.js`), true);
+    assert.equal(is('tool build'), false);
+  } finally {
+    if (old !== undefined) process.env.CLAUDE_CONFIG_DIR = old;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('Agent 正写到一半读到坏的配置：接着用上回读好的，写好了再换新的', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-mcp-half-')), old = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  try {
+    const file = path.join(home, '.claude.json'), read = createMcpServers({ homeDir: home });
+    await writeFile(file, JSON.stringify({ mcpServers: { a: { command: 'a' } } }));
+    assert.deepEqual((await read()).map(s => s.command), ['a']);
+    await writeFile(file, '{"mcpServers": {"a": {"comm');
+    assert.deepEqual((await read()).map(s => s.command), ['a']);
+    await writeFile(file, JSON.stringify({ mcpServers: { b: { command: 'b' } } }));
+    assert.deepEqual((await read()).map(s => s.command), ['b']);
+  } finally {
+    if (old !== undefined) process.env.CLAUDE_CONFIG_DIR = old;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('一眨眼改了两次、大小和修改时间都一样：照样读到新的；放久了没变的才不重读', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-mcp-same-')), old = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  try {
+    const file = path.join(home, '.claude.json'), read = createMcpServers({ homeDir: home }), put = async (c, at) => { await writeFile(file, JSON.stringify({ mcpServers: { x: { command: c } } })); await utimes(file, at, at); };
+    const now = new Date(), old1 = new Date(Date.now() - 60000), got = async () => (await read()).map(s => s.command);
+    await put('a', now); assert.deepEqual(await got(), ['a']); await put('b', now); assert.deepEqual(await got(), ['b']);
+    await put('c', old1); assert.deepEqual(await got(), ['c']); await put('d', old1); assert.deepEqual(await got(), ['c'], '没变的不重读');
+  } finally {
+    if (old !== undefined) process.env.CLAUDE_CONFIG_DIR = old;
     await rm(home, { recursive: true, force: true });
   }
 });

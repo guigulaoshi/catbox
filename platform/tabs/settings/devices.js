@@ -25,7 +25,7 @@ async function drawDevicesOnce() {
   how.onclick = () => { pairHelp = !pairHelp; void drawDevices(); };
   const pair = el('button', open ? 'int-btn' : 'int-btn main', open ? '收起' : '连一台新的'); pair.type = 'button';
   pair.onclick = async () => {
-    pair.disabled = true;
+    pair.disabled = true; pair.setAttribute('aria-busy', 'true');
     if (open) closePair();
     else {
       try {
@@ -83,7 +83,7 @@ async function drawDevicesOnce() {
         setTimeout(() => { if (rm.isConnected) { rm.classList.remove('sure'); rm.textContent = window.catboxT ? window.catboxT('移除') : '移除'; } }, 4000);
         return;
       }
-      rm.disabled = true;
+      rm.disabled = true; rm.setAttribute('aria-busy', 'true');
       await post('/api/devices/remove', { id: d.id }).catch(e => alert(e.message));
       await drawDevices();
     };

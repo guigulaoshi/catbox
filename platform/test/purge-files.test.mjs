@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { renameRetry } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
@@ -49,12 +50,18 @@ test('删不掉的无痕对话：清单里留着、说清原因，能再删', { 
   } finally { await chmod(locked, 0o700).catch(() => {}); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
-test('在另一套猫窝的对话里跑起停命令：认得出会动到别的那套；指明了端口、外壳调的照常', () => {
+test('在另一套猫窝的对话里跑起停命令：认得出会动到别的那套、什么都不做；指明了端口、外壳调的照常', async () => {
   const api = 'http://127.0.0.1:4999';
   assert.equal(otherInstance({ CATBOX_API: api }, 4500), 4999);
   for (const env of [{}, { CATBOX_API: 'http://127.0.0.1:4500' }, { CATBOX_API: api, CATBOX_PORT: '4510' }, { CATBOX_API: api, CATBOX_FROM_SHELL: '1' }]) assert.equal(otherInstance(env, 4500), 0);
-  const src = readFileSync(path.join(plat, 'bin', 'start.mjs'), 'utf8');
-  assert.ok(src.indexOf('otherInstance(process.env, port)') > 0 && src.indexOf('otherInstance(process.env, port)') < src.indexOf('await stop('));
+  // 用一个不认识的命令试：把关没了也只会报不认识，碰不到任何服务
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-other-'));
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CATBOX_')));
+  try {
+    const got = await new Promise(r => execFile(process.execPath, [path.join(plat, 'bin', 'start.mjs'), 'nothing'], { env: { ...clean, CATBOX_HOME: home, CATBOX_API: api } }, (e, out, err) => r({ code: e?.code ?? 0, err })));
+    assert.equal(got.code, 2);
+    assert.match(got.err, /4999/, '在认命令之前就拦下了');
+  } finally { await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('发给 Agent 的说明里，带中文的请求体都从标准输入给（Windows 上写在参数里会乱码），地址用它自己那一套的', () => {

@@ -47,3 +47,20 @@ test('外壳的推送断了又连上：漏掉的事件给各页面补一轮，�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('分段取文件：续传带的 If-Range 对不上（文件换过了）给整份，对得上接着给', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-ifrange-')), home = path.join(top, 'home'), dir = path.join(top, 'a');
+  await mkdir(home, { recursive: true }); await mkdir(path.join(dir, '.catbox'), { recursive: true });
+  await writeFile(path.join(dir, '.catbox', 'chat.json'), JSON.stringify({ id: 'a', name: '甲' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'a', dir }]));
+  await writeFile(path.join(dir, 'v.mp4'), '0123456789');
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const get = async headers => { const r = await fetch(`http://127.0.0.1:${box.server.address().port}/raw/a/v.mp4`, { headers }); return [r.status, await r.text(), r.headers.get('etag')]; };
+  try {
+    const [, , tag] = await get({});
+    assert.deepEqual(await get({ Range: 'bytes=4-' }), [206, '456789', tag]);
+    assert.deepEqual(await get({ Range: 'bytes=4-', 'If-Range': tag }), [206, '456789', tag]);
+    assert.deepEqual(await get({ Range: 'bytes=4-', 'If-Range': 'W/"old"' }), [200, '0123456789', tag]);
+  } finally { box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});

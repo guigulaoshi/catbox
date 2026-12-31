@@ -1,6 +1,7 @@
 // 设置 › 备份：心里有数——存在哪、最近几次跑得怎样、云端占多大、本地要备多少、怎么涨、留着哪些快照、备什么不备什么，最下面是本地个人数据各多大。
 // 数据：GET /api/dev/backup-stats（bin/snapshot.mjs 每次拍完、清理完写的统计）、GET /api/dev/backup-local（照快照的范围现算本地个人数据）；
 // 「重算」POST /api/dev/backup-stats 现场去仓库里数一遍。
+import { waitOff, waitOn } from './wait.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const svg = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
@@ -160,14 +161,15 @@ function head(b) {
     const runs = el('div', 'bk-runs');
     for (const [k, label] of [['backup', '上次快照'], ['prune', '上次清理'], ['drill', '上次恢复演练']]) {
       const r = b.runs?.[k], cell = el('span', r && !r.ok ? 'bad' : '');
-      cell.append(el('small', '', label), noTr(el('span', '', r ? when(r.at) : '—')));
-      if (r && !r.ok) { cell.title = r.error || ''; cell.append(el('small', 'bad', '失败')); }
+      cell.append(el('small', '', label), noTr(el('span', '', r?.at ? when(r.at) : '—')));
+      if (r && !r.ok) { cell.title = r.error || ''; cell.append(el('small', 'bad', r.stale ? '很久没拍' : '失败')); }
       runs.append(cell);
     }
     box.append(runs);
     if (b.runs?.backup && !b.runs.backup.ok && b.runs.backup.error) box.append(el('p', 'bk-err', b.runs.backup.error));
     const missed = (b.runs?.backup?.ok && b.runs.backup.warnings) || [];
     if (missed.length) { const p = el('p', 'bk-err', `上次快照有 ${missed.length} 项没备好，别的都备了`); box.append(p, ...missed.slice(0, 10).map(w => noTr(el('p', 'bk-err', w)))); }
+    if (kind === 'drive' && b.target.configured === false) box.append(el('p', 'bk-err', 'Google Drive 还没授权，快照拍不成：去「连接」里授权'));
   } else if (kind === 'none') box.append(el('p', 'bk-err', '去「连接 › 备份与仓库」选一个'));
   return box;
 }
@@ -176,13 +178,13 @@ let busy = false, again = false, refreshing = false;
 export async function drawData() {
   if (busy) { again = true; return; }
   busy = true;
-  if (!$('bk-groups').childElementCount) $('bk-groups').dataset.wait = '1';
+  if (!$('bk-groups').childElementCount) waitOn($('bk-groups'));
   try {
     do {
       again = false;
       await drawDataOnce();
     } while (again);
-  } finally { busy = false; delete $('bk-groups').dataset.wait; }
+  } finally { busy = false; waitOff($('bk-groups')); }
 }
 async function drawDataOnce() {
     const [b, d] = await Promise.all([

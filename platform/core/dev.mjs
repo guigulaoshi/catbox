@@ -15,15 +15,14 @@ import { expandRel, isHiddenDir, sizeOf } from './snapshot-plan.mjs';
 import { ARCHIVED, CHAT_MODELS, HISTORY, SETTINGS } from './personal.mjs';
 import { runSnapshot } from './snapshot-run.mjs';
 import { historyOf, safeId } from '../lib/agent/archive.mjs';
-import { applyTarget, belongsToBackupRepo, targetFile, targetStatus } from './backup-target.mjs';
-import { EXPORT_REVIEW, listTests, readDurations, readLive, templateTests, coverOf } from './test-plan.mjs';
+import { applyTarget, backupHealth, belongsToBackupRepo, targetFile, targetStatus } from './backup-target.mjs';
+import { EXPORT_REVIEW, listTests, readDurations, readLive, skillTests, templateTests, coverOf } from './test-plan.mjs';
 import { sandboxCsp } from '../lib/csp.mjs';
 import { alive, shellDataDir, spawnShell, strayNetPath } from '../lib/os.mjs';
-import { jsonFrom } from '../lib/agent/agents.mjs';
-import { turnReply } from '../lib/agent/turn-reply.mjs';
 import { matchDirectPick, normalizeOptions, normalizeThread, parseTriage } from '../tabs/dev/triage.js';
 import { homeDir } from '../lib/home.mjs';
 import { releaseStatus } from './release.mjs';
+import { OFFICIAL } from './self-update.mjs';
 import { RUNTIME_OPEN } from './files.mjs';
 import { findManifests } from '../bin/export-oss.mjs';
 
@@ -50,7 +49,7 @@ const normalizeTodo = it => {
     ...(it?.problem?.title && it?.kind === 'triage' ? { problem: { title: String(it.problem.title), times: Number(it.problem.times) || 1, ...(it.problem.ask ? { ask: String(it.problem.ask) } : {}) } } : {}),
     // 点「让 Agent 排查」后留给派发用的内部提示词：只发给 Agent，不写进展示用的 text
     ...(status !== 'done' && it?.problemAsk ? { problemAsk: String(it.problemAsk) } : {}),
-    // 三种：待办（默认，能执行）、待议 triage（要用户拍板，支持选项点击和行内追问）、知会 fyi（只要用户知道一下，不能执行）
+    // 三种：待办（默认，能执行）、待议 triage（要用户拍板，无论选选项还是输入自定义答案都立刻转待办）、知会 fyi（只要用户知道一下，不能执行）
     ...(['triage', 'fyi'].includes(it?.kind) ? { kind: it.kind } : {}),
     ...(it?.target ? { target: String(it.target).trim() } : {}),
     // 正在哪段对话里做（只有执行中的留着）
@@ -226,7 +225,9 @@ export function commitStamp(dir, ref) {
     return stampOf(git(['-C', top, 'ls-tree', ref, '--', ...coverOf(top, rel)]));
   } catch { return ''; }
 }
-export function codeStamp(dir) {
+export const codeStamp = dir => treeStamp(dir);
+// paths：另外还要算进去的（相对仓库根）：测试引到的别处的代码变了，测过的也不算数
+export function treeStamp(dir, paths = null) {
   const idx = path.join(os.tmpdir(), `catbox-stamp-${process.pid}-${randomBytes(3).toString('hex')}`);
   try {
     const git = (args, env) => execFileSync('git', args, { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20000 }).trim();
@@ -235,7 +236,7 @@ export function codeStamp(dir) {
     const rel = git(['rev-parse', '--show-prefix']).replace(/\/+$/, '');
     const env = { GIT_INDEX_FILE: idx };
     git(['-C', top, 'read-tree', 'HEAD'], env);
-    const cover = coverOf(top, rel);
+    const cover = [...new Set([...coverOf(top, rel), ...(paths || [])])];
     git(['-C', top, 'add', '-A', '--', ...cover], env);
     return stampOf(git(['-C', top, 'ls-tree', git(['-C', top, 'write-tree'], env), '--', ...cover]));
   } catch { return ''; } finally { rmSync(idx, { force: true }); }
@@ -676,162 +677,14 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     return out;
   }
 
-  function buildTriagePrompt(item, input, mark = '') {
-    const lines = mark
-      ? [`${mark} 用户在「待办 › 待议」里针对以下条目发起行内小讨论（先只讨论分析，不要动手改代码或执行）：`, `问题：${item.body}`]
-      : ['你在帮用户处理一条「待议」待办的行内小讨论。', `问题：${item.body}`];
-    if (item.options.length) {
-      lines.push('当前选项：');
-      for (const o of item.options) lines.push(`- ${o.key}：${o.label}${o.rec ? `（推荐${o.reason ? `：${o.reason}` : ''}）` : ''}`);
-    }
-    if (item.thread.length > 1) {
-      lines.push('前面的讨论：');
-      for (const m of item.thread.slice(0, -1)) lines.push(`${m.role === 'ai' ? '助手' : '用户'}：${m.text}`);
-    }
-    lines.push(
-      `用户刚说：${input}`,
-      '',
-      '请判断用户是否已经拍板：',
-      '- 若用户已经给出明确决定（选了某个方案、组合了方案、给出了具体做法或拍板结论）：decided 为 true；todoText 写成一条完整、可直接发给 Agent 执行的中文待办（保留原问题背景并写明最终决定）；reply 用一句简短中文确认。',
-      '- 若用户还在追问、表示不确定、想了解取舍或方案细节：decided 为 false；reply 用 1~3 句简短中文直接回答他的疑问；如讨论出了新方案或更清晰的选项，可附上 options 数组（每项 { key, label, rec?, reason? }）。',
-      mark
-        ? '请在回复末尾附一段 JSON 代码块（平台会自动回写进待办卡片）：\n```json\n{"decided":true|false,"reply":"…","todoText":"…","options":[...]}\n```'
-        : '只输出一段 JSON，不要其它文字：{"decided":true|false,"reply":"…","todoText":"…","options":[...]}',
-    );
-    return lines.join('\n');
-  }
-
-  function parseSessionVerdict(raw) {
-    const s = String(raw || '').trim();
-    if (!s) return { decided: false, reply: '', todoText: '', options: [] };
-    const blocks = [...s.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      try {
-        const j = jsonFrom(blocks[i][1]);
-        if (j && typeof j === 'object' && typeof j.decided === 'boolean') {
-          const prose = s.slice(0, blocks[i].index).trim();
-          return { decided: j.decided, reply: String(j.reply || prose || '').trim(), todoText: String(j.todoText || '').trim(), options: normalizeOptions(j.options) };
-        }
-      } catch { /* 试下一个 */ }
-    }
-    try {
-      const j = jsonFrom(s);
-      if (j && typeof j === 'object' && typeof j.decided === 'boolean') {
-        return { decided: j.decided, reply: String(j.reply || '').trim(), todoText: String(j.todoText || '').trim(), options: normalizeOptions(j.options) };
-      }
-    } catch { /* 没给 JSON：按普通讨论回复展示，留在待议 */ }
-    return { decided: false, reply: s.slice(0, 1200), todoText: '', options: [] };
-  }
-
-  async function applyTriageVerdict({ id, itemId, t, input, verdict }) {
-    const decided = !!verdict?.decided;
-    const reply = String(verdict?.reply || '').trim();
-    const todoText = String(verdict?.todoText || '').trim();
-    const nextOpts = normalizeOptions(verdict?.options);
-    return inLine(async () => {
-      const items = await readTodosToWrite(t);
-      const it = items.find(x => x.id === itemId);
-      if (!it) return { status: 200, id, decided, reply, item: null, todos: items };
-      if (it.status !== 'todo' || it.kind !== 'triage') return { status: 200, id, decided: it.kind !== 'triage', already: true, reply: '', item: it, todos: items };
-      const parsed = parseTriage(it);
-      if (reply) it.thread = normalizeThread([...(it.thread || []), { role: 'ai', text: reply, at: now() }]);
-      if (decided) {
-        const said = it.overdue?.text || '';
-        clearOverdue(it); delete it.waitTimes;
-        delete it.kind;
-        delete it.options;
-        it.text = todoText || (said ? `${said}\n已定：${input}` : parsed.body ? `${parsed.body}\n已定：${input}` : `${it.text}\n已定：${input}`);
-      } else {
-        it.kind = 'triage';
-        // 换了一套选项：不再是到期那几个「解决、丢弃、再等」，照普通待议办
-        if (nextOpts.length) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } clearProblem(it); it.options = nextOpts; }
-      }
-      const removed = await readRemoved(t);
-      await todoIo.write(t.file, removed.length ? { items, removed } : { items });
-      return { status: 200, id, decided, reply, item: it, todos: items };
-    });
-  }
-
-  async function decideWithAgent({ item, input, dir, chatId }) {
-    if (triageDecide) return triageDecide({ item, input, dir });
-    if (!agents?.ask) throw new Error('没有可用的 Agent');
-    // 用选定的那段对话的 Agent、模型和强度
-    const agent = await talks?.ownAgent(chatId) || '', tune = (await talks?.ownTunes(chatId))?.[agent];
-    const out = await agents.ask(buildTriagePrompt(item, input), { cwd: dir, timeoutMs: 90e3, agent, tune });
-    return jsonFrom(out);
-  }
-
-  // 在选定对话里等本轮思考完成：若目标对话正在跑上一轮，先等上一轮结束再发，避免排队串回复；
-  // 看到我们带标记的那条发出且拿到后续回复后，回写进待办（转待办或继续留在待议）；出错/超时写明原因不静默消失
-  async function watchTriageSession({ id, itemId, tkey, sessionId, mark, prompt, alreadySent = true, input, t }) {
-    const startedAt = now();
-    const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const phaseOf = async () => {
-      const sr = await chat.term('sessions').catch(() => null);
-      const sj = sr?.ok ? await sr.json().catch(() => null) : null;
-      return (sj?.sessions || []).find(s => s.id === sessionId)?.phase || '';
-    };
-    let sent = alreadySent, seenAt = 0, lastReply = '', failReason = '';
-    const graceMs = Math.min(8000, Math.max(triagePollMs * 3, 200));
-    try {
-      // 阶段 1：目标对话正在跑上一轮时先等它空下来再发，绝不把上一轮的回复误当成本条待议的回答
-      while (!sent && now() - startedAt <= triageWaitMaxMs) {
-        const p = await phaseOf();
-        if (p === 'ask') { failReason = '选定的对话正在等你回答，先处理完或换一个对话'; break; }
-        if (p !== 'run') {
-          const ens = await chat.ensure(sessionId, false, { bg: true }).catch(e => ({ ok: false, error: e.message }));
-          if (!ens?.ok || ens.kind !== 'chat') {
-            failReason = ens?.busy ? '选定的对话正开在 Claude 应用里，没发进去' : '没能发进选定的对话';
-            break;
-          }
-          const r = await chat.term('agent/send', { method: 'POST', id: sessionId, body: { text: prompt } }).catch(() => null);
-          if (!r?.ok) { failReason = '没能发进选定的对话'; break; }
-          sent = true;
-          break;
-        }
-        await sleep(triagePollMs);
-      }
-      if (!sent && !failReason) failReason = '等待回应超时，可重试或换一个对话';
-
-      // 阶段 2：等本轮带标记的消息发出并收完最终回复
-      while (sent && now() - startedAt <= triageWaitMaxMs) {
-        const [phase, snapR] = await Promise.all([
-          phaseOf(),
-          chat.term('agent/snapshot', { id: sessionId }).catch(() => null),
-        ]);
-        const snap = snapR?.ok ? await snapR.json().catch(() => null) : null;
-        const got = turnReply(snap?.items, mark);
-        if (got.found) {
-          if (!seenAt) seenAt = now();
-          if (got.reply) lastReply = got.reply;
-          if (got.ended && (lastReply || got.next)) break;   // 这一轮完了，后面的话不是答这一句的
-          if ((phase === 'done' || phase === 'idle') && (lastReply || now() - seenAt >= graceMs)) break;
-          if (phase === 'ask') { failReason = '选定的对话正在等你回答，先处理完或换一个对话'; break; }
-          if (phase === 'error' || phase === 'gone') { if (!lastReply) failReason = '选定的对话出错或已关闭，未收到回应'; break; }
-        } else if (snapR?.status === 404 && now() - startedAt > graceMs) {
-          failReason = '选定的对话出错或已关闭，未收到回应';
-          break;
-        }
-        await sleep(triagePollMs);
-      }
-
-      if (lastReply) {
-        triageErrors.delete(tkey);
-        await applyTriageVerdict({ id, itemId, t, input, verdict: parseSessionVerdict(lastReply) });
-      } else {
-        triageErrors.set(tkey, failReason || '等待回应超时，可重试或换一个对话');
-      }
-    } catch {
-      triageErrors.set(tkey, '选定的对话出错或已关闭，未收到回应');
-    } finally {
-      triageThinking.delete(tkey);
-      events?.emit('todos', { id });
-      events?.emit('tree');
-    }
-  }
-
-  // 待议行内小讨论：点选项直接拍板转待办；打字提交在选定的对话里思考，已拍板则转待办、仍在讨论则留在待议并追加回应与选项
+  // 待议回复：无论点选选项还是输入自定义答案，都直接拍板转为待办（或直接了结），不再送去对话思考
   // 平台自己发现的问题（alerts.mjs 报来的）记成一条待议：左栏亮黄点，用户点了才叫 Agent。同一件还没处理的更新那条，不越记越多。记上了回 true
+  // 上次备份怎么样：脚本自己的记录和定时那边的合着看（core/backup-target.mjs 的 backupHealth）；平台拍快照的两种才算
+  const healthOf = async (target, last, since) => {
+    if (!['drive', 'folder'].includes(target.kind)) return last;
+    const task = (await Promise.resolve(schedules?.list('catbox')).catch(() => []) || []).find(x => x.id === 'hourly-snapshot');
+    return backupHealth({ last, task: task && !task.off ? task : null, since });
+  };
   const fileProblem = ({ id = 'catbox', title = '', text = '', ask = '' }) => inLine(async () => {
     const t = await resolveTodoTarget(id), body = String(text || '').trim();
     if (!t || !body) return false;
@@ -839,6 +692,18 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     const had = items.find(x => x.problem?.title === name && x.status === 'todo');
     const it = normalizeTodo({ id: had?.id || `t_${randomBytes(4).toString('hex')}`, text: body, status: 'todo', kind: 'triage', at: now(), options: problemOptions(), problem: { title: name, times: (had?.problem.times || 0) + 1, ...(ask ? { ask } : {}) }, ...(had?.target ? { target: had.target } : {}), ...(had?.thread ? { thread: had.thread } : {}) });
     const removed = await readRemoved(t), next = [it, ...items.filter(x => x !== had)];
+    await todoIo.write(t.file, removed.length ? { items: next, removed } : { items: next });
+    events?.emit('todos', { id });
+    return true;
+  });
+
+  // 平台自己报上来的问题后来好了（更新重做成了）：那几条没人动过的待议算完成，别让人白花额度去查。before：只了结这之前记的
+  const settleProblem = ({ id = 'catbox', titles = [], before = Infinity }) => inLine(async () => {
+    const t = await resolveTodoTarget(id);
+    if (!t) return false;
+    const items = await readTodosToWrite(t), over = items.filter(x => x.status === 'todo' && x.kind === 'triage' && titles.includes(x.problem?.title) && !(x.at > before));
+    if (!over.length) return false;
+    const removed = await readRemoved(t), done = ({ kind: _k, problem: _p, options: _o, ...x }) => normalizeTodo({ ...x, status: 'done', doneAt: now() }), next = items.map(x => (over.includes(x) ? done(x) : x));
     await todoIo.write(t.file, removed.length ? { items: next, removed } : { items: next });
     events?.emit('todos', { id });
     return true;
@@ -855,157 +720,67 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
     if (!itemId) return { status: 400, error: '缺少待办编号' };
     if (!pick && !text) return { status: 400, error: '请先选一个选项或输入想法' };
     const tkey = `${id}:${itemId}`;
-    if (triageThinking.has(tkey)) return { status: 409, error: '正在思考中，请稍等' };
-    let handedOff = false, thinkingLocked = false;
-    if (!pick) { triageThinking.set(tkey, { sessionId: wantTarget || id, sessionLabel: '' }); thinkingLocked = true; }
-    try {
-      const t = await resolveTodoTarget(id);
-      if (!t) return { status: 404, error: '没有这段对话' };
-      const validTarget = wantTarget && await resolveTodoTarget(wantTarget) ? wantTarget : '';
-      triageErrors.delete(tkey);
-      // 点选项是拍板：已经拍过（不再是待议）的再点一次什么都不改，不重复记「已定」（网慢时页面没跟上，用户会连点几下）
-      if (pick) {
-        const cur = (await readTodos(id)).find(x => x.id === itemId);
-        if (!cur) return { status: 404, error: '没有这条待办' };
-        if (cur.kind !== 'triage') return { status: 200, id, decided: true, already: true };
-      }
+    const t = await resolveTodoTarget(id);
+    if (!t) return { status: 404, error: '没有这段对话' };
+    const validTarget = wantTarget && await resolveTodoTarget(wantTarget) ? wantTarget : '';
+    triageErrors.delete(tkey);
 
-      // 若要在选定对话里思考，且目标对话正停在「等你回答」，先挡住（不把待议消息误塞进对方提问里）
-      if (!pick && !triageDecide && chat) {
-        const curList = await readTodos(id);
-        const curIt = curList.find(x => x.id === itemId);
-        const preSession = validTarget || curIt?.target || id;
-        const sr = await chat.term('sessions').catch(() => null);
-        const sj = sr?.ok ? await sr.json().catch(() => null) : null;
-        const prePhase = (sj?.sessions || []).find(s => s.id === preSession)?.phase || '';
-        if (prePhase === 'ask') return { status: 409, id, decided: false, error: '选定的对话正在等你回答，先处理完或换一个对话' };
+    // 无论点选选项还是输入自定义答案，都直接拍板转为待办（或直接了结），不再送去对话思考
+    const step1 = await inLine(async () => {
+      const items = await readTodosToWrite(t);
+      const it = items.find(x => x.id === itemId);
+      if (!it) return { status: 404, error: '找不到这条待办' };
+      if (it.kind !== 'triage') return { status: 200, done: true, decided: true, already: true, reply: '', item: it, todos: items };
+      if (it.status !== 'todo') return { status: 400, error: '这条待办已不在待议里' };
+      if (validTarget) {
+        if (validTarget !== id) it.target = validTarget;
+        else delete it.target;
       }
-
-      const step1 = await inLine(async () => {
-        const items = await readTodosToWrite(t);
-        const it = items.find(x => x.id === itemId);
-        if (!it) return { status: 404, error: '找不到这条待办' };
-        if (pick && it.kind !== 'triage') return { status: 200, done: true, decided: true, already: true, reply: '', item: it, todos: items };
-        if (it.status !== 'todo') return { status: 400, error: '这条待办已不在待议里' };
-        if (validTarget) {
-          if (validTarget !== id) it.target = validTarget;
-          else delete it.target;
-        }
-        const sessionId = it.target || id;
-        const parsed = parseTriage(it);
-        const direct = pick
-          ? (parsed.options.find(o => o.key === pick) || (pickLabel ? { key: pick, label: pickLabel } : null))
-          : matchDirectPick(text, parsed.options);
-        // 平台报上来的问题：点「让 Agent 排查」就是用户同意花额度，马上发；忽略的当场了结
-        if (direct && it.problem) {
-          if (direct.key === 'A' && it.problem.ask) it.problemAsk = it.problem.ask;
-          clearProblem(it); delete it.kind; delete it.thread;
-          if (direct.key !== 'A') Object.assign(it, { status: 'done', done: true, doneAt: now() });
-          const removed = await readRemoved(t);
-          await todoIo.write(t.file, removed.length ? { items, removed } : { items });
-          return { status: 200, done: true, decided: true, reply: '', item: it, todos: items, run: direct.key === 'A' };
-        }
-        // 等别人处理到期的：丢弃、再等当场照办，不另记一条待办
-        if (direct && it.overdue && direct.key !== 'A') {
-          it.text = it.overdue.text;
-          delete it.kind; delete it.options; delete it.thread;
-          if (direct.key === 'C') Object.assign(it, { status: 'waiting', waitingAt: it.overdue.waitingAt, waitUntil: now() + WAIT_DAYS * DAY, waitTimes: (it.waitTimes || 0) + 1 });
-          else Object.assign(it, { status: 'done', done: true, doneAt: now() });
-          delete it.overdue;
-          const removed = await readRemoved(t);
-          await todoIo.write(t.file, removed.length ? { items, removed } : { items });
-          return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
-        }
-        if (direct) {
-          const decLine = `${direct.key} ${direct.label}`.trim();
-          const thread = normalizeThread([...(it.thread || []), { role: 'user', text: isEn ? `Pick ${direct.key}: ${direct.label}` : `选 ${direct.key}：${direct.label}`, at: now() }]);
-          const said = it.overdue ? it.overdue.text : parsed.body;
-          it.text = said ? `${said}\n${isEn ? 'Decided: ' : '已定：'}${decLine}` : `${isEn ? 'Decided: ' : '已定：'}${decLine}`;
-          it.thread = thread;
-          delete it.overdue; delete it.waitTimes;
-          delete it.kind;
-          delete it.options;
-          if (direct.done) Object.assign(it, { status: 'done', done: true, doneAt: now() });   // 选了就算了结的（不处理这类）
-          const removed = await readRemoved(t);
-          await todoIo.write(t.file, removed.length ? { items, removed } : { items });
-          return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
-        }
-        it.kind = 'triage';
-        it.thread = normalizeThread([...(it.thread || []), { role: 'user', text, at: now() }]);
+      const parsed = parseTriage(it);
+      const direct = pick
+        ? (parsed.options.find(o => o.key === pick) || (pickLabel ? { key: pick, label: pickLabel } : null))
+        : matchDirectPick(text, parsed.options);
+      // 平台报上来的问题：点「让 Agent 排查」就是用户同意花额度，马上发；忽略的当场了结
+      if (direct && it.problem) {
+        if (direct.key === 'A' && it.problem.ask) it.problemAsk = it.problem.ask;
+        clearProblem(it); delete it.kind; delete it.thread;
+        if (direct.key !== 'A') Object.assign(it, { status: 'done', done: true, doneAt: now() });
         const removed = await readRemoved(t);
         await todoIo.write(t.file, removed.length ? { items, removed } : { items });
-        return {
-          status: 200,
-          done: false,
-          sessionId,
-          snapshot: { body: parsed.body, rawText: it.text, options: parsed.options, thread: [...it.thread] },
-        };
-      });
-      if (step1.error) return step1;
-      if (step1.done) {
-        if (step1.already) return { status: 200, id, decided: true, already: true };
-        events?.emit('todos', { id });
-        events?.emit('tree');
-        if (step1.run) { const r = await runTodos({ id, itemIds: [itemId] }); return r.error ? { status: r.status, id, error: r.error, todos: r.todos } : { status: 200, id, decided: true, reply: '', todos: r.todos }; }
-        return { status: 200, id, decided: true, reply: step1.reply, item: step1.item, todos: step1.todos };
+        return { status: 200, done: true, decided: true, reply: '', item: it, todos: items, run: direct.key === 'A' };
       }
-      const sessionId = step1.sessionId || id;
-      const choices = await chatChoices();
-      const sessionLabel = choices.find(c => c.id === sessionId)?.name || sessionId;
-
-      // 选定了对话且对话服务可用（且未注入单测桩）：发进那个选定的对话里思考，不阻塞 HTTP，完成后由后台监听回写
-      if (!triageDecide && chat) {
-        const ens = await chat.ensure(sessionId, false, { bg: true }).catch(e => ({ ok: false, error: e.message }));
-        if (!ens?.ok || ens.kind !== 'chat') {
-          events?.emit('todos', { id });
-          return { status: 502, id, decided: false, error: ens?.busy ? '选定的对话正开在 Claude 应用里，没发进去' : `对话打不开：${ens?.error || ens?.kind || ens?.status || ''}`.replace(/：$/, '') };
-        }
-        const sr = await chat.term('sessions').catch(() => null);
-        const sj = sr?.ok ? await sr.json().catch(() => null) : null;
-        const curPhase = (sj?.sessions || []).find(s => s.id === sessionId)?.phase || '';
-        if (curPhase === 'ask') {
-          events?.emit('todos', { id });
-          return { status: 409, id, decided: false, error: '选定的对话正在等你回答，先处理完或换一个对话' };
-        }
-        const tag = randomBytes(3).toString('hex');
-        const mark = `【待议讨论 #${tag}】`;
-        const prompt = buildTriagePrompt(step1.snapshot, text, mark);
-        const info = { sessionId, sessionLabel };
-        triageThinking.set(tkey, info);
-        thinkingLocked = true;
-        events?.emit('todos', { id });
-        let alreadySent = false;
-        if (curPhase !== 'run') {
-          const sent = await chat.term('agent/send', { method: 'POST', id: sessionId, body: { text: prompt } }).catch(() => null);
-          if (!sent?.ok) {
-            events?.emit('todos', { id });
-            return { status: 502, id, decided: false, error: '没能发进选定的对话' };
-          }
-          alreadySent = true;
-        }
-        handedOff = true;
-        void watchTriageSession({ id, itemId, tkey, sessionId, mark, prompt, alreadySent, input: text, t });
-        return { status: 200, id, pending: true, thinking: info, sessionId, sessionLabel };
+      // 等别人处理到期的：丢弃、再等当场照办，不另记一条待办
+      if (direct && it.overdue && direct.key !== 'A') {
+        it.text = it.overdue.text;
+        delete it.kind; delete it.options; delete it.thread;
+        if (direct.key === 'C') Object.assign(it, { status: 'waiting', waitingAt: it.overdue.waitingAt, waitUntil: now() + WAIT_DAYS * DAY, waitTimes: (it.waitTimes || 0) + 1 });
+        else Object.assign(it, { status: 'done', done: true, doneAt: now() });
+        delete it.overdue;
+        const removed = await readRemoved(t);
+        await todoIo.write(t.file, removed.length ? { items, removed } : { items });
+        return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
       }
-
-      triageThinking.set(tkey, { sessionId, sessionLabel });
-      thinkingLocked = true;
-      events?.emit('todos', { id });
-      let verdict;
-      try {
-        verdict = await decideWithAgent({ item: step1.snapshot, input: text, dir: t.dir, chatId: sessionId });
-      } catch (e) {
-        console.error(`待议思考失败：${e?.message || e}`);
-        events?.emit('todos', { id });
-        return { status: 502, id, decided: false, error: '暂时连不上 Agent，可点「转待办」手动确认' };
-      }
-      const step3 = await applyTriageVerdict({ id, itemId, t, input: text, verdict });
-      events?.emit('todos', { id });
-      events?.emit('tree');
-      return step3;
-    } finally {
-      if (thinkingLocked && !handedOff) triageThinking.delete(tkey);
-    }
+      const decLine = direct ? `${direct.key} ${direct.label}`.trim() : text;
+      const userLine = direct ? (isEn ? `Pick ${direct.key}: ${direct.label}` : `选 ${direct.key}：${direct.label}`) : text;
+      const thread = normalizeThread([...(it.thread || []), { role: 'user', text: userLine, at: now() }]);
+      const said = it.overdue ? it.overdue.text : parsed.body;
+      it.text = said ? `${said}\n${isEn ? 'Decided: ' : '已定：'}${decLine}` : `${isEn ? 'Decided: ' : '已定：'}${decLine}`;
+      it.thread = thread;
+      if (it.problem) clearProblem(it);
+      delete it.overdue; delete it.waitTimes;
+      delete it.kind;
+      delete it.options;
+      if (direct?.done) Object.assign(it, { status: 'done', done: true, doneAt: now() });   // 选了就算了结的（不处理这类）
+      const removed = await readRemoved(t);
+      await todoIo.write(t.file, removed.length ? { items, removed } : { items });
+      return { status: 200, done: true, decided: true, reply: '', item: it, todos: items };
+    });
+    if (step1.error) return step1;
+    if (step1.already) return { status: 200, id, decided: true, already: true };
+    events?.emit('todos', { id });
+    events?.emit('tree');
+    if (step1.run) { const r = await runTodos({ id, itemIds: [itemId] }); return r.error ? { status: r.status, id, error: r.error, todos: r.todos } : { status: 200, id, decided: true, reply: '', todos: r.todos }; }
+    return { status: 200, id, decided: true, reply: step1.reply, item: step1.item, todos: step1.todos };
   }
 
   async function runTodos(payload = {}) {
@@ -1471,6 +1246,7 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         { title: '提交档', items: [{ name: 'npm test', note: `test/*.test.mjs × ${commit.length}` }] },
         { title: '推送档自动测试', items: files(push, 'test/') },
         { title: '模板的推送档', items: templateTests(root).map(x => ({ name: x.name, note: x.push })) },
+        { title: '共享技能的测试', items: skillTests(root).map(f => ({ name: f, note: '' })) },
       ] };
     }
     // 审核、模拟：从技能里读列了条目的几节（「规矩」除外），每条是「1. **名**：说明」或「- **名**：说明」
@@ -2140,11 +1916,12 @@ try {
     }
     if (req.method === 'POST' && p === '/api/dev/todos') {
       const b = await body();
-      const refused = await todoRefusal(b);
-      if (refused) { send(refused[0], { error: refused[1] }); return true; }
       let todos;
-      try { todos = await mutateTodo(b); }
-      catch (e) { send(e?.status || 400, { error: String(e?.message || e).slice(0, 200) }); return true; }
+      try {
+        const refused = await todoRefusal(b);
+        if (refused) { send(refused[0], { error: refused[1] }); return true; }
+        todos = await mutateTodo(b);
+      } catch (e) { send(e?.status || 400, { error: String(e?.message || e).slice(0, 200) }); return true; }
       if (!todos) { send(404, { error: '没有这段对话' }); return true; }
       const id = String(b?.id || 'catbox');
       events?.emit('todos', { id });
@@ -2200,7 +1977,7 @@ try {
       const selectedAt = (await stat(targetFile(dataDir)).catch(() => null))?.mtimeMs || 0;
       const current = entry => belongsToBackupRepo(entry, target.repo, selectedAt) ? entry : null;
       const tilde = f => { const h = os.homedir(); return f && h && f.startsWith(h + path.sep) ? `~${f.slice(h.length)}` : String(f || ''); };
-      send(200, { target: { kind: target.kind, configured: target.configured, folder: tilde(target.folder) }, runs: { backup: current(runs.backup), prune: current(runs.prune), drill: current(runs.drill) }, stats: current(stats) });
+      send(200, { target: { kind: target.kind, configured: target.configured, folder: tilde(target.folder) }, runs: { backup: await healthOf(target, current(runs.backup), selectedAt), prune: current(runs.prune), drill: current(runs.drill) }, stats: current(stats) });
       return true;
     }
     if (req.method === 'POST' && p === '/api/dev/backup-stats') {
@@ -2219,6 +1996,7 @@ try {
       const safeRemoteUrl = remoteUrl.replace(/^(https?:\/\/)[^/@]+@/i, '$1');
       const branch = (await run('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'])).trim() || 'main';
       const gitProvider = /github\.com/i.test(safeRemoteUrl) ? 'GitHub' : /gitlab/i.test(safeRemoteUrl) ? 'GitLab' : /bitbucket/i.test(safeRemoteUrl) ? 'Bitbucket' : (safeRemoteUrl ? 'Git' : '未配置');
+      const officialOrigin = new RegExp(`[/:]${OFFICIAL}(?:\\.git)?/?$`, 'i').test(safeRemoteUrl);   // 照说明克隆来的：指着公开仓库，推不上去，不算配了自己的
       const shortRepo = safeRemoteUrl.replace(/^(?:https?:\/\/[^/]+\/|git@[^:]+:)/, '').replace(/\.git$/, '');
       // 上次快照的结果（bin/snapshot.mjs 写的）：成没成、什么时候
       const last = await readFile(path.join(home, 'snapshot-status.json'), 'utf8').then(JSON.parse).then(j => j.backup || null).catch(() => null);
@@ -2229,7 +2007,7 @@ try {
         backup: {
           kind: target.kind,
           folder: tilde(target.folder),
-          last: belongsToBackupRepo(last, target.repo, selectedAt) ? last : null,
+          last: await healthOf(target, belongsToBackupRepo(last, target.repo, selectedAt) ? last : null, selectedAt),
           configured: target.configured,
           driveAuthorized: driveConfigured,
           authDir: tilde(authDir),
@@ -2239,7 +2017,7 @@ try {
           repo: shortRepo,
           url: safeRemoteUrl,
           branch,
-          configured: !!safeRemoteUrl,
+          configured: !!safeRemoteUrl && !officialOrigin,
         },
       });
       return true;
@@ -2317,5 +2095,5 @@ try {
     }
   });
 
-  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, replyTriage, runTodos, readScopeTodos, listDatabases, queryDatabase, handle };
+  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, settleProblem, replyTriage, runTodos, readScopeTodos, listDatabases, queryDatabase, handle };
 }

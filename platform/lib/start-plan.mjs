@@ -17,7 +17,8 @@ export const holdsBack = items => (Array.isArray(items) ? items : []).some(x => 
 // 服务真没在跑（没登记、连接被拒）才算没人忙；在跑却没答上来（卡住、出错）多问几次，还问不到就当在忙，不冒险打断
 export const NO_ANSWER = '对话服务没回应';
 const refused = e => /ECONNREFUSED|ECONNRESET/.test(e?.cause?.code || e?.cause?.errors?.[0]?.code || e?.code || '');
-export async function busySessions({ home, port, self = '', tries = 3, waitMs = 3000 }) {
+// mainDead：主服务已经确认起不来（bin/start.mjs 试过了）：没人答得出后台在不在等，只看对话服务自己报的在不在干，不然闲着的全算在忙，永远重启不了
+export async function busySessions({ home, port, self = '', tries = 3, waitMs = 3000, mainDead = false }) {
   let info = null;
   try { info = JSON.parse(readFileSync(path.join(home, 'run', 'term.json'), 'utf8')); } catch { return []; }
   if (!info?.port || !info?.token) return [];
@@ -35,7 +36,7 @@ export async function busySessions({ home, port, self = '', tries = 3, waitMs = 
   const busy = list.filter(s => s.phase === 'run' || s.phase === 'ask').map(s => s.id);
   await Promise.all(list.filter(s => !busy.includes(s.id)).map(async s => {
     const w = await ask(`http://127.0.0.1:${port}/api/chat/waiting?id=${encodeURIComponent(s.id)}`, {}, true);   // 主服务可能正在单独重启：隔一会儿再问
-    if (!w || w === 'down' || holdsBack(w.items)) busy.push(s.id);   // 主服务没在跑也问不到它在不在等：当在等
+    if (w === 'down' ? !mainDead : !w || holdsBack(w.items)) busy.push(s.id);   // 主服务没在跑也问不到它在不在等：当在等
   }));
   return busy;
 }

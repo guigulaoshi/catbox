@@ -84,7 +84,7 @@ export function createDeps({ scopeId, container }) {
             setTimeout(() => { if (btn.isConnected) { btn.classList.remove('sure'); btn.textContent = '删除'; } }, 4000);
             return;
           }
-          btn.disabled = true;
+          btn.disabled = true; btn.setAttribute('aria-busy', 'true');
           await tryPost('/api/tools/remove', { id: t.id });
           void render();
         });
@@ -154,7 +154,7 @@ export function createDeps({ scopeId, container }) {
         const del = el('button', 'btn dep-btn', '删除'); del.type = 'button';
         del.onclick = async () => {
           if (del.dataset.sure !== '1') { del.dataset.sure = '1'; del.textContent = '确认删除'; del.classList.add('sure'); return; }
-          del.disabled = true;
+          del.disabled = true; del.setAttribute('aria-busy', 'true');
           await tryPost('/api/skills/remove', { id: s.id });
           void render();
         };
@@ -170,7 +170,7 @@ export function createDeps({ scopeId, container }) {
 
   // 点开一份文件：先切到文件视图放转圈，读到了再换上；刷新时（quiet）原样留着不闪
   async function showFile(src, rel, { quiet = false } = {}) {
-    if (!quiet) { container()?.replaceChildren(el('div', 'cb-loading')); scrollTo(0, 0); }
+    if (!quiet) { container()?.replaceChildren(el('div', 'cb-loading cb-page')); scrollTo(0, 0); }
     const j = await fetch(`/api/skills/file?${new URLSearchParams({ src, path: rel })}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
     if (!j || j.error) { openFile = null; paint(); return; }
     openFile = { src, rel: j.rel };
@@ -197,7 +197,7 @@ export function createDeps({ scopeId, container }) {
   function offline() {
     const box = el('div', 'empty offline');
     const again = el('button', 'btn sm', '重试'); again.type = 'button';
-    again.onclick = () => { box.replaceWith(el('div', 'cb-loading')); void render(); };
+    again.onclick = () => { box.replaceWith(el('div', 'cb-loading cb-page')); void render(); };
     box.append(el('span', '', '没连上，稍后再试'), ' ', again);
     return box;
   }

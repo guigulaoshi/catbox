@@ -9,6 +9,7 @@ import { createCrashGuard, crashPrompt } from '../core/crash-guard.mjs';
 import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit } from '../app/crash-watch.mjs';
 import { decideWatchdogAction } from '../bin/app-watchdog.mjs';
 import { createProcs } from '../core/procs.mjs';
+import { until } from './_until.mjs';
 
 test('crash-guard：10 分钟内前 3 次允许自动拉起，第 4 次触发熔断；30 分钟内同类去重但熔断必报，窗口外恢复', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'crash-guard-'));
@@ -138,8 +139,8 @@ test('procs onCrash：托管服务异常退出触发回调，平台主动 stop �
     assert.ok(got.logFile && got.logFile.endsWith('.log'), 'onCrash 应携带托管服务日志路径');
 
     await procs.start('demo', '正常的');
-    for (let i = 0; i < 200 && !existsSync(readyFile); i++) await new Promise(r => setTimeout(r, 50));
-    assert.equal(existsSync(readyFile), true, '常驻子进程启动就绪后再停，避免 Windows 下刚起壳就被拆成孤儿');
+    // 常驻子进程启动就绪后再停：Windows 上刚起壳就停会拆成孤儿
+    await until(() => existsSync(readyFile), '常驻子进程就绪');
     await procs.stop('demo', '正常的');
     assert.equal(crashes.filter(x => x.name === '正常的').length, 0, '主动 stop 不触发 onCrash');
     assert.match(crashPrompt({ label: '测试', count: 1, restarted: true }), /已自动拉起/);
@@ -161,7 +162,6 @@ test('procs onCrash：停得慢、最后被强行结束的服务，主动重启�
     home, tree: { nodes: async () => [node], find: async () => node, trail: async () => [node] },
     onChange: () => { changes++; }, onCrash: info => { crashes.push(info); },
   });
-  const until = async (cond, what) => { for (let i = 0; i < 300; i++) { if (cond()) return; await new Promise(r => setTimeout(r, 50)); } assert.fail(`等不到：${what}`); };
   try {
     await procs.start('demo', '停得慢');
     await until(() => existsSync(ready), '服务起来');
@@ -224,10 +224,12 @@ test('isPlannedRestart：start.mjs 写下 restarting.json 期间看门狗静默�
   }
 });
 
-test('崩溃上报与启动失败页权限：main.mjs 所有 reportCrash 都传 logFile 且支持英文，start-fail 放行剪贴板写入', () => {
+test('崩溃上报与启动失败页权限：所有上报点都带日志路径、支持英文，start-fail 放行剪贴板写入', async () => {
+  const { allowPermission } = await import('../app/nav-guard.mjs');
   const plat = path.dirname(import.meta.dirname);
   const mainSrc = readFileSync(path.join(plat, 'app', 'main.mjs'), 'utf8');
-  assert.match(mainSrc, /permission === 'clipboard-sanitized-write' && isStartFail\(/, 'start-fail.html 的复制报错按钮需要放行 clipboard-sanitized-write');
+  const pages = { isActiveOrigin: u => u === 'app', isStartFail: u => u === 'fail' };
+  assert.deepEqual([['media', 'app'], ['clipboard-sanitized-write', 'fail'], ['media', 'fail'], ['clipboard-sanitized-write', 'other']].map(([p, u]) => allowPermission(p, u, pages)), [true, true, false, false]);
   const calls = [...mainSrc.matchAll(/void reportCrash\(([\s\S]*?)\);\n/g)].map(m => m[1]);
   assert.ok(calls.length >= 4, `应覆盖全部崩溃上报点，实际只找到 ${calls.length} 处`);
   for (const call of calls) {

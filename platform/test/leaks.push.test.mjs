@@ -29,6 +29,8 @@ test('提交档每个测试文件测完几秒内自己退出，不留服务、�
     await Promise.all(Array.from({ length: n }, async () => { while (queue.length) await one(queue.shift()); }));
     const ends = new Map();
     if (existsSync(out)) for (const l of readFileSync(out, 'utf8').split('\n').filter(Boolean)) { const j = JSON.parse(l); ends.set(j.file, j); }
+    // 记录没写出来的话下面一个也查不到：自己挂了的归提交档管，但不能大半没记录
+    assert.ok(ends.size >= files.length * 0.9, `只有 ${ends.size} / ${files.length} 个测试文件留下了收尾记录，查残留的钩子没起作用`);
     const bad = [];
     for (const [file, at] of exits) {
       const e = ends.get(file);

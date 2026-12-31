@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -89,8 +90,17 @@ test('慢网：心跳要五六秒才回，不当成离线', { timeout: 60000, sk
   await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
   const page = await ctx.newPage();
   try {
+    // 心跳扣住，由测试拨钟过 5.5 秒再回。超时用的 AbortSignal.timeout 假时钟管不到，换成走 setTimeout 的写法
+    const held = [];
     let sent = 0;
-    await page.route(/\/api\/ping\?probe=1/, r => { sent++; setTimeout(() => r.fulfill({ json: { ok: true } }).catch(() => {}), 5500); });
+    await page.route(/\/api\/ping\?probe=1/, r => { sent++; held.push(r); });
+    await page.clock.install();
+    await page.addInitScript(() => { AbortSignal.timeout = ms => { const c = new AbortController(); setTimeout(() => c.abort(new DOMException('signal timed out', 'TimeoutError')), ms); return c.signal; }; });
+    const slowPong = async () => {
+      await until(() => held.length, '外壳发出心跳');
+      await page.clock.runFor(5500);
+      await held.shift().fulfill({ json: { ok: true } }).catch(() => {});
+    };
     // 每次变成离线记一笔；心跳成了的也记（没等到就掐断的没有回应）
     await page.addInitScript(() => {
       window.__flips = 0; window.__pongs = 0;
@@ -99,10 +109,13 @@ test('慢网：心跳要五六秒才回，不当成离线', { timeout: 60000, sk
       document.addEventListener('DOMContentLoaded', () => { const b = document.getElementById('desk-refresh'); new MutationObserver(() => { if (b.classList.contains('offline')) window.__flips++; }).observe(b, { attributes: true }); });
     });
     await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
-    await page.waitForFunction(() => window.__pongs >= 1 || window.__flips > 0, null, { timeout: 30000 });
+    await slowPong();
+    await page.waitForFunction(() => window.__pongs >= 1 || window.__lost);
     // 再问一次（像切回来那样），两次都慢也不算
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
-    await page.waitForFunction(() => window.__pongs >= 2 || window.__flips > 0, null, { timeout: 30000 });
+    await page.clock.runFor(1000);   // online 过一会儿才问
+    await slowPong();
+    await page.waitForFunction(() => window.__pongs >= 2 || window.__lost);
     assert.deepEqual(await page.evaluate(() => [window.__flips, window.__lost || 0]), [0, 0], '慢不是断');
     assert.ok(sent >= 2);
   } finally {

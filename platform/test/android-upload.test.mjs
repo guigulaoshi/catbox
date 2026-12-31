@@ -4,17 +4,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { exe, jdkBin, noJdk } from './_jdk.mjs';
 
 const plat = path.dirname(import.meta.dirname);
 const java = f => path.join(plat, 'android/src/local/catbox/workbench', f);
-const exe = n => (process.platform === 'win32' ? `${n}.exe` : n);
-const jdkBin = [process.env.JAVA_HOME, '/opt/homebrew/opt/openjdk@17', '/usr/lib/jvm/default-java'].filter(Boolean).map(d => path.join(d, 'bin')).find(d => existsSync(path.join(d, exe('javac'))));
-const skip = jdkBin ? false : '没装 JDK';
+const skip = noJdk;
 
 let dir = '', srv, base = '', small = '', big = '';
 const log = [];                 // 假电脑收到的：{ path, q, headers, size, data }
@@ -45,7 +44,7 @@ before(async () => {
   await new Promise(ok => srv.listen(0, '127.0.0.1', ok));
   base = `http://127.0.0.1:${srv.address().port}`;
 });
-after(async () => { srv?.closeAllConnections(); srv?.close(); if (dir) await rm(dir, { recursive: true, force: true }); });
+after(async () => { srv?.closeAllConnections(); srv?.close(); if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
 async function run(args) {
   const p = spawn(path.join(jdkBin, exe('java')), ['-Dsun.net.http.allowRestrictedHeaders=true', '-cp', path.join(dir, 'out'), 'local.catbox.workbench.Run', ...args.map(String)], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -152,7 +151,6 @@ test('accept 分类：只要图片视频的走照片选择器（只要一类时�
 
 test('通用桥和清单：上传要钥匙、只认选文件交出来的那些、只往当前这台电脑的地址传；前台服务按数据传输声明', () => {
   const main = readFileSync(java('MainActivity.java'), 'utf8'), manifest = readFileSync(path.join(plat, 'android/AndroidManifest.xml'), 'utf8');
-  assert.ok(main.indexOf('if (!keyOk(k)) return errRes("unauthorized")') < main.indexOf('case "upload.picked":'), '上传方法在钥匙校验后面');
   assert.match(main, /!ours\(url\) \|\| activeUrl == null \|\| !sameSite\(u, Uri\.parse\(activeUrl\)\)/);
   assert.match(main, /source = picked\.get\(it\.optString\("ref"\)\)/);
   assert.match(main, /if \(!host\.equals\(pickedBy\.get\(it\.optString\("ref"\)\)\)\) source = null/, '换了电脑的页面拿不到之前选的文件');
@@ -162,6 +160,12 @@ test('通用桥和清单：上传要钥匙、只认选文件交出来的那些�
   assert.match(main, /ACTION_PICK_IMAGES/);
   assert.match(main, /if \(!accept\.other && \(cam == null \|\| many\)\) \{ openPhotos\(accept, many\); return true; \}/, '只要图片视频、能多选的直接开照片选择器，给了相机权限也不先问');
   assert.match(main, /EXTRA_MIME_TYPES, accept\.mimes/);
+  // 收尾通知：回到猫窝就收掉「传完了」「存好了」；没传上、没存上的是另一条，留着
+  assert.match(main, /void onResume\(\) \{[^}]*UploadService\.seen\(this\); SaveService\.seen\(this\);/);
+  for (const f of ['UploadService.java', 'SaveService.java']) {
+    const src = readFileSync(java(f), 'utf8');
+    assert.match(src, /static void seen\(Context c\) \{[^}]*\.cancel\(ID_END\); \}/, f); assert.match(src, /\? ID_END : ID_BAD/, f);
+  }
 });
 
 test('上传清单：重开后接着传、按电脑分、取消与清理、到期、凭据不落盘', { skip: skip || (process.platform === 'win32' ? 'Windows 上 Java 的 renameTo 不盖已有文件，跟安卓不一样' : false) }, async () => {

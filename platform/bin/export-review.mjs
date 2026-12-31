@@ -9,6 +9,7 @@
 //     --no-windows      不到 Windows 实机上跑（没配 runtime/release/windows.json 的本来就跳过）
 //     --all-tests       无改动仓库也强制重跑自测（默认只测有改动的仓库，静态扫描仍全仓跑）
 // 退出码：全过 0，有一步没过 1。
+import '../lib/help.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

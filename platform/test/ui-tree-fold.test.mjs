@@ -1,4 +1,4 @@
-// 左栏展开收起：点名字只管打开（再点一下也不收起），有下级的在右边放小箭头专管展开收起；菜单里也有「展开下级 / 收起下级」；手机上箭头够大好点。
+// 左栏展开收起：点名字只管打开（再点一下也不收起），有下级的在右边放小箭头专管展开收起；右键/长按菜单里不放「收起下级 / 展开下级」；手机上箭头够大好点。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -12,7 +12,7 @@ const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
 test.after(() => browser?.close());
 
-test('左栏：点名字只打开，小箭头和菜单负责展开收起', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+test('左栏：点名字只打开，小箭头负责展开收起，菜单不含收起下级', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-fold-'));
   const home = path.join(top, 'home'), life = path.join(top, 'life'), work = path.join(top, 'work');
   const chat = async (dir, j) => { await mkdir(path.join(dir, '.catbox'), { recursive: true }); await writeFile(path.join(dir, '.catbox', 'chat.json'), JSON.stringify(j)); };
@@ -49,15 +49,13 @@ test('左栏：点名字只打开，小箭头和菜单负责展开收起', { ski
     assert.equal(await picked(), 'work', '点箭头不换对话');
     assert.equal(await page.getAttribute('.node[data-id="life"] .caret', 'aria-expanded'), 'false');
     assert.equal(await page.textContent('.node[data-id="life"] .count'), '1', '收起时带个数');
-    // 菜单里展开
+    // 右键/长按菜单里不应出现「收起下级 / 展开下级」，再点小箭头展开
     await page.click('.node[data-id="life"] .name', { button: 'right' });
     await page.waitForSelector('#menu:not([hidden])');
-    assert.equal(await page.textContent('#foldkids'), '展开下级');
-    await page.click('#foldkids');
-    await page.waitForSelector('.node[data-id="life.trip"]');
-    await page.click('.node[data-id="work"] .name', { button: 'right' });
-    assert.equal(await page.isVisible('#foldkids'), false, '没有下级的菜单里没有这一项');
+    assert.equal(await page.$('#foldkids'), null, '左栏菜单里不应有收起/展开下级');
     await page.keyboard.press('Escape');
+    await page.click('.node[data-id="life"] .caret');
+    await page.waitForSelector('.node[data-id="life.trip"]');
     // 各层的箭头（猫窝、一级、二级）右边对齐成一列，点点在箭头左边
     const lined = async () => {
       const r = await page.$$eval('#homecaret, #tree .caret', l => l.map(e => Math.round(e.getBoundingClientRect().right)));

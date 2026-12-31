@@ -32,7 +32,7 @@ async function world() {
 const fakeAgents = (now = { id: 'claude' }) => ({ shell: async want => ({ id: want || now.id, tune: {}, start: `${want || now.id} go`, resume: '' }) });
 
 test('存储：共享空间（toolsDir）的模型和工具归平台，项目里指向它的软链不划给项目也不重复算', async () => {
-  const { createInventory } = await import('../core/inventory.mjs');
+  const { createInventory, runQuiet } = await import('../core/inventory.mjs');
   const { top, home, life, tree } = await world();
   const toolsDir = path.join(top, 'tools');
   await mkdir(path.join(toolsDir, 'ace-step'), { recursive: true });
@@ -52,7 +52,9 @@ test('存储：共享空间（toolsDir）的模型和工具归平台，项目里
   const codeDir = path.join(top, 'platform-code');
   await mkdir(codeDir, { recursive: true });
   await writeFile(path.join(codeDir, 'bundle.js'), Buffer.alloc(1024 * 64));
-  const inv = createInventory({ home, tree, toolsDir, codeDir });
+  // 主目录换成空的临时目录、机器上的命令一律当没装：只数这次摆出来的东西，不扫这台电脑
+  const execute = async (cmd, args, opts) => (opts.cwd ? runQuiet(cmd, args, opts) : '');
+  const inv = createInventory({ home, tree, toolsDir, codeDir, userHome: path.join(top, 'user'), execute, find: () => null });
   const res = await inv.count();
   const plat = res.sections.find(s => s.id === 'catbox'), proj = res.sections.find(s => s.id === 'life');
   const platModels = plat.groups.find(g => g.name === '模型')?.items || [];

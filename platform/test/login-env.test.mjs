@@ -72,6 +72,6 @@ test('问订阅登录：问的时候不带登录变量；认订阅登录，问�
 });
 
 test('剪辑模板带的那份和平台的一字不差', { skip: !hasMedia && '独立导出的 platform 仓库不含外部模板' }, () => {
-  const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const read = f => readFileSync(new URL(f, import.meta.url), 'utf8').replace(/^\/\/ 由 .* 同步来的拷贝[^\n]*\n/, '');
   assert.equal(read('../../templates/media/media/platform/agent/login-env.mjs'), read('../lib/login-env.mjs'));
 });

@@ -4,20 +4,21 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createAgentHost } from '../lib/agent/host.mjs';
 import { createCatbox } from '../server.mjs';
+import { exe, jdkBin, noJdk } from './_jdk.mjs';
 
 const plat = path.dirname(import.meta.dirname);
-const exe = n => (process.platform === 'win32' ? `${n}.exe` : n);
-const jdkBin = [process.env.JAVA_HOME, '/opt/homebrew/opt/openjdk@17', '/usr/lib/jvm/default-java'].filter(Boolean).map(d => path.join(d, 'bin')).find(d => existsSync(path.join(d, exe('javac'))));
-const skip = jdkBin ? false : '没装 JDK';
+const skip = noJdk;
 const png = s => `data:image/png;base64,${Buffer.from(s).toString('base64')}`;
 let dir = '', srv, base = '';
 const film = { body: 'v1', cut: false };
+// 进度那两条用 ?gate 取：Java 每报一次进度才发下一块，机器忙也不会几块并成一次
+let nextChunk = () => {};
+const gated = (r, chunk, count) => { let i = 0; nextChunk = () => { if (r.writableEnded) return; if (i++ < count) r.write(chunk); else r.end(); }; r.flushHeaders(); };
 
 before(async () => {
   if (skip) return;
@@ -50,6 +51,7 @@ before(async () => {
       const chunk = Buffer.alloc(128 * 1024, 0x41);
       const count = 8;
       r.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': chunk.length * count });
+      if (u.searchParams.has('gate')) return gated(r, chunk, count);
       let i = 0;
       const send = () => {
         if (i++ < count) { r.write(chunk); setTimeout(send, 15); }
@@ -62,6 +64,7 @@ before(async () => {
       const chunk = Buffer.alloc(64 * 1024, 0x42);
       const count = 3;
       r.writeHead(200, { 'Content-Type': 'video/mp4' });
+      if (u.searchParams.has('gate')) return gated(r, chunk, count);
       let i = 0;
       const send = () => {
         if (i++ < count) { r.write(chunk); setTimeout(send, 230); }
@@ -85,9 +88,14 @@ after(async () => { srv?.closeAllConnections(); srv?.close(); if (dir) await rm(
 
 const save = async (...urls) => {
   const p = spawn(path.join(jdkBin, exe('java')), ['-cp', path.join(dir, 'out'), 'local.catbox.workbench.Run', ...urls], { stdio: ['ignore', 'pipe', 'inherit'] });
-  let out = ''; p.stdout.setEncoding('utf8').on('data', d => { out += d; });
+  let out = '', seen = 0;
+  p.stdout.setEncoding('utf8').on('data', d => {
+    out += d;
+    // 「@」开头的是进度，一行放一块；每行隔多久（进度按时间节流的那条要隔过节流时间）照地址里的 gate
+    for (const n = out.split('\n').slice(0, -1).filter(l => l.startsWith('@')).length; seen < n; seen++) { const wait = Number(/[?&]gate=(\d+)/.exec(urls.at(-1))?.[1] || 0), go = nextChunk; setTimeout(go, wait); }
+  });
   try { await new Promise((ok, no) => { p.on('close', ok); p.on('error', no); }); } finally { p.kill(); }
-  return out.trim().split(/\r?\n/);
+  return out.trim().split(/\r?\n/).filter(l => !l.startsWith('@'));
 };
 
 test('同名不同内容两份都在；同名同大小不同内容也两份都在；内容一样的才说已有', { skip }, async () => {
@@ -147,7 +155,7 @@ test('视频和图片写入 DATE_TAKEN 并主动通知媒体库与扫描；通�
 });
 
 test('已知 Content-Length 时 Progress 回调递增且最终达到 total == want', { skip }, async () => {
-  const [line] = await save('--progress', `${base}/progress/known.mp4`);
+  const [line] = await save('--progress', `${base}/progress/known.mp4?gate=0`);
   const [head, raw] = line.split(' | ');
   assert.equal(head, '存了 known.mp4');
   const events = raw.split(',').map(s => s.split('/').map(Number));
@@ -165,7 +173,7 @@ test('已知 Content-Length 时 Progress 回调递增且最终达到 total == wa
 });
 
 test('未知 Content-Length 时 Progress 回调 total < 0 且已下载字节递增', { skip }, async () => {
-  const [line] = await save('--progress', `${base}/progress/unknown.mp4`);
+  const [line] = await save('--progress', `${base}/progress/unknown.mp4?gate=250`);
   const [head, raw] = line.split(' | ');
   assert.equal(head, '存了 unknown.mp4');
   const events = raw.split(',').map(s => s.split('/').map(Number));

@@ -29,6 +29,8 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .gen-row { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 14px; min-width: 0; }
 .gen-row:not([hidden]) ~ .gen-row:not([hidden]) { border-top: 1px solid var(--line); }
 .gen-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* 展开了更新记录：标题在上、内容在下，不然标题被挤到没有宽度、压在正文上 */
+.gen-row:has(.selfplan[open]) { flex-direction: column; align-items: stretch; }
 .gen-label h2 { margin: 0; font-size: 13.5px; font-weight: 500; color: var(--ink); white-space: nowrap; }
 .gen-sub { display: flex; align-items: center; gap: 6px; min-height: 18px; }
 .gen-ctrl { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; }
@@ -98,7 +100,7 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .pill { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border: 0; border-radius: 7px; background: none; color: var(--mute); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: color .14s ease, background-color .14s ease; }
 .pill:hover { color: var(--ink); }
 .pill[aria-checked="true"] { background: var(--paper); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .16), inset 0 0 0 1px color-mix(in oklab, var(--honey) 52%, var(--line)); }
-.swatch { width: 11px; height: 11px; border-radius: 50%; border: 1px solid color-mix(in oklab, var(--ink) 20%, var(--line)); flex: none; }
+.swatch { width: 11px; height: 11px; border-radius: 50%; border: 1px solid color-mix(in oklab, var(--ink) 45%, var(--line)); flex: none; }
 
 .agents { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .ag-card { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: color-mix(in oklab, var(--wash) 35%, transparent); min-width: 0; }
@@ -142,7 +144,7 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .int-use { font-size: 12.5px; color: var(--mute); }
 .int-cmd { display: block; margin-top: 4px; max-width: 100%; overflow-x: auto; white-space: nowrap; padding: 3px 8px; border-radius: 6px; background: var(--wash); font: 12px/1.5 Menlo, monospace; }
 /* 删除点了第一下：实心红底白字、抖一下 */
-.int-btn.sure, .int-btn.sure:hover, .pickbtn.sure, .pickbtn.sure:hover { border-color: #d0553f; background: #d0553f; color: #fff; font-weight: 600; animation: arm .28s ease-in-out; }
+.int-btn.sure, .int-btn.sure:hover:not(:disabled), .pickbtn.sure, .pickbtn.sure:hover:not(:disabled) { border-color: #d0553f; background: #d0553f; color: #fff; font-weight: 600; animation: arm .28s ease-in-out; }
 @keyframes arm { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
 @media (prefers-reduced-motion: reduce) { .sure { animation: none !important; } }
 
@@ -170,11 +172,11 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .pairhelp li + li { margin-top: 3px; }
 .pairhelp li::marker { color: var(--mute); }
 .int-list > :last-child { border-bottom: 0; }
-/* 等数据：皮肤、语言那排和连接各列表先转圈，按各自的高度收小 */
-.pills > .cb-loading { min-height: 30px; width: 120px; }
-.int-list > .cb-loading { min-height: 56px; }
+/* 皮肤、语言那排还没读到时，先占住一排按钮的高 */
+.pills:has(> .cb-loading) { min-width: 120px; min-height: 38px; justify-content: center; align-items: center; }
 .web-row { align-items: flex-start; }
 .web-row:has(.web-pw) { flex-wrap: wrap; }
+.web-notes { flex: 0 0 100%; font-size: 12.5px; line-height: 1.5; color: var(--mute); }
 .web-row:has(.web-pw) > .int-info { flex: 1 0 auto; }
 .web-code { display: block; margin-top: 4px; font: 13px/1.45 ui-monospace, Menlo, monospace; color: var(--ink); word-break: break-all; user-select: all; }
 .web-pw { font-size: 16px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }   /* 要照着手抄：窄屏放不下时按钮换到下一行，密码不折 */
@@ -206,7 +208,7 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .bk-runs > span { display: inline-flex; gap: 6px; white-space: nowrap; }
 .bk-runs small { color: var(--mute); font-size: 12.5px; }
 .bk-runs .bad, .bk-runs small.bad { color: var(--bad); }
-.bk-err { margin: 0; color: var(--bad); font-size: 12.5px; }
+.bk-err { margin: 0; color: var(--bad); font-size: 12.5px; overflow-wrap: anywhere; }
 .bk-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 @media (max-width: 640px) { .bk-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .bk-stat-note { display: block; margin-top: 2px; color: var(--mute); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -293,11 +295,8 @@ h2 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; color: var(--mute); }
 .pickbtn:hover { border-color: color-mix(in oklab, var(--honey) 65%, var(--line)); color: var(--ink); }
 .gen-row .ag-update { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; }
 
-/* 还在取数据的那几块：先转圈，取到了换成内容 */
-[data-wait]:empty, .pane[data-wait] { min-height: 32px; background: url(/loading.svg) 0 50% / 26px no-repeat; }
-.pane[data-wait] { background-position: 50% 24px; min-height: 80px; }
-.pane[data-wait] > * { visibility: hidden; }
-.storesize[data-wait]:empty { display: block; width: 22px; min-height: 26px; }
+/* 还在取数据的那一页：先只露转圈（wait.js 放的），取到了再露内容 */
+.pane[data-wait] > :not(.cb-loading) { visibility: hidden; }
 .int-dot.bad { background: var(--bad, #c62828); }
 .int-pick { display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 12px; }
 .int-pick + .int-row { border-top: 1px solid var(--line); }

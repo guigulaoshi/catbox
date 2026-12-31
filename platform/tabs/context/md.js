@@ -1,6 +1,8 @@
 // Markdown 渲染：「技能」页的文档和「关于」页（README）共用，用 marked（web/vendor/marked.umd.js，MIT；对话页也用这一份），按 GitHub 的写法（表格、任务列表、列表里缩进的代码块……）。
 // 不放行原始 HTML（照字面显示）；img 把图片地址换成能打开的（相对项目目录的走 /raw）。链接带 data-href，页面自己决定怎么打开。
 import '../../web/tables.js';
+import '../../web/math.js';
+import '../../web/vendor/marked-katex-extension.umd.js';
 import '../../web/vendor/marked.umd.js';
 const { Marked } = globalThis.marked;
 
@@ -56,6 +58,7 @@ export const slug = text => String(text).trim().toLowerCase().replace(/[^\p{L}\p
 const plainText = html => html.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[e]));
 const make = (img = src => src, { github = false } = {}) => { const used = new Map(); return new Marked({
   gfm: true,
+  extensions: globalThis.catboxMath.extensions,   // 公式
   renderer: {
     table(t) { return globalThis.catboxTables.html(this, t); },
     heading({ tokens, depth }) {

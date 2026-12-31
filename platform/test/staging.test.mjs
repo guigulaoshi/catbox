@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,11 +95,10 @@ test('假 Agent 只在试用版里用；试用版里的对话到正式版拿手�
   assert.equal(path.dirname(findCommand('claude', agentEnv({ ...process.env, CATBOX_STAGING: '1', CATBOX_FAKE_BIN: fake }))), fake, '这个系统上找到的是假的，不会落到真 Agent 花额度');
 });
 
-test('「猫窝测试」App：包名另起一个，不覆盖正式 App；只有它默认开 WebView 调试', async () => {
-  const sh = await readFile(path.join(plat, 'scripts/build-android.sh'), 'utf8'), java = await readFile(path.join(plat, 'android/src/local/catbox/workbench/MainActivity.java'), 'utf8');
+test('「猫窝测试」App：包名另起一个，不覆盖正式 App', async () => {
+  const sh = await readFile(path.join(plat, 'scripts/build-android.sh'), 'utf8');
   assert.match(sh, /--rename-manifest-package "\$app_id"/);
   assert.match(sh, /am start -n "\$app_id\/local\.catbox\.workbench\.Pair" --es direct/);
-  assert.match(java, /getBoolean\("webview_debug", getPackageName\(\)\.endsWith\("\.test"\)\)/);
 });
 
 test('试用版启动异常清理、冲突日志与错误日志覆盖 .err.log', async () => {
@@ -140,6 +139,7 @@ test('试用版没人用就自己退：开着的页面、有对话在干活、�
   const srv = http.createServer((q, r) => { if (q.url === '/api/events') held.push(r); else r.end('ok'); }); await new Promise(r => srv.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${srv.address().port}`, until = async f => { for (const end = Date.now() + 5000; !f();) { if (Date.now() > end) assert.fail('等不到'); await new Promise(r => setImmediate(r)); } };
   const t = quitWhenIdle(srv, { idleMs: 100, every: 1, now: () => at, busy: async () => { asks++; return busy; }, quit: () => { quit = true; } });
+  let w = null;
   try {
     const page = new AbortController(); fetch(`${base}/api/events`, { signal: page.signal }).catch(() => {}); await until(() => held.length);
     at = 1000; await fetch(`${base}/api/ping`); assert.equal(asks, 0, '页面开着：问都不问');
@@ -148,8 +148,16 @@ test('试用版没人用就自己退：开着的页面、有对话在干活、�
     at = 1200; await fetch(`${base}/api/chat/waiting?id=a`); await until(() => asks === 1); assert.equal(quit, false, '有对话在干活');
     busy = false; at = 1290; await fetch(`${base}/api/ping`); assert.equal(quit, false, '从干活那会儿重新算');
     at = 1400; await until(() => quit); assert.equal(asks, 2);
-    let left = false; const w = quitWithMain(base, { every: 1, times: 3, quit: () => { left = true; } }); w.ref();
+    let left = false; w = quitWithMain(base, { every: 1, times: 3, quit: () => { left = true; } }); w.ref();
     await fetch(`${base}/api/ping`); assert.equal(left, false);
     srv.closeAllConnections(); srv.close(); await until(() => left);
-  } finally { clearInterval(t); srv.closeAllConnections(); srv.close(); }
+  } finally { clearInterval(t); if (w) clearInterval(w); srv.closeAllConnections(); srv.close(); }
+});
+
+test('不认识的开关只打用法，不真起一套', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-staging-help-'));
+  try {
+    const r = await new Promise(done => execFile(process.execPath, [path.join(plat, 'bin', 'staging.mjs'), '--help'], { env: { ...process.env, CATBOX_STAGING_DIR: dir } }, (e, _out, err) => done({ code: e?.code, err })));
+    assert.equal(r.code, 2); assert.match(r.err, /用法/); assert.deepEqual(await readdir(dir), []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

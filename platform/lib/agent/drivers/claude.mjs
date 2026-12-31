@@ -1,19 +1,32 @@
 // Claude Code 驱动：用本机装好、用户自己登录好的 claude，以打印模式加 stream-json 双向说话（官方 Agent SDK 也是这么起它的）。
 // 不经手登录、不碰令牌。提问（AskUserQuestion）、批计划（ExitPlanMode）、要不要允许某个工具都经 --permission-prompt-tool=stdio 交给我们回答。
 // 历史从 Claude 自己存的对话记录（配置目录下 projects/…/<会话>.jsonl）尾部读。
+import { randomUUID } from 'node:crypto';
 import { loginEnv } from '../../login-env.mjs';
 import { mkdir, readdir, realpath, stat, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { splitCommand, tuneFlags } from '../agents.mjs';
 import { logDirName, parseLog, readTail, toolLabel } from '../transcript.mjs';
 import { exitLine, spawnLines } from '../proc.mjs';
-import { strangeAsk } from '../plain.mjs';
+import { strangeAsk, exitWhy } from '../plain.mjs';
 import { claudeDir } from '../dirs.mjs';
 
 const QUIET = /^(TodoWrite|ToolSearch|AskUserQuestion|ExitPlanMode|mcp__ccd_turn__|mcp__ccd_session__mark_chapter)/;
 const HISTORY_BYTES = 1.5e6;
 // 认得、但不用管的消息
 const SKIP = new Set(['user', 'stream_event', 'keep_alive', 'tool_progress', 'auth_status']);
+
+// 没开着一轮时，哪些消息代表 Claude 被后台任务叫醒、自己开了一轮（后面会有 result 收尾）。
+// set_model 等控制请求会回显一条 isReplay / local_command_run / <local-command-...> 的 user 消息，
+// 它不是新一轮对话，不会有 result，不能把状态置回 run
+function wakesTurn(m) {
+  if (m.type === 'assistant' || m.type === 'stream_event') return true;
+  if (m.type !== 'user') return false;
+  if (m.isReplay || m.isMeta || m.local_command_run) return false;
+  const c = m.message?.content;
+  if (typeof c === 'string' && /^\s*<(?:local-command-stdout|local-command-caveat|local-command-stderr)\b/.test(c)) return false;
+  return true;
+}
 
 // 这段对话的记录文件：按目录找，找不到就在各目录里找同名的
 export async function claudeLog(id, cwd, root = path.join(claudeDir(), 'projects')) {
@@ -75,6 +88,8 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
   const modelFor = m => { const f = splitCommand(tuneFlags('claude', { model: m, context, window })), i = f.indexOf('--model'); return i < 0 ? '' : f[i + 1]; };
   let curModel = modelFor(model), curEffort = effort || '', wantModel = '', tunes = 0;
   const tune = request => proc.write({ type: 'control_request', request_id: `tune-${++tunes}`, request });
+  // given：这一轮跑着时插进去的话（uuid → 原话），命令行自己排着；停下时逐条撤回，撤成的才算没送到
+  const given = new Map(), pulls = new Map();
   const useModel = m => { wantModel = ''; if (m !== curModel) { curModel = m; tune({ subtype: 'set_model', model: m }); } };
 
   function onMessage(m) {
@@ -82,13 +97,14 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
     if (m.type === 'control_response') {
       const id = String(m.response?.request_id || '');
       if (id === initId) ready?.resolve();
+      else if (pulls.has(id)) { pulls.get(id)(m.response?.subtype === 'success' && m.response.response?.cancelled === true); pulls.delete(id); }
       // 这一版命令行不认当场换：交回去重起
       else if (id.startsWith('tune-') && m.response.subtype === 'error') { emit({ t: 'log', text: `当场换不成：${m.response.error || ''}` }); emit({ t: 'retune-lost' }); }
       return;
     }
     if (m.type === 'control_cancel_request') { if (asks.delete(m.request_id)) emit({ t: 'asked', id: m.request_id, skipped: true }); return; }
     if (m.type === 'control_request') return onRequest(m);
-    if (!inTurn && (m.type === 'assistant' || m.type === 'user' || m.type === 'stream_event')) { inTurn = true; emit({ t: 'turn', phase: 'run' }); }
+    if (!inTurn && wakesTurn(m)) { inTurn = true; emit({ t: 'turn', phase: 'run' }); }
     // 额度用满的回话它自己带着记号（error: 'rate_limit'），不靠看它那句话怎么写
     if (m.type === 'assistant' && m.error === 'rate_limit') limited = true;
     if (m.type === 'assistant' && m.error === 'authentication_failed') authFailed = true;
@@ -183,8 +199,8 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
         onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }),
         onExit: info => {
           emit({ t: 'log', text: exitLine(info) });
-          ready.reject(new Error(info.error || info.stderr?.trim().split('\n').pop() || 'Claude 起不来'));
-          emit({ t: 'exit', error: info.code ? (info.stderr || '').trim().split('\n').pop()?.slice(0, 300) || `退出码 ${info.code}` : info.error || '' });
+          ready.reject(new Error(exitWhy(info) || 'Claude 起不来'));
+          emit({ t: 'exit', error: info.code || info.error ? exitWhy(info) : '' });
         },
       });
       initId = `init-${Date.now()}`;
@@ -197,7 +213,10 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
       const size = (await stat(file)).size;
       return parseLog((await readTail(file, size, HISTORY_BYTES)).lines).filter(x => !(x.k === 'ask' && !x.done));
     },
-    send(text) { proc.write({ type: 'user', message: { role: 'user', content: String(text) }, parent_tool_use_id: null }); inTurn = true; emit({ t: 'turn', phase: 'run' }); },
+    send(text) {
+      const uuid = randomUUID();
+      if (inTurn) { given.set(uuid, String(text)); if (given.size > 50) given.delete(given.keys().next().value); }
+      proc.write({ type: 'user', uuid, message: { role: 'user', content: String(text) }, parent_tool_use_id: null }); inTurn = true; emit({ t: 'turn', phase: 'run' }); },
     answer(id, reply = {}) {
       const got = asks.get(id);
       if (!got) return false;
@@ -239,7 +258,15 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
         proc?.write({ type: 'control_response', response: strange ? { subtype: 'error', request_id: id, error: '用户打断了' } : { subtype: 'success', request_id: id, response: { behavior: 'deny', message: '用户打断了', interrupt: true } } });
         emit({ t: 'asked', id, skipped: true });
       }
+      // 先撤回插进去还没看的，再打断：不然它停下手上这件，马上拿插的那句开新一轮。回撤成了的原话（老版本命令行不认撤回，当没撤成）
+      const back = [...given].map(([uuid, text], i) => new Promise(ok => {
+        const id = `pull-${Date.now()}-${i}`, late = setTimeout(() => { pulls.delete(id); ok(''); }, 1500);
+        pulls.set(id, done => { clearTimeout(late); ok(done ? text : ''); });
+        proc?.write({ type: 'control_request', request_id: id, request: { subtype: 'cancel_async_message', message_uuid: uuid } });
+      }));
+      given.clear();
       proc?.write({ type: 'control_request', request_id: `stop-${Date.now()}`, request: { subtype: 'interrupt' } });
+      return Promise.all(back).then(l => l.filter(Boolean));
     },
     // 在同一个进程里换，后台起的东西都还在。强度当场生效（正干着的，下一步就用新的）；模型等手上这一轮完了再换。
     // 回 'now' 是换好了，'later' 是这一轮完了换，false 是当场换不了

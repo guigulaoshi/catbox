@@ -6,11 +6,10 @@ import { relayBody, relayRequest } from './proxy-relay.mjs';
 
 // 整页打开对话页（浏览器要 HTML）时对话服务不在：给一张自己重试的等待页，通了换回真页面；接口请求照旧回 JSON（对话页靠 proxy: true 认出是暂时的）
 const WAIT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent)}
-p{margin:10px 0 0;white-space:nowrap}</style><link rel="stylesheet" href="/loading.css"><link rel="stylesheet" href="/theme.css" id="theme"></head>
-<body><main style="text-align:center"><div class="cb-loading" style="min-height:0"></div><p id="t">对话服务正在启动</p></main>
+<style>:root{color-scheme:light dark}body{margin:0;background:var(--paper,transparent)}</style><link rel="stylesheet" href="/loading.css"><link rel="stylesheet" href="/theme.css" id="theme"></head>
+<body><div id="t" class="cb-loading cb-page" role="status" aria-label="对话服务正在启动"></div>
 <script>
-const applyLang=v=>{document.getElementById('t').textContent=v==='en'?'Starting the chat service':'对话服务正在启动'};
+const applyLang=v=>{document.getElementById('t').ariaLabel=v==='en'?'Starting the chat service':'对话服务正在启动'};
 const q=new URLSearchParams(location.search),ql=q.get('lang');
 const sl=(()=>{try{return localStorage.getItem('catbox.lang')}catch{return null}})();
 const bl=/^zh\\b/i.test(navigator.language||'')?'zh':'en';
@@ -21,7 +20,10 @@ const tick=async()=>{try{const r=await fetch(location.href,{cache:'no-store',hea
 </script></body></html>`;
 const wantsPage = req => req.method === 'GET' && /text\/html/.test(req.headers.accept || '');
 
-export function createTermProxy({ termInfo }) {
+// settled(对话)：说好要换 Agent、还没真换过去的，等换好再答（最多等 SWITCH_MS）
+export const SWITCH_MS = 10000;
+const SWITCH_FIRST = new Set(['/api/open', '/api/agent/send']);
+export function createTermProxy({ termInfo, settled = null }) {
   const proxyErr = (res, status, msg, req) => {
     if (res.headersSent) return res.end();
     if (req && wantsPage(req)) {
@@ -55,6 +57,12 @@ export function createTermProxy({ termInfo }) {
     }
     if (sub === '/api/forget' || sub.startsWith('/api/forget/')) return proxyErr(res, 403, '只允许平台清记录');
     if (sub === '/api/agent/note' || sub.startsWith('/api/agent/note/')) return proxyErr(res, 403, '只允许平台写入运行记录');
+    // 刚换了 Agent：发的话、重新打开都等旧的收掉、新的接上，不落到旧的那家
+    if (settled && SWITCH_FIRST.has(sub)) {
+      let timer;
+      await Promise.race([settled(url.searchParams.get('id') || ''), new Promise(r => { timer = setTimeout(r, SWITCH_MS); })]);
+      clearTimeout(timer);
+    }
     const t = await termInfo();
     if (res.destroyed) return;   // 等的时候对方走了
     if (!t) return proxyErr(res, 503, '对话服务正在重启', req);

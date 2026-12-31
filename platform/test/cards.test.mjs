@@ -58,9 +58,8 @@ test('卡片：默认开关和顺序、改了记住、几页各记各的、没�
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 
-test('各模板 template.json 登记的卡片：页编号对得上、每张都写全、card.js 不引用外部网址', async () => {
+test('各模板 template.json 登记的卡片：页编号对得上、每张都写全、card.js 不引用外部网址', { skip: !existsSync(path.join(root, 'templates')) && '独立导出的 platform 仓库不含外部模板' }, async () => {
   const dir = path.join(root, 'templates');
-  if (!existsSync(dir)) return;
   for (const t of readdirSync(dir)) {
     const f = path.join(dir, t, 'template.json');
     if (!existsSync(f)) continue;
@@ -74,10 +73,13 @@ test('各模板 template.json 登记的卡片：页编号对得上、每张都�
   }
 });
 
-test('功能包各自独立：包里不引用外面的文件，别处不引用包里的（删掉一个不影响别的）', async () => {
+test('各模板的功能包各自独立：包里不引用外面的文件，别处不引用包里的', { skip: !existsSync(path.join(root, 'templates')) && '独立导出的 platform 仓库不含外部模板' }, async () => {
   const { independence } = await import('../bin/pack-check.mjs'), dir = path.join(root, 'templates');
-  if (existsSync(dir)) for (const t of readdirSync(dir)) if (existsSync(path.join(dir, t, 'template.json'))) assert.deepEqual(independence(path.join(dir, t)), [], t);
-  // 真拦得住
+  for (const t of readdirSync(dir)) if (existsSync(path.join(dir, t, 'template.json'))) assert.deepEqual(independence(path.join(dir, t)), [], t);
+});
+
+test('功能包引了外面的、别处引了包里的都拦得住（删掉一个不影响别的）', async () => {
+  const { independence } = await import('../bin/pack-check.mjs');
   const top = await mkdtemp(path.join(tmpdir(), 'cards-ind-'));
   try {
     await writeFile(path.join(top, 'template.json'), JSON.stringify({ cards: { p: 'cards' } }));

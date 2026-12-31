@@ -14,9 +14,9 @@ import net from 'node:net';
 import { migrateWebPartition, startWebLogins, WEB_PARTITION } from './web-logins.mjs';
 import { startScreenOverlay } from './screen-overlay.mjs';
 import { createAutoRetry, failKind } from './retry.mjs';
-import { certFingerprint, createHostStore, LOCAL_ID, parsePairInput } from './hosts.mjs';
-import { quitLines } from './quit.mjs';
-import { frameNav } from './nav-guard.mjs';
+import { certFingerprint, certPrompt, createHostStore, LOCAL_ID, parsePairInput } from './hosts.mjs';
+import { mayQuit, quitLines } from './quit.mjs';
+import { allowPermission, frameNav } from './nav-guard.mjs';
 import { createLang } from './lang.mjs';
 import { attachContextMenu } from './context-menu.mjs';
 import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit, startLogs, tailFile } from './crash-watch.mjs';
@@ -178,7 +178,7 @@ async function quitAsk() {
     const j = await fetch(`${HOME}api/procs/quit`, { signal: AbortSignal.timeout(3000) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
     const lines = quitLines(j, t);
     if (!lines.length) return true;
-    const { response } = await dialog.showMessageBox(win || undefined, { type: 'warning', buttons: [t('退出', 'Quit'), t('取消', 'Cancel')], defaultId: 1, cancelId: 1, message: t('还有事在进行，退出 CatBox 会全部停掉', 'Things are still running. Quitting CatBox stops all of them.'), detail: lines.join('\n') });
+    const { response } = HEADLESS ? { response: 0 } : await dialog.showMessageBox(win || undefined, { type: 'warning', buttons: [t('退出', 'Quit'), t('取消', 'Cancel')], defaultId: 1, cancelId: 1, message: t('还有事在进行，退出 CatBox 会全部停掉', 'Things are still running. Quitting CatBox stops all of them.'), detail: lines.join('\n') });
     return response === 0;
   } finally { asking = false; }
 }
@@ -497,18 +497,8 @@ else {
     const key = `${origin}|${fp}`;
     let p = certPrompts.get(key);
     if (!p) {
-      const savedPin = hostStore.byOrigin(origin)?.pin || '';
-      const changed = !!(savedPin && savedPin !== fp);
-      p = dialog.showMessageBox(win || undefined, {
-        type: changed ? 'warning' : 'question',
-        buttons: [changed ? t('仍要信任新证书', 'Trust New Certificate Anyway') : t('信任并继续', 'Trust and Continue'), t('取消', 'Cancel')],
-        defaultId: changed ? 1 : 0,
-        cancelId: 1,
-        message: changed ? t(`「${host}」的证书指纹变了！`, `The certificate fingerprint for “${host}” has changed!`) : t(`信任「${host}」的自签证书？`, `Trust the self-signed certificate for “${host}”?`),
-        detail: changed
-          ? t(`与之前保存的指纹不一致，可能是网络异常或对方重装了证书，请核实后再继续：\n之前：${savedPin}\n现在：${fp}`, `It doesn't match the saved fingerprint. The network may be compromised, or that computer reinstalled its certificate. Check before you continue:\nBefore: ${savedPin}\nNow: ${fp}`)
-          : t(`局域网直连使用自签证书，确认是自己的电脑后再信任：\nSHA-256: ${fp}`, `Direct connections on your network use a self-signed certificate. Trust it only if this is your own computer:\nSHA-256: ${fp}`),
-      }).then(({ response }) => {
+      // 无头跑测试时不弹系统框（没人能点，还会抢屏幕）：当没同意
+      p = (HEADLESS ? async () => ({ response: 1 }) : o => dialog.showMessageBox(win || undefined, o))(certPrompt({ host, fp, savedPin: hostStore.byOrigin(origin)?.pin || '', t })).then(({ response }) => {
         if (response === 0) { hostStore.setPin(origin, fp); return true; }
         return false;
       }).finally(() => certPrompts.delete(key));
@@ -597,7 +587,7 @@ else {
     });
     session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => {
       const u = details.requestingUrl || wc.getURL();
-      done(isActiveOrigin(u) || (permission === 'clipboard-sanitized-write' && isStartFail(u)));
+      done(allowPermission(permission, u, { isActiveOrigin, isStartFail }));
     });
     // 右栏的框挪了、藏了、露了（外壳页面报的）：交给各个外壳程序（仅本机模式）
     ipcMain.on('catbox:frames', (e, list) => {
@@ -660,9 +650,7 @@ else {
     if (!quitOk && !STAGING && !HEADLESS) {
       e.preventDefault();
       void (async () => {
-        const localRunning = await up();
-        stopLocalOnQuit = localRunning;
-        if (!localRunning || (await quitAsk())) { quitOk = true; app.quit(); }
+        if (await mayQuit({ up, ask: quitAsk, running: v => { stopLocalOnQuit = v; } })) { quitOk = true; app.quit(); }
       })();
       return;
     }

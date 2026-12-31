@@ -42,9 +42,13 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 .cols.dragging iframe { pointer-events: none; }
 /* 收起左边两栏：右栏占满，左缘只留贴边半圆按钮 */
 .cols.wide { grid-template-columns: 0 0 0 1px minmax(0, 1fr); }
-.cols.wide > :not(.right):not(#split2) { visibility: hidden; overflow: hidden; }
-.cols.wide > :not(.right):not(#split2) iframe:not([data-working]) { content-visibility: hidden; }
-.cols.wide #left *, .cols.wide #left *::before, body.full #left *, body.full #left *::before { animation-play-state: paused !important; }
+/* 只在三栏时藏：收起是记住的，窗口缩窄或平板竖过来变成一次一栏时，对话和列表照常显示 */
+@media (min-width: 821px) and (pointer: fine), (min-width: 821px) and (min-height: 501px) {
+  .cols.wide > :not(.right):not(#split2) { visibility: hidden; overflow: hidden; }
+  .cols.wide > :not(.right):not(#split2) iframe:not([data-working]) { content-visibility: hidden; }
+  .cols.wide #left *, .cols.wide #left *::before { animation-play-state: paused !important; }
+}
+body.full #left *, body.full #left *::before { animation-play-state: paused !important; }
 body.full #talks iframe:not([data-working]) { content-visibility: hidden; }
 .cols.wide #split2 { cursor: default; }
 .cols.wide #split2::before { display: none; }
@@ -59,7 +63,7 @@ body.full #talks iframe:not([data-working]) { content-visibility: hidden; }
 .cols.dragging { user-select: none; }
 
 /* 左栏：项目树 */
-.left { background: var(--side); }
+.left { --cb-top: var(--head); position: relative; background: var(--side); }
 /* 桌面端：顶栏「猫窝」与下方一级项目均为左右贯通全宽分区条，静止态有明确底色和上下分割线；子项目在下方留白缩进，层级一眼分明 */
 .grip { flex: none; display: flex; align-items: center; position: relative; padding: 14px 0 0; }
 /* 爪印那一条和右边对话的标题栏同一个底色，看着是一整条 */
@@ -213,6 +217,15 @@ body.full #talks iframe:not([data-working]) { content-visibility: hidden; }
 .tree .treefail button { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
 .tree .making { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 18px; color: var(--mute); font-size: 14px; white-space: nowrap; }
 .tree .making span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+/* 搜到的聊过的话：接在对上名字的对话下面，平铺成行，细线分隔 */
+.talkhits { border-top: 1px solid var(--line); margin-top: 6px; }
+.talkhits h3 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 18px 6px; color: var(--mute); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.talkhit { display: block; width: 100%; padding: 8px 18px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.talkhit:hover { background: var(--wash); }
+.talkhit .who { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--mute); }
+.talkhit .who b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.talkhit .who small { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.talkhit .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 2px; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .tree .noresult { padding: 14px 18px; color: var(--mute); font-size: 13.5px; white-space: nowrap; }
 .leftfoot .recycle { flex: 1 1 0; min-width: 0; padding: 0 12px; border-top: 0; overflow: hidden; }
 .hidden-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 42px; margin: 0; padding: 0 10px; border: 0; border-left: 1px solid var(--line); background: none; color: var(--mute); font: 500 13.5px/1 -apple-system, "PingFang SC", sans-serif; white-space: nowrap; cursor: pointer; }
@@ -554,7 +567,6 @@ body.full { background: #000; }
   .mtop-tabs .navbadge { top: 8px; right: -7px; }
 
   .cols { flex: 1; min-height: 0; height: auto; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
-  .cols.wide > :not(.right):not(#split2) { visibility: visible; overflow: visible; }
   .cols::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .pane { flex: 0 0 100vw; width: 100vw; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; }
   .split { display: none; }
@@ -695,14 +707,17 @@ body.full .wtop::after, body.full .wpaws { display: none; }
 .popup iframe { color-scheme: normal; }
 /* 弹窗里的页面还没载完：框透明（见上），透出这层转圈 */
 .popup[data-loading] iframe { background: var(--paper) url(/loading.svg) center 30% / 26px no-repeat; }
+.popup iframe[data-broken] { visibility: hidden; }
+.popup:has(iframe[data-broken])::after { content: "没连上，连上后自己打开"; position: absolute; inset: 48px 0 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; color: var(--mute); pointer-events: none; }
+:root:lang(en) .popup:has(iframe[data-broken])::after { content: "Can’t connect. This opens by itself once it’s back."; }
 @media (max-width: 820px), (pointer: coarse) and (max-height: 500px) { .popup { width: 100vw; max-width: 100vw; height: calc(100dvh - env(safe-area-inset-top) - 24px); margin: auto 0 0; border-radius: 16px 16px 0 0; border-bottom: 0; } }
 
-/* 右栏和中栏对话的框还没打开：转圈（打开后页面自己的背景盖上来，标记也收掉） */
-#views iframe[data-loading], .setbody iframe[data-loading], #talks iframe[data-loading] { background: url(/loading.svg) center 30% / 26px no-repeat; }
+/* 右栏和中栏对话的框还没打开、左栏的列表还没到（不知道该开哪段）：转圈（打开后页面自己的背景盖上来，标记也收掉） */
+#views iframe[data-loading], .setbody iframe[data-loading], #talks iframe[data-loading], body:has(#tree > .cb-loading) :is(#views, #talks) { background: url(/loading.svg) center 30% / 26px no-repeat; }
 /* 新对话框里选模板：图标 + 名字的下拉，分组之间一道细线 */
 .ask .tplpick { position: relative; margin-bottom: 10px; }
 .ask .tplpick[hidden] { display: none; }
-.ask .cb-loading { min-height: 50px; margin-bottom: 10px; }
+.ask .tplwait { display: grid; place-items: center; min-height: 50px; margin-bottom: 10px; }
 .ask .tplfail { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: var(--mute); font-size: 13.5px; }
 .ask .tplfail button { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
 .ask .tplbtn { display: flex; align-items: center; width: 100%; height: 40px; padding: 0 30px 0 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; text-align: left; cursor: pointer; position: relative; }

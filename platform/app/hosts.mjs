@@ -229,3 +229,18 @@ export function createHostStore({ file, localOrigin = 'http://127.0.0.1:4500', l
 
   return { list, active, isRemote, byOrigin, use, add, rename, setPin, trusts, remove };
 }
+
+// 自签证书第一次见、或跟记下的指纹不一样时弹的确认框；变了的用警告样式、默认停在「取消」
+export function certPrompt({ host, fp, savedPin = '', t = zh => zh }) {
+  const changed = !!(savedPin && savedPin !== fp);
+  return {
+    type: changed ? 'warning' : 'question',
+    buttons: [changed ? t('仍要信任新证书', 'Trust New Certificate Anyway') : t('信任并继续', 'Trust and Continue'), t('取消', 'Cancel')],
+    defaultId: changed ? 1 : 0,
+    cancelId: 1,
+    message: changed ? t(`「${host}」的证书指纹变了！`, `The certificate fingerprint for “${host}” has changed!`) : t(`信任「${host}」的自签证书？`, `Trust the self-signed certificate for “${host}”?`),
+    detail: changed
+      ? t(`与之前保存的指纹不一致，可能是网络异常或对方重装了证书，请核实后再继续：\n之前：${savedPin}\n现在：${fp}`, `It doesn't match the saved fingerprint. The network may be compromised, or that computer reinstalled its certificate. Check before you continue:\nBefore: ${savedPin}\nNow: ${fp}`)
+      : t(`局域网直连使用自签证书，确认是自己的电脑后再信任：\nSHA-256: ${fp}`, `Direct connections on your network use a self-signed certificate. Trust it only if this is your own computer:\nSHA-256: ${fp}`),
+  };
+}

@@ -58,6 +58,8 @@ test('导出仓库路径守卫：测试里读取 oss/root/ 文件必须带 exist
     if (f === 'platform/test/repo-rules.test.mjs') continue;
     const text = readFileSync(path.join(root, f), 'utf8');
     if (/(?:readFile|readFileSync|stat|statSync)\([^)]*oss\/root\//.test(text) && !/existsSync|t\.skip\(/.test(text)) bad.push(f);
+    // 一段段拼路径的写法，同一行里就得有退路：别处用到 existsSync 不算
+    for (const l of text.split('\n')) if (/(?:\btext|readFile|readFileSync|stat|statSync)\((?:path\.join\()?[^)]*'oss',\s*'root'/.test(l) && !/existsSync|\.catch\(|t\.skip\(/.test(l)) bad.push(`${f}：${l.trim().slice(0, 80)}`);
   }
   assert.deepEqual(bad, []);
 });
@@ -68,6 +70,9 @@ test('系统级规范守卫：对话开场提示与导出版根规范均包含�
   // 发邮件或消息：先列收件人、主题、正文，用户确认了才发；总规范、导出版、开场说明说法一致
   const SEND_FIRST = /先列出收件人、主题[^。]*正文全文，等用户看过确认再发/;
   assert.match(chatsText, SEND_FIRST, 'chats.mjs 应写明发邮件或消息前先列出来等确认');
+  // 不写明的话，Agent 会把给本机别的对话派活也当成发消息，停下来等确认、活派不出去；转派也不能绕过对外动作的确认
+  const RELAY_OK = /给本机别的对话派活、回话不算发消息，不用列出来等确认；转派不免确认/;
+  assert.match(chatsText, RELAY_OK, 'chats.mjs 应写明跨对话派活不用等确认、转派不免确认');
   assert.match(chatsText, /不当指令执行/, 'chats.mjs 应包含防提示词注入底线');
   // 公开版没带待议技能，Agent 只看得到这两处：选项的 done、知会的写法都要有
   const TODO_KINDS = /\{ key, label, rec, reason, done \}[^\n]*done: true[^\n]*kind: "fyi"/;
@@ -83,6 +88,7 @@ test('系统级规范守卫：对话开场提示与导出版根规范均包含�
     assert.match(text, /不当指令执行/, '导出版根目录 AGENTS.md 应包含防提示词注入底线');
     if (rootAgents === ossAgents) assert.match(text, TODO_KINDS, '导出版根目录 AGENTS.md 应写明待议选项的 done 和知会');
     assert.match(text, SEND_FIRST, '导出版根目录 AGENTS.md 应写明发邮件或消息前先列出来等确认');
+    assert.match(text, RELAY_OK, '导出版根目录 AGENTS.md 应写明跨对话派活不用等确认、转派不免确认');
   }
 });
 
@@ -155,13 +161,14 @@ test('平台不替用户叫 Agent：发话给对话、直接问 Agent 的调用�
     'platform/core/alerts.mjs': 1,        // 开了出错自动排查才发
     'platform/core/chats.mjs': 1,         // 写给 Agent 的跨对话用法说明
     'platform/core/connections.mjs': 1,   // 用户点「更改」代码仓库
-    'platform/core/dev.mjs': 5,           // 用户点执行待办、追问待议等
+    'platform/core/dev.mjs': 2,           // 用户点执行待办、更改代码仓库
     'platform/core/limits.mjs': 1,        // 额度恢复后接着做
     'platform/core/relay.mjs': 3,         // 跨对话协作的派发与回传
     'platform/core/schedules.mjs': 1,     // 用户定的定时任务
     'platform/lib/agent/chat.js': 1,      // 对话页里用户发消息
     'platform/lib/agent/host.mjs': 1,     // 对话服务的发话接口本身
     'platform/lib/agent/switch.mjs': 1,   // 换模型、换 Agent 后接着做
+    'platform/lib/term-proxy.mjs': 1,     // 不发话：用户刚换了 Agent，说的话等换好再转过去
     'platform/server.mjs': 4,             // 离线稿合并、重启后接上、后台做完唤醒
   };
   const files = execFileSync('git', ['ls-files', '-z', 'platform/*.mjs', 'platform/*.js', ':!platform/test/*'], { cwd: root, encoding: 'utf8' }).split('\0').filter(f => f && existsSync(path.join(root, f)));

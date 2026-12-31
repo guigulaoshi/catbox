@@ -1,6 +1,6 @@
 # 模板契约
 
-一段对话只来自一个模板（不拼多个），页面固定；不选模板就是空对话。
+一段对话只来自一个模板（不拼多个），模板的页面固定，对话自己要加的页写在 `chat.json` 的 `tabs`（见 [chats.md](chats.md)）；不选模板就是空对话。
 
 ## `templates/<名>/template.json`
 
@@ -10,7 +10,7 @@
 | `en` | 英文：`{ name, description, welcome, tabs: { <页编号>: { name, description } } }`，界面切英文时跟着换，缺了 `npm test` 拦 |
 | `os` | 只支持哪些系统（`mac`、`win`、`linux` 的数组，不写就都支持）；别的系统上建不了对话，已有的页面换成说明页、不起服务 |
 | `icon`、`iconMotion` | 左栏图标和动法，见下 |
-| `tabs` | `[{ id, name, description, url\|file, empty?, keep?, mobile? }]`：`description` 一句话写这页干什么，显示在「简介」；`file` 型必须带 `empty` 默认空白页；`mobile: false` 的手机上不显示 |
+| `tabs` | `[{ id, name, description, url\|file, empty?, keep?, mobile? }]`：`description` 一句话写这页干什么，显示在「简介」；`url` 是网址（自己的服务写 `http://127.0.0.1:<端口>/…`，不写 `/svc/<端口>`，手机上由平台换；页面里写的根绝对地址也由平台补前缀，图片、视频、内嵌页在脚本里照写 `/api/…` 就行，不自己拼；自己设内容安全策略的，`script-src` 要留 `'self'`，平台靠引一个同源脚本来补，`/__catbox/` 这段路径归平台用）；`file` 是**对话目录**里的相对路径，不能用 `{template}`，必须带 `empty`；`empty` 是**模板目录**里的相对路径，一个自包含的网页，`file` 还没生成时显示它（`{{name}}` 换成对话名），软链跟到底也要在模板目录里，指到外面的不给看；`id` 不带斜杠、不重复；`mobile: false` 的手机上不显示 |
 | `services` | `[{ name, command?, cwd?, port, idle?, auto? }]`：有 `command` 与 `port` 默认按需起停、闲 `idle` 分钟睡；服务里找平台地址按 `CATBOX_API`、`CATBOX_PORT`、4500 的顺序 |
 | `requires` | 需要的上级模板：一个编号，或几种都行时写一组 |
 | `requiresTemplates` | 代码里引用了别的模板的程序就必须写：没装齐建不了对话，导出清单也要带上 |
@@ -31,6 +31,36 @@
 | `location` | 布尔值，一般不写：安卓上开了「同步位置与时区」就对所有对话生效；这个模板不该拿到位置的写 `false`，下级（含无痕）跟着上级，单个对话在 `.catbox/chat.json` 写，见 [android.md](android.md) |
 
 URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template}`（模板目录）、`{data}`（`<对话>/.catbox/tabs/<页编号>`）。
+
+## 从零做一个
+
+放在 `templates/<编号>/`（编号用字母、数字、`. _ -`），最少两个文件，建好就在「+ 新对话」里，不用重启：
+
+- `template.json`：
+
+  ```json
+  {
+    "name": "便签",
+    "description": "记几条便签",
+    "en": { "name": "Notes", "description": "Keep a few notes", "tabs": { "board": { "name": "Board", "description": "All notes" } } },
+    "tabs": [{ "id": "board", "name": "便签板", "description": "全部便签", "file": "{data}/index.html", "empty": "empty.html" }]
+  }
+  ```
+
+- `empty.html`：自包含的网页（样式、脚本都写在里面），文件没生成时显示。
+
+再按需要加 `SKILL.md`（告诉 Agent 在这种对话里怎么做，格式见下面「在别的 Agent App 里也能用」）和 `icon.svg`。页面三种来法：
+
+- **Agent 生成的页**：`file` 写 `{data}/index.html`，Agent 生成到 `<对话>/.catbox/tabs/<页编号>/index.html`，页面自己换过去。
+- **模板自带、不用存东西的页**：同上，网页就写在 `empty` 里，一直不生成 `file`。
+- **要存东西、要算的页**：写一个服务，`services` 写 `{ "name": "便签", "command": "node {template}/server.mjs --port 4777", "port": 4777 }`，页面写 `"url": "http://127.0.0.1:4777/?dir={dir}"`。
+  - 用这个模板的几段对话共用一个服务：是哪段对话看网址里的 `dir`，不看启动目录。服务只收 `dir` 里有 `.catbox/chat.json` 的，别的不认。
+  - 数据写进 `<dir>/.catbox/`，不写模板目录（更新会冲突、几段对话会混在一起、备份不到）。
+  - 只听 `127.0.0.1`。
+
+写完跑 `node platform/bin/template-check.mjs <目录>`，没问题再给用户看。平台读到写坏的 `template.json` 也会查，问题记进猫窝的「待办」，修好自动了结（`core/template-check.mjs`）。
+
+装的是公开版时，只给自己用的模板不进平台仓库：不 `git add`（要留底在模板目录里自己建一个 Git 仓库），不改 `platform/` 里的任何清单；页面要用平台的公用件（`portable.mjs`、`loading.css`）就拷一份进自己目录。
 
 ## 给别人装
 
@@ -56,4 +86,4 @@ URL 占位符：`{dir}`、`{name}`、`{up}`（上级 `/raw/<id>`）、`{template
 - **兼容代码单独放**：在 CatBox 以外用的代码和说明一律放进模板自己的 `compat/`：`compat.json` 记各家状态，README 表由 `node bin/compat-sync.mjs` 生成（没同步 `npm test` 拦），`open-ui.mjs` 一条命令起好界面并打印各家打开方法。平台往外的兼容记在 `lib/agent/drivers/compat.json`。
 - **模板一律打开自己的界面**：每个带 `SKILL.md` 的模板第一个 `##` 小节必须是「第一步：打开「<页签>」页（每次都做）」，分 CatBox / 别的 Agent App（跑 `compat/open-ui.mjs`）写（`npm test` 拦）。
 
-相关测试：`addons`、`ui-addons`、`svc-ports`、`template-ui-first`、`empty-states`。
+相关测试：`template-check`、`addons`、`ui-addons`、`svc-ports`、`template-ui-first`、`empty-states`、`ui-svc-src`。

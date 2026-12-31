@@ -12,11 +12,9 @@ import { createAlerts } from '../core/alerts.mjs';
 import { createRuns } from '../core/runs.mjs';
 import { createGoogleAuth, GOOGLE_SCOPES } from '../core/google-auth.mjs';
 import { alive, killTree, shellArgv } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-// 等条件成立（超时只做兜底，等不到就失败并说是在等什么）
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await sleep(20); } };
 const fakeChat = (open = () => true) => {
   const sent = [];
   return { sent, ensure: async id => (open(id) ? { ok: true, kind: 'chat' } : { ok: false }), term: async (_p, { id, body }) => { sent.push([id, body.text]); return { ok: true }; } };
@@ -97,13 +95,15 @@ test('后台进程：自己出错退出的报给起它的对话，正常结束�
     const fast = await start({ from: 'life', name: '写错了', command: 'exit 5' });
     await until(() => !alive(okRun.pid) && !alive(fast.pid), '正常结束和秒退的进程退出');
     // 推进时钟跨过 1500ms 窗口后，再让长期进程出错退出与被平台收掉
+    const told = await start({ from: 'life', name: '起它的人自己收的', command: 'sleep 0.5; exit 143' });   // 被人按进程号叫停的退出码
     const bad = await start({ from: 'life', name: '上传', command: 'sleep 0.5; echo 传不上去; exit 3' });
     const kept = await start({ from: 'life', name: '开发服务', command: `trap 'exit 7' TERM; echo 装好了; while [ -f '${keep.replace(/\\/g, '/')}' ]; do sleep 0.05; done` });
     await until(() => { try { return readFileSync(kept.log, 'utf8').includes('装好了'); } catch { return false; } }, '开发服务装好 TERM 处理');
     clock += 2000;
     await runs.stop({ id: kept.id }, '测试');
-    for (let i = 0; i < 40 && alive(kept.pid); i++) await sleep(50);
+    await until(() => !alive(kept.pid), '被平台收掉的进程退出');
     await until(() => reports.length > 0, '上传那个出错退出被报上来');
+    await until(() => !alive(told.pid), '自己收的那个退出');
     assert.deepEqual(reports.map(r => [r.to, r.title]), [['life', '后台进程「上传」出错退出']]);
     assert.match(reports[0].text, /^⚠️【后台进程「上传」自己出错退出了（退出码 3）】/);
     assert.ok(reports[0].text.includes(bad.log), '带日志路径');

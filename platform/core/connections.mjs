@@ -59,13 +59,15 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     return alerts?.report({ key: `google-dead:${groups.join(',') || 'all'}`, title: 'Google 授权失效了', text: [
       `⚠️【Google 授权失效了】${error}`,
       `用到它的连接（${labels}）现在用不了，要用户去「设置 › 连接」重新连 Google。`].join('\n'),
-      ask: '平台发来的，没有人在旁边等着：这个只能用户自己点授权，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。' });
+      ask: '平台发来的，没有人在旁边等着：这个只能用户自己点授权，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。',
+      en: { title: 'Google authorization has expired', text: `⚠️ [Google authorization has expired] ${error}\nThe connections that use it (${labels.replaceAll('、', ', ')}) do not work now. Reconnect Google in Settings › Connections.`, ask: 'Sent by CatBox with nobody watching: only the user can grant access, so there is nothing for you to fix. Reply with one line reminding the user, starting with ⚠️.' } });
   };
   const google = createGoogleAuth({ dir: path.join(dir, 'google'), fetch: get, onDead });
   const instagram = createInstagramAuth({ dir: path.join(dir, 'instagram'), fetch: get, renew: !staging, onDead: ({ error }) => {
     events?.emit('connections', { id: 'instagram' });
     return alerts?.report({ key: 'instagram-dead', title: 'Instagram 钥匙失效了', text: `⚠️【Instagram 钥匙失效了】${error}\n用到它的读数现在用不了，要用户去「设置 › 连接」重新粘贴一把。`,
-      ask: '平台发来的，没有人在旁边等着：这个只能用户自己重新生成钥匙，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。' });
+      ask: '平台发来的，没有人在旁边等着：这个只能用户自己重新生成钥匙，你不用修；回一句提醒用户就行，第一行以 ⚠️ 开头。',
+      en: { title: 'The Instagram key has expired', text: `⚠️ [The Instagram key has expired] ${error}\nReadings that use it do not work now. Paste a new key in Settings › Connections.`, ask: 'Sent by CatBox with nobody watching: only the user can create a new key, so there is nothing for you to fix. Reply with one line reminding the user, starting with ⚠️.' } });
   } });
   // 60 天没人读数也不让钥匙过期：起来一分钟后看一次，以后半天一次（到了该续的日子才真去问）
   let keepTimeout = null, keepInterval = null;

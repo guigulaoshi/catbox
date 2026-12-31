@@ -69,7 +69,7 @@ async function openFile(filePath) {
   const box = $('body');
   box.className = '';
   // 换文件：先转圈，不留着上一份或空白
-  box.replaceChildren(el('div', 'cb-loading'));
+  box.replaceChildren(el('div', 'cb-loading cb-page'));
   let res;
   try {
     res = await fetch(`/api/file/read?path=${encodeURIComponent(filePath)}`, { cache: 'no-store' });
@@ -84,6 +84,7 @@ async function openFile(filePath) {
     box.replaceChildren(el('div', 'blank', '找不到这个文件'));
     return;
   }
+  if (res.status === 403) { box.replaceChildren(el('div', 'blank', '读不了这个文件：没有权限，或正被别的程序占着')); return; }
   // 没读到（连不上）不算「没有这个文件」
   if (!res.ok || !j) { box.replaceChildren(el('div', 'blank', '没连上，稍后再试')); return; }
   $('path').textContent = j.path;
@@ -105,6 +106,14 @@ async function openFile(filePath) {
     f.src = j.rawUrl; f.title = j.name;
     wrap.append(f);
     box.replaceChildren(wrap);
+    return;
+  }
+  if (j.kind === 'dir') { box.replaceChildren(el('div', 'blank', '这是一个文件夹，到「系统 › 文件」里看')); return; }
+  if (j.kind === 'audio' || j.kind === 'video') {
+    const wrap = el('div', 'picwrap'), m = document.createElement(j.kind);
+    m.controls = true; m.preload = 'metadata'; m.playsInline = true; m.src = j.rawUrl;
+    m.onerror = () => { if (curPath === filePath) box.replaceChildren(el('div', 'blank', '这个格式浏览器放不了')); };
+    wrap.append(m); box.replaceChildren(wrap);
     return;
   }
   if (j.kind === 'binary') {

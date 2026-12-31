@@ -1,4 +1,4 @@
-// 快照脚本单元测试（纯 stub，不依赖本机 restic / rclone）：
+// 快照脚本单元测试（纯函数和 stub，不依赖本机 restic / rclone）：
 // 1. rclone 目录通过 withPath 拼到 PATH 最前，不引入大小写冲突的 PATH 键；
 // 2. restoreFrom 遇到纯 symlink 忽略错误放行，同时出现真实 Fatal 错误时仍抛出失败。
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chatDirs, excludeArgs, isHiddenDir, keepCopies, parseAt, resticLiteral, sizeOf, unbackedDirs } from '../core/snapshot-plan.mjs';
+import { chatDirs, excludeArgs, fullerThan, isHiddenDir, keepCopies, parseAt, pickSnapshot, resticLiteral, sizeOf, snapshotPaths, unbackedDirs } from '../core/snapshot-plan.mjs';
 import { backupSizes } from '../core/dev.mjs';
 import { findCommand, withPath } from '../lib/os.mjs';
 
@@ -38,10 +38,6 @@ function makeFakeBins(dir) {
 }
 
 test('snapshot.mjs：rclone 目录经 withPath 置顶且不产生重复大小写 PATH 键', async () => {
-  const src = readFileSync(snapshotScript, 'utf8');
-  assert.match(src, /withPath\(env,\s*\{\s*first:\s*\[path\.dirname\(rclone\)\]\s*\}\)/, '应复用 withPath 避免 Windows PATH/Path 冲突');
-  assert.doesNotMatch(src, /\{\s*PATH:\s*rclonePath\s*\}/);
-
   const top = mkdtempSync(path.join(tmpdir(), 'snap-path-'));
   try {
     const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime');
@@ -233,4 +229,44 @@ test('--at：只写日期算到那天结束，写得不对不当成「那之前�
   assert.equal(+parseAt('2026-03-05T00:00:07'), +new Date(2026, 2, 5, 0, 0, 7));
   assert.equal(+parseAt('2026-03-05T14:30:01.123456-08:00'), Date.parse('2026-03-05T22:30:01.123Z'));
   for (const bad of ['', '昨天', '2026-13-01', '2026-02-30', '2026-03-05 25:00', '03-05']) assert.equal(parseAt(bad), null, bad);
+});
+
+test('快照：回到某个时间取那之前最近的一张', () => {
+  const list = [{ id: 'a', time: '2026-12-16T10:00:00Z' }, { id: 'b', time: '2026-12-16T11:00:00Z' }, { id: 'c', time: '2026-12-16T12:00:00Z' }];
+  assert.equal(pickSnapshot(list).id, 'c');
+  assert.equal(pickSnapshot(list, '2026-12-16T11:30:00Z').id, 'b');
+  assert.equal(pickSnapshot(list, '2026-12-16T09:00:00Z'), null);
+});
+
+test('快照：Agent 只带设置和记忆，不带登录钥匙和会话记录', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'snap-home-'));
+  try {
+    for (const f of ['.claude/projects/p1/memory/a.md', '.claude/projects/p1/s.jsonl', '.claude/projects/p2/x.jsonl', '.codex/config.toml', '.codex/auth.json', '.gemini/oauth_creds.json', '.gemini/settings.json']) {
+      mkdirSync(path.dirname(path.join(home, f)), { recursive: true }); writeFileSync(path.join(home, f), 'x');
+    }
+    assert.deepEqual(snapshotPaths({ root: '/r', home }), [path.resolve('/r'), ...['.claude/projects/p1/memory', '.codex/config.toml', '.gemini/settings.json'].map(f => path.join(home, f))]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('备份占用的历史：一周内全留，更早的每天留最后一笔，五年前的扔掉', async () => {
+  const { thinHistory } = await import('../core/snapshot-plan.mjs');
+  const now = Date.parse('2026-06-30T12:00:00Z'), h = 3600e3;
+  const pts = [
+    { at: new Date(now - 6 * 366 * 86400e3).toISOString(), size: 1 },
+    { at: '2026-06-01T01:00:00Z', size: 2 }, { at: '2026-06-01T23:00:00Z', size: 3 },
+    { at: new Date(now - 2 * h).toISOString(), size: 4 }, { at: new Date(now - h).toISOString(), size: 5 },
+  ];
+  assert.deepEqual(thinHistory(pts, now).map(p => p.size), [3, 4, 5]);
+});
+
+test('恢复前看一眼：最新一张不到前面的一半才停；没记文件数的、小仓库不管', () => {
+  const s = (id, n, h) => ({ id, time: new Date(Date.UTC(2026, 5, 1, h)).toISOString(), ...(n ? { summary: { total_files_processed: n } } : {}) });
+  assert.equal(fullerThan([s('a', 900, 1), s('b', 1000, 2), s('c', 20, 3)], s('c', 20, 3)).id, 'b');
+  assert.equal(fullerThan([s('a', 900, 1), s('c', 600, 3)], s('c', 600, 3)), null);
+  assert.equal(fullerThan([s('a', 40, 1), s('c', 3, 3)], s('c', 3, 3)), null); assert.equal(fullerThan([s('a', 900, 1), s('c', 0, 3)], s('c', 0, 3)), null);
+  // 新电脑的空壳拍了几百张：旧电脑那张照样比得到；同一台自己很久以前的不翻
+  const at = (id, n, i, tag) => ({ id, time: new Date(Date.UTC(2026, 0, 1) + i * 3600e3).toISOString(), hostname: 'x', tags: [tag], summary: { total_files_processed: n } });
+  const shells = Array.from({ length: 300 }, (_, i) => at(`n${i}`, 20, i + 10, '新')), last = shells.at(-1);
+  assert.equal(fullerThan([at('old', 1000, 1, '旧'), at('old2', 1000, 2, '旧'), ...shells], last).id, 'old2');
+  assert.equal(fullerThan([at('was', 1000, 1, '新'), ...shells], last), null);
 });

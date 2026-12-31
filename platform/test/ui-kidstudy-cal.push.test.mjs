@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openBrowser } from './_browser.mjs';
 
 const tpl = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../templates/kidstudy');
@@ -15,7 +15,7 @@ test('学习计划日历：320 宽下标签一行写完、不压日期', async t
   const browser = await openBrowser();
   if (!browser) return t.skip('没装 Playwright');
   const dir = await mkdtemp(path.join(tmpdir(), 'kidcal-'));
-  const { createKidStudyServer } = await import(path.join(tpl, 'server.mjs'));
+  const { createKidStudyServer } = await import(pathToFileURL(path.join(tpl, 'server.mjs')).href);
   const app = createKidStudyServer({ dataDir: dir, port: 0, host: '127.0.0.1' });
   const { port } = await app.start();
   try {

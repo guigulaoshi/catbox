@@ -3,6 +3,7 @@
 //   1) <运行目录>/archive/<项目>/{claude,codex}/ 里先前拷下来的各家原始记录（Claude、Codex 能读；Antigravity 是二进制格式，读不了，原件还在它自己的目录）
 //   2) <运行目录>/run/chat-cache/<项目>.json 里各段最近的条目（哪家 Agent 都有，含本地模型）
 // 用法：node bin/archive-import.mjs [运行目录] [--drop-raw]（--drop-raw：只删转成功的那些原始记录，读不了、没解析出内容的留着）
+import '../lib/help.mjs';
 import { readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';

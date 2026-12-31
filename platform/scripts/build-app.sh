@@ -2,6 +2,7 @@
 # 把 CatBox 的外壳（app/，和 Windows 共用一份代码）打成 Mac 应用：scripts/build-app.sh [放在哪个文件夹，默认 ~/Applications]（scripts/build-app.mjs 在 Mac 上就是调它）
 # 要先在 app/ 里装好依赖（cd app && npm install；electron 和打包器只在 app/node_modules 里，不进 Git）。打出来的应用不进 Git。
 # 应用里记着这份程序在哪（起服务用），程序挪了地方要重新打包。
+[[ " $* " == *" --help "* || " $* " == *" -h "* ]] && { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0; }
 set -euo pipefail
 here="${0:A:h}"; repo="${here:h}"; out="${1:-$HOME/Applications}"
 packager="$repo/app/node_modules/.bin/electron-packager"

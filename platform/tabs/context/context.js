@@ -270,7 +270,7 @@ async function showDoc(level, rel, hash = '') {
   if (different) {
     $('doc-name').textContent = rel.split('/').pop();
     $('doc-body').onclick = null;
-    $('doc-body').replaceChildren(el('div', 'cb-loading'));
+    $('doc-body').replaceChildren(el('div', 'cb-loading cb-page'));
     $('list').hidden = true; $('doc').hidden = false;
     scrollTo(0, 0);
   }
@@ -280,7 +280,7 @@ async function showDoc(level, rel, hash = '') {
     // 正看着的：没连上就留着，文件没了的回列表；新打开的说一声、能重试
     if (!$('doc-body').querySelector('.cb-loading, .load-fail')) { if (j) closeDoc(); return; }
     const box = el('div', 'empty load-fail'), again = el('button', 'btn sm', '重试'); again.type = 'button'; box.translate = true;   // 正文区整块不翻译，这句是界面的字
-    again.onclick = () => { $('doc-body').replaceChildren(el('div', 'cb-loading')); void showDoc(level, rel, hash); };
+    again.onclick = () => { $('doc-body').replaceChildren(el('div', 'cb-loading cb-page')); void showDoc(level, rel, hash); };
     box.append(el('span', '', window.catboxErr?.(404, j?.error, '没连上，稍后再试') || '没连上，稍后再试'), ' ', again);
     $('doc-body').replaceChildren(box);
     return;
@@ -404,7 +404,7 @@ async function loadRules() {
 }
 function drawRules() {
   const box = $('rules-list');
-  if (rulesState === 'wait') { box.replaceChildren(el('div', 'cb-loading')); return; }
+  if (rulesState === 'wait') { box.replaceChildren(el('div', 'cb-loading cb-page')); return; }
   if (rulesState === 'fail') { const f = el('div', 'empty', '没连上，稍后再试'); box.replaceChildren(f); return; }
   const q = $('rules-q').value.trim().toLowerCase();
   const shown = rules.filter(r => !q || r.text.toLowerCase().includes(q) || r.name.toLowerCase().includes(q));
@@ -465,14 +465,14 @@ const filesFail = () => el('div', 'empty', '没连上，稍后再试');
 async function loadFiles() {
   const seq = ++fileSeq;
   const list = $('file-list');
-  if (scopesState === 'wait') { $('file-crumbs').textContent = ''; list.replaceChildren(el('div', 'cb-loading')); filesShown = ''; return; }
+  if (scopesState === 'wait') { $('file-crumbs').textContent = ''; list.replaceChildren(el('div', 'cb-loading cb-page')); filesShown = ''; return; }
   const sc = fileScopes.find(s => s.key === curScope);
   if (!sc) { $('file-crumbs').textContent = ''; list.replaceChildren(scopesState === 'fail' ? filesFail() : el('div', 'empty', '暂无文件')); filesShown = ''; return; }
   drawCrumbs(sc.path, curPath);
   if (!sc.exists) { list.replaceChildren(el('div', 'empty', '暂无文件')); filesShown = ''; return; }
   // 换了目录才转圈；同一目录收到事件重读时留着现在的，不闪
   const key = `${curScope}\n${curPath}`;
-  if (key !== filesShown) list.replaceChildren(el('div', 'cb-loading'));
+  if (key !== filesShown) list.replaceChildren(el('div', 'cb-loading cb-page'));
   const qs = new URLSearchParams({ id, scope: curScope, ...(curPath ? { path: curPath } : {}) });
   const j = await fetch(`/api/files?${qs}`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (seq !== fileSeq) return;
@@ -524,7 +524,7 @@ async function load() {
       if (loadedOnce) return;
       scopesSeq++;
       const again = el('button', 'btn sm', '重试'); again.type = 'button';
-      again.onclick = () => { $('head').replaceChildren(el('div', 'cb-loading')); void load(); };
+      again.onclick = () => { $('head').replaceChildren(el('div', 'cb-loading cb-page')); void load(); };
       $('head').hidden = false; $('head').replaceChildren(el('p', 'empty', '没连上，稍后再试'), again);
       scopesState = 'fail';
       // 只剩没内容的小标题不留着；地址里指定了「规范」「文件」的照样切过去

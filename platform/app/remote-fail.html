@@ -56,7 +56,7 @@ const t = s => (en ? ({
   '切换': 'Switch',
   '正在切换…': 'Switching…',
   '那台电脑可能关机、睡着了，或不在同一个网络里。': 'That computer may be off, asleep or on another network.',
-  '那台电脑开着，但 CatBox 没在运行。': "That computer is on, but CatBox isn't running on it.",
+  '那台电脑开着，但 CatBox 没在运行，或者这台设备已经被它移除了（那就要重新配对）。': "That computer is on, but CatBox isn't running on it, or it has removed this device (then pair again).",
   '这台电脑现在没有网络。': 'This computer is offline.',
   '那台电脑的安全证书没有通过确认。': "That computer's security certificate wasn't accepted.",
 }[s] || s) : s);
@@ -73,7 +73,7 @@ if (name) {
   titleEl.textContent = t('连不上这台电脑');
 }
 document.getElementById('url').textContent = url;
-const WHY = { away: '那台电脑可能关机、睡着了，或不在同一个网络里。', refused: '那台电脑开着，但 CatBox 没在运行。', offline: '这台电脑现在没有网络。', cert: '那台电脑的安全证书没有通过确认。' };
+const WHY = { away: '那台电脑可能关机、睡着了，或不在同一个网络里。', refused: '那台电脑开着，但 CatBox 没在运行，或者这台设备已经被它移除了（那就要重新配对）。', offline: '这台电脑现在没有网络。', cert: '那台电脑的安全证书没有通过确认。' };
 document.getElementById('why').textContent = t(WHY[why] || WHY.away);
 const retryBtn = document.getElementById('retry');
 const localBtn = document.getElementById('local');

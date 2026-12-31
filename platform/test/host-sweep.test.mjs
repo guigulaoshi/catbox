@@ -4,13 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createAgentHost, MAX_IDLE } from '../lib/agent/host.mjs';
+import { createAgentHost } from '../lib/agent/host.mjs';
 import { IDLE_MS } from '../lib/term/service.mjs';
-
-test('收闲着的对话：默认最多留 3 个、闲满 10 分钟收', () => {
-  assert.equal(MAX_IDLE, 3);
-  assert.equal(IDLE_MS, 10 * 60000);
-});
 
 test('收闲着的对话：后台还在等的不收', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-sweep-'));
@@ -36,10 +31,14 @@ test('收闲着的对话：一口气点开很多段，没人看着的最多留 3
   try {
     const ids = Array.from({ length: 8 }, (_, i) => `第${i + 1}段`);
     for (const id of ids) { await host.open(id, { cwd: path.join(top, id), spec: { agent: 'claude' } }); mock.timers.tick(3); }
-    // 都还没闲够 10 分钟；第 2 段后台还在等东西
+    // 都还没闲够 10 分钟，只按段数收；第 2 段后台还在等东西
     await host.sweep(IDLE_MS, async id => id === '第2段');
     const left = host.list().map(s => s.id).sort();
     assert.deepEqual(left, ['第2段', ...ids.slice(-3)].sort(), '留最近的 3 段和后台在等的');
+    // 差几秒不到 10 分钟的留着，过了 10 分钟的收掉
+    const hot = () => host.list().filter(s => s.id !== '第2段').length;
+    mock.timers.tick(10 * 60000 - 5000); await host.sweep(IDLE_MS, async id => id === '第2段'); assert.equal(hot(), 3);
+    mock.timers.tick(10000); await host.sweep(IDLE_MS, async id => id === '第2段'); assert.equal(hot(), 0);
   } finally { mock.timers.reset(); host.closeAll(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); }
 });
 

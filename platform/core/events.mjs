@@ -7,6 +7,7 @@ export const STORM = 10;
 // later：排「一秒后送合成的那份」用的定时（测试换成手动触发，不真等一秒）
 export function createEvents({ onStorm = (topic, n) => console.error(`事件风暴：「${topic}」1 秒发了 ${n} 次以上，已合成每秒一次；多半是只读接口也在发事件`), now = Date.now, later = (fn, ms) => setTimeout(fn, ms) } = {}) {
   const clients = new Set();
+  const drops = new WeakMap();
   const rate = new Map();
   const watchers = [];
   let active = false;
@@ -47,7 +48,7 @@ export function createEvents({ onStorm = (topic, n) => console.error(`事件风�
     if (!clients.size) return;
     const payload = `event: ${topic}\ndata: ${JSON.stringify({ at: Date.now(), ...data })}\n\n`;
     for (const res of clients) {
-      try { res.write(payload); } catch { clients.delete(res); }
+      try { res.write(payload); } catch { (drops.get(res) || (() => clients.delete(res)))(); }
     }
     if (!clients.size) stopWatchers();
   }
@@ -61,7 +62,20 @@ export function createEvents({ onStorm = (topic, n) => console.error(`事件风�
     res.catboxApp = !remote && /CatboxApp/.test(String(req.headers?.['user-agent'] || ''));
     clients.add(res);
     startWatchers();
-    req.on('close', () => { clients.delete(res); stopWatchers(); });
+    // 定期写轻量心跳：手机切网或息屏后半开 TCP 连接收不到 FIN/RST，心跳写入失败立刻回收，避免连接数越积越多
+    const drop = () => {
+      clearInterval(beat);
+      if (clients.delete(res)) stopWatchers();
+    };
+    drops.set(res, drop);
+    const beat = setInterval(() => {
+      if (res.destroyed || res.writableEnded) { drop(); return; }
+      try { res.write(': ping\n\n'); } catch { try { res.destroy(); } catch {} drop(); }
+    }, 25000);
+    beat.unref?.();
+    req.on?.('close', drop);
+    res.on?.('close', drop);
+    res.on?.('error', drop);
     return true;
   }
 
@@ -69,7 +83,8 @@ export function createEvents({ onStorm = (topic, n) => console.error(`事件风�
   function emitApp(topic, data = {}) {
     const payload = `event: ${topic}\ndata: ${JSON.stringify({ at: Date.now(), ...data })}\n\n`;
     let n = 0;
-    for (const res of clients) if (res.catboxApp) { try { res.write(payload); n++; } catch { clients.delete(res); } }
+    for (const res of clients) if (res.catboxApp) { try { res.write(payload); n++; } catch { (drops.get(res) || (() => clients.delete(res)))(); } }
+    if (!clients.size) stopWatchers();
     return n;
   }
 

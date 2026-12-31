@@ -32,6 +32,9 @@ test('对话名和目录里的文件名', () => {
   gone('对话「装修账本」里打开 Garden Plan 失败', '装修账本', 'Garden Plan');
   gone('open /Users/zhangsan/CatBox/chats/装修账本/报价单 王家.pdf failed', '装修', '报价', '王家');
   assert.match(clean('bad json /Users/zhangsan/CatBox/chats/abc/.catbox/todos.json'), /chats\/\[chat\]\/\.catbox\/todos\.json$/);
+  // /api/chats/... 路由与同一行后面的错误文案、堆栈不能被当成 chats/ 目录吞掉
+  const apiErr = clean('2026-12-30T05:05:42.126Z ERROR POST /api/chats/new [HTTP 405] Error: 不支持的方法 at send (file:///Users/zhangsan/CatBox/platform/lib/server.mjs:77:23)');
+  assert.match(apiErr, /POST \/api\/chats\/new \[HTTP 405\] Error: 不支持的方法 at send \(file:(?:\/\/)?~\/CatBox\/platform\/lib\/server\.mjs:77:23\)/);
   // 英文对话名只换整个词
   assert.equal(clean('gardening garden'), 'gardening [chat]');
 });

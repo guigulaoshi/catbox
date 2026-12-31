@@ -58,6 +58,12 @@
       ]
     },
     {
+      "source": "platform/lib/login-env.mjs",
+      "copies": [
+        "templates/media/media/platform/agent/login-env.mjs"
+      ]
+    },
+    {
       "source": "platform/lib/agent/chat.css",
       "part": "共用输入框",
       "copies": [

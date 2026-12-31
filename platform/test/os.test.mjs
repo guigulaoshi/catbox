@@ -142,17 +142,29 @@ test('startedAt 查得到刚起的进程的起始时间', async () => {
   } finally { child.kill(); }
 });
 
-// 真在 Windows 上：脚本 PowerShell 认得、跑得起来，主服务（这里是个假进程）一退它跟着退
+// 真在 Windows 上：脚本 PowerShell 认得、进得了循环、宿主活着时不退，主服务（这里是个假进程）一退它跟着退
 test('Windows 上不睡的脚本真跑得起来、跟着进程退', { skip: process.platform !== 'win32' && '只在 Windows 上跑' }, async () => {
   const { keepAwake } = await import('../lib/os.mjs');
-  const host = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'ignore' });
-  let c, late;
+  const { until } = await import('./_until.mjs');
+  const host = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  let c;
   try {
-    c = keepAwake(host.pid);
-    const exited = new Promise(r => c.on('exit', r));
-    const code = await Promise.race([exited, new Promise(r => { late = setTimeout(() => r('还在'), 45000); })]);
-    assert.equal(code, 0, '主服务退了它也退，退出码 0');
-  } finally { clearTimeout(late); for (const p of [host, c]) if (p && p.exitCode == null) killTree(p.pid, 'SIGKILL'); }
+    let bin, args;
+    keepAwake(host.pid, (b, a) => { bin = b; args = a; return {}; }, 'win32');
+    // 进了循环吱一声，测试拿它当「跑起来了」的信号
+    const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    const told = script.replace(/^(while .*\{)$/m, "$1\n  [Console]::Out.WriteLine('loop')");
+    assert.notEqual(told, script, '找得到脚本里的循环');
+    c = spawn(bin, [...args.slice(0, -1), Buffer.from(told, 'utf16le').toString('base64')], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let said = '', code = null;
+    c.stdout.setEncoding('utf8'); c.stdout.on('data', d => { said += d; });
+    c.on('exit', x => { code = x; });
+    await until(() => said.includes('loop'), '脚本进了循环', 60000);
+    assert.equal(code, null, '主服务还在，它不退');
+    host.kill();
+    await until(() => code !== null, '主服务退了它也退', 60000);
+    assert.equal(code, 0);
+  } finally { for (const p of [host, c]) if (p && p.exitCode == null) killTree(p.pid, 'SIGKILL'); }
 });
 
 // 从 App 拉起的主服务没有 LANG：ps、lsof 照样要给出原样的中文目录和命令，不然中文名的对话认不出它的后台任务

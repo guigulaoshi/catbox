@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import { createTerm } from '../lib/term/service.mjs';
 import { createRuns } from '../core/runs.mjs';
 import { createButtonJobs, pushStage, updateOutput } from '../core/button-jobs.mjs';
 import { launchError, updatePlan } from '../bin/agent-update.mjs';
+import { until } from './_until.mjs';
 
 test('平台任务进度进对话，运行期间拒绝重复启动，只有失败才交给 Agent', async () => {
   const notes = [], sent = [], starts = [];
@@ -190,11 +191,7 @@ test('主服务中途重启：还在跑的接回来、照样拦重复，重启�
   // 正式的主服务一直开着；这里没有服务撑着，任务一退、看结果的定时器又不占着进程，测试会提前收场
   const alive = setInterval(() => {}, 1000);
   const readBook = () => readFile(file, 'utf8').then(s => JSON.parse(s), () => ({}));
-  const waitBook = async (pred, label) => {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline && !pred(await readBook())) await sleep(25);
-    assert.ok(pred(await readBook()), `等待 ${label} 超时`);
-  };
+  const waitBook = (pred, label) => until(async () => pred(await readBook()), label);
   try {
     {
       const flag = path.join(home, 'go'), one = boot(true);

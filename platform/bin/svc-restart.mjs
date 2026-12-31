@@ -2,6 +2,7 @@
 // 安全重启 CatBox 托管的模板按需服务：走平台 POST /api/procs/restart（按 procs.json 进程树与监听端口精确启停，绝不误杀客户端进程；busy 时默认拒绝）
 // 用法：
 //   node platform/bin/svc-restart.mjs <端口|服务名> [--owner <对话编号>] [--force] [--wait <毫秒>]
+import '../lib/help.mjs';
 const args = process.argv.slice(2);
 let target = '', owner = '', force = false, wait = 15000;
 for (let i = 0; i < args.length; i++) {

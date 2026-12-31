@@ -80,7 +80,7 @@ console.log(`装到手机 ${serial} 上了`);
 
 // 向这一套猫窝要配对地址和证书指纹，带进 App
 const info = await fetch(`http://127.0.0.1:${port}/api/devices/pair`, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: '{}' }).then(r => r.json()).catch(() => null);
-if (!info) fail(`App 装好了，但猫窝没在跑，配不了对。先起猫窝（node ${path.join(plat, 'bin', 'start.mjs')}），再跑这条。`);
+if (!info) fail(`App 装好了，但猫窝没在跑，配不了对。先起猫窝（node "${path.join(plat, 'bin', 'start.mjs')}"），再跑这条。`);
 if (!info.links?.length || !info.pin) fail('App 装好了，但猫窝没拿到能给手机用的地址（证书没生成）。重启一次猫窝再跑这条。');
 // 新版只从 .Pair 收配对（别的 App 塞不进来）；--apk 给的旧安装包没有它，退回老入口
 const open = entry => run(adb, ['-s', serial, 'shell', 'am', 'start', '-n', `${APP}/${entry}`, '--es', 'links', info.links.join(','), '--es', 'pin', info.pin, '--es', 'name', `'${String(info.name || '').replace(/[^\p{L}\p{N} ._’-]/gu, '').trim().slice(0, 60) || 'CatBox'}'`]);  // adb shell 把参数拼成一行交给手机上的 shell：名字只留字母数字和空格这类，套单引号

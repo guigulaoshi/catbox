@@ -8,11 +8,12 @@ import path from 'node:path';
 import { frameNav } from '../app/nav-guard.mjs';
 import { createOutPages } from '../core/out-pages.mjs';
 import { shellBox } from './_shell.mjs';
+import { methodOf } from './_java.mjs';
 
 const put = async (dir, files) => { for (const [f, text] of Object.entries(files)) { await mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await writeFile(path.join(dir, f), text); } };
 const page = '<!doctype html><script src="a.js"></script>';
 
-test('/raw 的网页：声明的页面和同文件夹的照旧，别的隔离着给；一次性地址只给网页用得上的', async () => {
+test('/raw 的网页：声明的页面和同文件夹的照旧，别的隔离着给；一次性地址只给网页用得上的', async t => {
   const s = await shellBox([
     { id: 'a', name: '甲', tabs: [{ id: 'trip', name: '行程', file: '.catbox/tabs/trip/index.html' }, { id: 'dir', name: '目录页', url: '/raw/a/print/' }] },
     { id: 'b', name: '乙', tabs: [{ id: 'home', name: '首页', file: 'index.html' }] },
@@ -24,7 +25,8 @@ test('/raw 的网页：声明的页面和同文件夹的照旧，别的隔离着
     await put(a, { '.catbox/tabs/trip/index.html': page, '.catbox/tabs/trip/sub/more.html': page, '.catbox/tabs/other/index.html': page, 'print/index.html': page, 'print/b.html': page, '.catbox/history/x.html': page,
       'report/r e.html': page, 'report/a.js': 'window.ok=1', 'report/pic.png': 'x', 'report/data.json': '{}', 'report/notes.md': 'x', 'report/.hid/x.js': 'x', 'report/z.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>', 'top.html': page, 'secret.js': 'x' });
     await put(b, { 'index.html': page, 'saved.html': page });
-    await symlink(path.join(a, 'secret.js'), path.join(a, 'report/link.js')).catch(() => {});
+    let noLink = false;
+    try { await symlink(path.join(a, 'secret.js'), path.join(a, 'report/link.js')); } catch (e) { if (process.platform !== 'win32') throw e; noLink = 'Windows 上没开开发者模式，建不了文件链接'; }
     for (const p of ['/raw/a/.catbox/tabs/trip/index.html', '/raw/a/.catbox/tabs/trip/sub/more.html', '/raw/a/print/', '/raw/a/print/b.html', '/raw/b/index.html', '/raw/catbox/tabs/file/index.html'])
       for (const dest of ['iframe', 'document']) { const r = await get(p, { 'Sec-Fetch-Dest': dest }); assert.equal(r.status, 200, p); assert.doesNotMatch(csp(r), /sandbox/, p); assert.doesNotMatch(await r.text(), /要在浏览器里打开/); }
     // 声明的文件在对话目录最上层：只认它自己
@@ -49,7 +51,8 @@ test('/raw 的网页：声明的页面和同文件夹的照旧，别的隔离着
     const png = await get(`${dir}pic.png`);
     assert.equal(png.status, 200); assert.equal(png.headers.get('access-control-allow-origin'), null, '图片读不出内容');
     assert.match(csp(await get(`${dir}z.svg`)), /default-src 'none'.*sandbox/);
-    for (const p of ['data.json', 'notes.md', '.hid/x.js', 'link.js', '..%2Ftop.html', '..%2Fsecret.js', '%2Fetc%2Fhosts', 'no.js']) assert.equal((await get(dir + p)).status, 404, p);
+    for (const p of ['data.json', 'notes.md', '.hid/x.js', '..%2Ftop.html', '..%2Fsecret.js', '%2Fetc%2Fhosts', 'no.js']) assert.equal((await get(dir + p)).status, 404, p);
+    await t.test('同文件夹里指向别处脚本的软链不给', { skip: noLink }, async () => { assert.equal((await get(`${dir}link.js`)).status, 404); });
     assert.equal((await get(`/page/${'0'.repeat(40)}/r.html`)).status, 410);
     assert.equal((await get('/page/x')).status, 410);
     assert.equal((await get('/raw/a/report/r%20e.html')).headers.get('location'), at, '再点一次还是那个地址');
@@ -123,5 +126,5 @@ test('桌面和安卓外壳：转到一次性地址的一律交给系统浏览�
   assert.equal(frameNav({ url, from: '', origin, inside }), 'block');
   assert.equal(frameNav({ url: `${origin}/raw/a/i.html`, from: `${origin}/`, origin, inside }), 'allow');
   const java = await readFile(new URL('../android/src/local/catbox/workbench/MainActivity.java', import.meta.url), 'utf8');
-  assert.match(java, /isForMainFrame\(\) && ours\(u\.toString\(\)\) && String\.valueOf\(u\.getPath\(\)\)\.startsWith\("\/page\/"\)\) \{ openExternalLink\(u\); return true; \}/);
+  assert.match(methodOf(java, /boolean shouldOverrideUrlLoading\(/), /isForMainFrame\(\)[^;{]*ours\([^;{]*startsWith\("\/page\/"\)[^;{]*\{\s*openExternalLink\(\w+\);\s*return true;/);
 });

@@ -13,6 +13,7 @@ import { createTree } from '../core/tree.mjs';
 import { createDevices, deviceName, reachHosts } from '../lib/devices.mjs';
 import { createPlatform } from '../lib/server.mjs';
 import { createCatbox } from '../server.mjs';
+import { methodOf } from './_java.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const platRoot = path.dirname(here);
@@ -327,55 +328,35 @@ test('外壳弹窗与多语言契约：新建/确认弹窗回车默认点「好�
   }
 });
 
-test('移动端与安卓外壳契约：矢量顶栏图标、底栏弹层、大图预览、返回导航与起服务脱离启动它的进程', async () => {
-  const shellHtml = await readFile(path.join(platRoot, 'web/shell.html'), 'utf8');
-  const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
-  const chatHtml = await readFile(path.join(platRoot, 'lib/agent/chat.html'), 'utf8');
-  const chatCss = await readFile(path.join(platRoot, 'lib/agent/chat.css'), 'utf8');
-  const androidJava = await readFile(path.join(platRoot, 'android/src/local/catbox/workbench/MainActivity.java'), 'utf8');
-  const androidStrings = await readFile(path.join(platRoot, 'android/res/values/strings.xml'), 'utf8');
-  const appPkg = await readFile(path.join(platRoot, 'app/package.json'), 'utf8');
-  const startMjs = await readFile(path.join(platRoot, 'bin/start.mjs'), 'utf8');
-
-  assert.match(shellHtml, /<title>CatBox<\/title>/);
-  // 离线缓存替页面连电脑没连上时 WebView 也报主页面出错：安卓壳先看外壳（#cols）在不在，在就照常显示，不盖「连不上电脑」
-  assert.match(androidJava, /onReceivedError[\s\S]{0,400}checkServed\(view, failedHost, offlineTry, 0\)/);
-  assert.match(androidJava, /SERVED_JS = [^;]*getElementById\('cols'\)/);
-  // 存过离线版的：一打开先开存着的那份（?boot=1），不再整屏「正在连电脑」，试连在后台
-  assert.match(androidJava, /if \(!kept\.isEmpty\(\)\) \{ offlineTry = true; openWeb\(kept \+ "\?boot=1"\); \}\s*else showStatus\(Saver\.t\("正在连「" \+ curName\(\) \+ "」…"[^\n]*, false\);/);
-  // 多对多：一台手机记几台电脑，每台各自的地址、指纹、配对、离线版；旧版只记一台的第一次打开搬过来；配新电脑加进来不覆盖；页面经桥列出、换、加、移除
-  assert.match(androidJava, /private void migrate\(\) \{\s*if \(prefs\.contains\("hosts"\)\) return;/);
-  assert.match(androidJava, /savePair\(links, normPin, keepPaired, name\);/);
-  assert.doesNotMatch(androidJava, /换成连这台电脑/, '配新电脑不再问要不要换掉旧的');
-  for (const m of ['capabilities', 'callSync', 'call']) assert.match(androidJava, new RegExp(`@JavascriptInterface public (?:String|void) ${m}\\(`));
-  for (const name of ['host.list', 'host.use', 'host.add', 'host.remove', 'host.rename', 'web.debugGet', 'web.debugSet']) assert.match(androidJava, new RegExp(`"${name.replace('.', '\\.')}"`));
-  assert.doesNotMatch(androidJava, /setWebContentsDebuggingEnabled\(true\)/, '安卓正式包不能无条件打开 WebView 调试');
-  assert.match(androidJava, /setWebContentsDebuggingEnabled\(webDebugOn\(\)\)/, '安卓 WebView 调试按设置开关控制');
-  assert.match(androidJava, /getBoolean\("webview_debug", getPackageName\(\)\.endsWith\("\.test"\)\)/, '正式 App 默认关闭，只有「猫窝测试」默认开');
-  const buildAndroidSh = await readFile(path.join(platRoot, 'scripts/build-android.sh'), 'utf8');
+test('手机与安卓外壳的约定：连不上与离线版、记几台电脑、页面的桥、调试开关、签名口令、起服务脱离启动它的进程', async () => {
+  const read = f => readFile(path.join(platRoot, f), 'utf8');
+  const [shellHtml, shellJs, chatHtml, java, buildAndroidSh, startMjs] = await Promise.all(['web/shell.html', 'web/shell.js', 'lib/agent/chat.html', 'android/src/local/catbox/workbench/MainActivity.java', 'scripts/build-android.sh', 'bin/start.mjs'].map(read));
+  // 离线缓存替页面连电脑没连上时 WebView 也报主页面出错：安卓壳先看外壳在不在，在就照常显示
+  assert.match(methodOf(java, /void onReceivedError\(/), /checkServed\(/);
+  const probe = /SERVED_JS = [^;]*getElementById\('(\w+)'\)/.exec(java)?.[1];
+  assert.ok(probe && shellHtml.includes(`id="${probe}"`), `安卓认外壳用的 #${probe} 在 shell.html 里`);
+  assert.match(java, /"\?boot=1"/, '存过离线版的先开存着的那份');
+  // 一台手机记几台电脑：旧版只记一台的搬一次；配新电脑是加进去
+  assert.match(methodOf(java, /private void migrate\(/), /contains\("hosts"\)\) return/);
+  assert.match(methodOf(java, /private void savePair\(/), /putHost\(/);
+  assert.match(java, /setOnClickListener\(v -> chooseHost\(\)\)/, '连不上时能换到别的电脑');
+  for (const m of ['capabilities', 'callSync', 'call']) assert.match(java, new RegExp(`@JavascriptInterface public (?:String|void) ${m}\\(`));
+  for (const name of ['host.list', 'host.use', 'host.add', 'host.remove', 'host.rename', 'web.debugGet', 'web.debugSet']) assert.ok(java.includes(`"${name}"`), name);
+  assert.match(java, /addJavascriptInterface\([^;]*"CatboxAndroid"\)/);
+  assert.match(java, /window\.catboxBack/, '返回键交给页面');
+  assert.match(shellJs, /nativeSync\('ui\.setTheme'/);
+  assert.doesNotMatch(java, /setWebContentsDebuggingEnabled\(true\)/, '安卓正式包不能无条件打开 WebView 调试');
+  assert.match(java, /setWebContentsDebuggingEnabled\(webDebugOn\(\)\)/, '安卓 WebView 调试按设置开关控制');
+  assert.match(java, /getBoolean\("webview_debug", getPackageName\(\)\.endsWith\("\.test"\)\)/, '只有测试包默认开');
   assert.doesNotMatch(buildAndroidSh, /KEYSTORE_PASS:-[^}]|ks_pass="?[A-Za-z0-9]/, 'build-android.sh 不写死签名口令');
   assert.doesNotMatch(buildAndroidSh, /^javac[^\n]*\|\| true$/m, 'javac 出错不能被 || true 吞掉、照样打出空壳 APK');
   assert.doesNotMatch(buildAndroidSh, /--ks-pass\s+pass:|-storepass\s+[^:]/, '签名口令不经命令行明文传参');
   assert.match(buildAndroidSh, /CATBOX_ANDROID_KEYSTORE_PASS/, '支持环境变量传签名口令');
   assert.match(buildAndroidSh, /android-keystore\.pass/, '支持运行目录口令文件');
-  assert.match(androidJava, /makeBtn\(Saver\.t\("换电脑"[^\n]*, false\);\s*reset\.setOnClickListener\(v -> chooseHost\(\)\);/, '连不上时能换到别的电脑');
-  assert.match(shellHtml, /id="cols"/);
-  assert.match(shellHtml, /interactive-widget=resizes-content/);
-  assert.match(shellHtml, /id="toleft"[^>]*><svg/);
-  assert.match(shellHtml, /id="toright"[^>]*><svg/);
-  assert.match(shellJs, /· CatBox/);
-  assert.match(shellJs, /window\.catboxBack\s*=/);
-  assert.match(shellJs, /nativeSync\('ui\.setTheme'/);
-  assert.match(chatHtml, /id="viewer"/);
-  assert.match(chatHtml, /id="sure-no"[^>]*type="button"/);
-  assert.match(chatCss, /:root\[data-phone\] \.menu/);
-  assert.match(androidJava, /连接 CatBox 电脑/);
-  assert.match(androidJava, /addJavascriptInterface\(new Bridge\(\), "CatboxAndroid"\)/);
-  assert.match(androidJava, /window\.catboxBack/);
-  assert.match(androidStrings, /<string name="app">CatBox<\/string>/);
-  assert.match(appPkg, /"productName":\s*"CatBox"/);
-  assert.match(startMjs, /spawnAway\(\[path\.join\(plat, script\)\]/, '起服务要脱离启动它的进程（lib/os.mjs 的 spawnAway）');
-  assert.match(startMjs, /staleHolders/, '端口上目录挪走前的旧进程收掉再起');
+  assert.match(shellHtml, /interactive-widget=resizes-content/, '键盘弹出时页面跟着缩');
+  assert.match(chatHtml, /id="sure-no"[^>]*type="button"/, '回车不会点到「取消」');
+  assert.match(startMjs, /spawnAway\(/, '起服务要脱离启动它的进程（lib/os.mjs 的 spawnAway）');
+  assert.match(startMjs, /staleHolders\(/, '端口上目录挪走前的旧进程收掉再起');
 });
 
 test('单模板规则：requires 校验、limit 限数、childrenIn 与 dirs 自动建目录、{template}/{data} 展开', async () => {
@@ -467,6 +448,10 @@ test('猫窝：对话目录在 chats/猫窝（个人数据、下级对话），�
   const me = await tree.find('catbox');
   assert.equal(me.dir, nest);
   assert.deepEqual(me.tabs.map(t => t.url), ['/raw/catbox/tabs/x/index.html']);
+  // 在猫窝自己的对话里做出一页（记在 chat.json）：排在后面，平台自带的「设置」不被顶掉
+  await mkdir(path.join(nest, '.catbox'), { recursive: true });
+  await writeFile(path.join(nest, '.catbox', 'chat.json'), JSON.stringify({ id: 'catbox', tabs: [{ id: 'p', name: '预览', file: 'p.html' }] }));
+  assert.deepEqual((await tree.find('catbox')).tabs.map(t => t.name), ['设置', '预览']);
   assert.deepEqual((await tree.nodes()).filter(n => n.parent === 'catbox').map(n => n.id), ['catbox.launch'], '下级对话是 chats/猫窝 的直接子目录');
   // 指定外部目录建的下级：记在 chats/猫窝 的清单里，左栏看得到，归档时从那里拿掉，平台代码里的清单不动
   const before = await readFile(path.join(code, 'catbox.json'), 'utf8'), out = path.join(top, '外面的');
@@ -481,6 +466,20 @@ test('猫窝：对话目录在 chats/猫窝（个人数据、下级对话），�
   assert.equal((await files.inside('catbox', 'tabs/x/index.html', { fallback: true }))?.real, await realpath(path.join(code, 'tabs/x/index.html')), '系统页从代码目录找到');
   assert.equal((await files.inside('catbox', 'a.txt', { fallback: true }))?.real, await realpath(path.join(nest, 'a.txt')), '数据从对话目录找到');
   assert.equal(await files.inside('catbox', 'tabs/x/index.html'), null, '浏览文件只看对话目录');
+});
+
+test('在 chat.json 里加页：原来看得到的那几页一页不少（自己清单里的、上级清单里写的），加的接在后面', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-addtab-')), home = path.join(top, 'home'), up = path.join(top, '上级'), kid = path.join(up, '下级');
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  await mkdir(home, { recursive: true }); for (const d of [up, kid]) await mkdir(path.join(d, '.catbox'), { recursive: true });
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'up', dir: up }]));
+  await writeFile(path.join(up, 'catbox.json'), JSON.stringify({ name: '上级', tabs: [{ name: '总览', file: 'a.html' }], children: [{ id: 'kid', name: '下级', dir: '下级', tabs: [{ name: '进度', file: 'b.html' }] }] }));
+  const tree = createTree({ home, self: { id: 'catbox', dir: path.join(top, 'nest'), name: '猫窝' } }), names = async id => (await tree.find(id)).tabs.map(x => x.name);
+  assert.deepEqual([await names('up'), await names('up.kid')], [['总览'], ['进度']]);
+  await writeFile(path.join(up, '.catbox', 'chat.json'), JSON.stringify({ id: 'up', tabs: [{ name: '新页', file: 'n.html' }] }));
+  await writeFile(path.join(kid, '.catbox', 'chat.json'), JSON.stringify({ id: 'kid', tabs: [{ name: '新页', file: 'n.html' }] }));
+  tree.invalidate?.();
+  assert.deepEqual([await names('up'), await names('up.kid')], [['总览', '新页'], ['进度', '新页']]);
 });
 
 test('文件接口不给 runtime（只放行日志、上传附件、交接稿、浏览器截图）、signing/、.local、.env 和钥匙类文件，普通文件照给', async () => {

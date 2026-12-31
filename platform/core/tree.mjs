@@ -27,6 +27,8 @@ import { HIDDEN_KIDS, HIDDEN_ROOTS, mergeList, saveList, unclash } from './priva
 import { ensureChatAgents } from './chat-agents.mjs';
 import { moveToTrash, trashDir } from '../lib/trash.mjs';
 import { requiresOf } from './skills.mjs';
+import { slug } from '../lib/slug.mjs';
+import { tabIdOk } from './template-check.mjs';
 
 const PART = /^[\p{L}\p{N}_-]{1,60}$/u;
 // 左栏图标动法（iconMotion）：不写 = wobble；写预设名（wobble / bounce / tilt / none）；或分层 { layers: [{ src }, { src, motion, origin?, clip? }] }
@@ -51,11 +53,21 @@ export function normIconMotion(raw, resolve = s => s) {
   return layers.length >= 2 && layers.some(l => l.motion) ? { layers } : '';
 }
 
-export const idOk = id => typeof id === 'string' && id.length <= 200 && id.split('.').every(p => PART.test(p));
+const ID_MAX = 200;
+// 编号会拿去当文件名：Mac、Windows 的盘默认不分大小写，只差大小写的也算重名
+export const sameId = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+export const idOk = id => typeof id === 'string' && id.length <= ID_MAX && id.split('.').every(p => PART.test(p));
+// 重名就往后编号：主干先截短，给后缀留位子（一截最长 60，整个编号最长 ID_MAX），编出来的照样合规、打得开
+const PART_MAX = 60;
+const clip = (s, n) => [...s].reduce((a, c) => (a.length + c.length > n ? a : a + c), '');
+function numbered(base, taken, max = PART_MAX) {
+  if (base.length <= max && !taken(base)) return base;
+  for (let i = 2; ; i++) { const tail = `-${i}`, id = clip(base, max - tail.length).replace(/-+$/, '') + tail; if (!taken(id)) return id; }
+}
 const untilde = d => (d === '~' || d.startsWith('~/') || d.startsWith('~\\') ? path.join(homedir(), d.slice(1)) : d);
 const isDir = d => stat(d).then(i => i.isDirectory(), () => false);
 const normList = v => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? [v] : [])).map(s => String(s || '').trim()).filter(Boolean);
-export const slug = name => String(name).trim().replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+export { slug };
 
 const runList = (command, cwd) => new Promise(resolve => execShell(command, { cwd, timeout: 10000, maxBuffer: 4 << 20 }, (e, out) => { try { const j = JSON.parse(out); resolve(Array.isArray(j) ? j : []); } catch { resolve(null); } }));
 
@@ -139,6 +151,8 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     if (!reported.has(dir)) { reported.add(dir); try { onBroken?.({ dir, file: chatFile(dir), why: why || '不是一个对象' }); } catch {} }
     return { broken: true };
   };
+  let nodesJob = null;
+  const invalidateNodes = () => { nodesJob = null; };
   const save = (file, value) => writeJson(file, value, { pretty: true, mode: 0o644 });
   async function writeChat(dir, patch) {
     const cur = await chatOf(dir, { strict: true });
@@ -148,6 +162,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     for (const [k, v] of Object.entries(next)) if (v === undefined || (v === false && k !== 'location') || v === '') delete next[k];
     await mkdir(path.join(dir, '.catbox'), { recursive: true });
     await save(chatFile(dir), next);
+    invalidateNodes();
     if (patch.uid) await noteOne(dir, patch.uid).catch(e => console.error(`uid 对照表没记上：${e.message}`));
     return next;
   }
@@ -180,6 +195,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
       if (isHiddenDir(dir) || (was.has(r.id) && (!meta || meta.broken))) secret.add(r);
     }
     await saveList({ list, isSecret: r => secret.has(r), secretWas, writeOpen: l => writeJson(rootsFile, l), writeSecret: l => writeJson(hiddenRootsFile, l) });
+    invalidateNodes();
   }
   // 老数据：无痕的还记在 roots.json 里，搬过去。没有要搬的不写
   const settleRoots = () => withRoots(async () => {
@@ -313,7 +329,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     // 猫窝的清单（catbox.json）跟着平台代码走，个人数据目录在 chats/ 下：self.manifest 指着它；用户在猫窝下面建的下级记在个人目录那份里
     const selfManifest = id === self.id && self.manifest;
     const own = sameDir ? {} : selfManifest ? await readJson(self.manifest, {}) : await read(dir), file = selfManifest ? self.manifest : manifestOf(dir);
-    // 清单里写的是默认端口；这一套换了端口（试用版、另起的一套）就照实际的报，「后台」看的才是自己这一套
+    // 清单里写的是默认端口；这一套换了端口（试用版、另起的一套）就照实际的报，「资源」看的才是自己这一套
     if (selfManifest && self.ports && Array.isArray(own.services)) own.services = own.services.map(s => ({ ...s, port: self.ports[s.port] || s.port }));
     const missing = !base.auto && !(await isDir(dir));
     const chatMeta = missing ? null : await chatOf(dir);
@@ -326,7 +342,9 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
       const key = `${dir}\n${templateId}`;
       if (!reported.has(key)) { reported.add(key); try { onNoTemplate?.({ id, dir, template: templateId, name: chatMeta?.name || path.basename(dir) }); } catch {} }
     }
-    const m = { ...tplBase, ...base, ...own, ...(chatMeta?.name ? { name: chatMeta.name } : {}), ...(typeof chatMeta?.icon === 'string' && chatMeta.icon.trim() ? { icon: chatMeta.icon.trim() } : {}), ...(chatMeta?.backup ? { backup: chatMeta.backup } : {}), ...(Array.isArray(chatMeta?.tabs) ? { tabs: [...(Array.isArray(tplBase.tabs) ? tplBase.tabs : []), ...chatMeta.tabs] } : {}) };
+    // chat.json 自己加的页接在后面：没加之前看得到的那几页（自己的清单、上级清单里写的、模板的）一页不少
+    const under = [own.tabs, base.tabs, tplBase.tabs].find(Array.isArray) || [];
+    const m = { ...tplBase, ...base, ...own, ...(chatMeta?.name ? { name: chatMeta.name } : {}), ...(typeof chatMeta?.icon === 'string' && chatMeta.icon.trim() ? { icon: chatMeta.icon.trim() } : {}), ...(chatMeta?.backup ? { backup: chatMeta.backup } : {}), ...(Array.isArray(chatMeta?.tabs) ? { tabs: [...under, ...chatMeta.tabs] } : {}) };
     const name = String(m.name || (id === self.id && self.name) || (missing && fallbackName) || (dir && !base.auto ? path.basename(dir) : '') || id.split('.').at(-1));   // 名字跟目录名一样时 chat.json 不写 name
     const fill = (u, tabId = '') => u
       .replace(/\{dir\}/g, encodeURIComponent(dir))
@@ -352,7 +370,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     const tabs = rawTabs
       .filter(u => u && u.name && (u.url || u.file))
       .map(u => {
-        const want = typeof u.id === 'string' && u.id.trim() ? u.id.trim() : (slug(u.name) || 'tab');
+        const want = tabIdOk(u.id) ? u.id.trim() : (slug(u.name) || 'tab');   // 编号会拼进 {data} 的路径，写得不对的不用
         let tid = want;
         for (let k = 2; usedTab.has(tid); k++) tid = `${want}-${k}`;
         usedTab.add(tid);
@@ -457,10 +475,10 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
         if (!t || t.unlisted) continue;
         let part = PART.test(t.id || '') ? t.id : slug(e.name);
         if (!part) continue;
-        const clash = kids.find(k => k.c.id === part);
+        const clash = kids.find(k => sameId(k.c.id, part));
         if (clash) {
-          // 同一层两段编号一样（在访达里拷贝了对话文件夹，chat.json 跟着拷过去了）：上回就是这个编号的那段留着，另一段换个新编号写回它自己的 chat.json，两段都挂着、各是各的
-          const taken = new Set(kids.map(k => k.c.id)), fresh = d => { const b = slug(path.basename(d)) || 'chat'; let f = b, n = 1; while (taken.has(f)) f = `${b}-${++n}`; return f; };
+          // 同一层两段编号一样、或只差大小写（在访达里拷贝了对话文件夹，chat.json 跟着拷过去了）：上回就是这个编号的那段留着，另一段换个新编号写回它自己的 chat.json，两段都挂着、各是各的
+          const fresh = d => numbered(slug(path.basename(d)) || 'chat', f => kids.some(k => sameId(k.c.id, f)));
           if (clash.fromChat && known.get(`${id}.${part}`) === cdir) {
             const other = fresh(clash.dir);
             await writeChat(clash.dir, { id: other }).catch(() => {});
@@ -486,7 +504,8 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
   // 上回列出来的各段在哪个目录（编号撞了时认哪段是原来的）
   let known = new Map();
   let kidBook = {};
-  async function nodes() {
+  // 同一时刻并发进来的多次 nodes() 共享同一次扫盘，避免高并发/轮询叠加把磁盘打满；写操作时立即清掉 nodesJob，保证写后首次读必重扫
+  async function scanNodes() {
     const out = [], rs = await roots();
     kidBook = await kidsOf().catch(() => ({}));
     await readUids();
@@ -497,6 +516,12 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     const first = new Map();
     for (const n of out) if (n.uid) { const x = first.get(n.uid); if (!x) { first.set(n.uid, n); continue; } const mine = owner(n.uid, n, x); delete (mine === n ? x : n).uid; first.set(n.uid, mine); }
     return out;
+  }
+  function nodes() {
+    if (!nodesJob) {
+      const job = nodesJob = scanNodes().finally(() => { if (nodesJob === job) nodesJob = null; });
+    }
+    return nodesJob;
   }
   // —— uid 对照表（运行目录 uids.json：{ uid: 目录 }）：chat.json 坏了照它认回来，不发新的；两个目录带着同一个 uid 时认得出哪个是原来的 ——
   let uidDirs = {};
@@ -531,7 +556,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
   }
   // 刚发了 uid 的一段：只记它，不为这个重扫一遍
   async function noteOne(dir, uid) { if (!uidsFile) return; await readUids(); const at = storeRoot(path.resolve(dir)); if (uidDirs[uid] === at) return; await writeJson(uidsFile, { ...uidDirs, [uid]: at }); await loadUids(); }
-  const noted = fn => async (...a) => { const got = await fn(...a); await noteUids().catch(e => console.error(`uid 对照表没记上：${e.message}`)); return got; };
+  const noted = fn => async (...a) => { const got = await fn(...a); invalidateNodes(); await noteUids().catch(e => console.error(`uid 对照表没记上：${e.message}`)); return got; };
   const find = async id => (idOk(id) ? (await nodes()).find(n => n.id === id) || null : null);
   async function trail(id) { const all = await nodes(), out = []; for (let n = all.find(x => x.id === id); n; n = all.find(x => x.id === n.parent)) out.unshift(n); return out; }
 
@@ -543,10 +568,13 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     name = cleanName(name);
     if (!name) throw new Error('名字不能空');
     const tplId = String(template || '').trim();
-    const part = PART.test(want) ? want : (slug(name) || `chat-${randomUUID().slice(0, 6)}`);
     const all = await nodes();
     const p = parent ? all.find(n => n.id === parent) : null;
     if (parent && !p) throw new Error('没有这个上级对话');
+    // 编号一级一级接起来，总长有限：上级的已经很长时，这一截短一点（留几位给重名时的编号）
+    const room = Math.min(PART_MAX, ID_MAX - (parent ? parent.length + 1 : 0));
+    if (room < 8) throw new Error('层数太深了，不能再往下加');
+    const part = clip(PART.test(want) ? want : slug(name), room).replace(/-+$/, '') || `chat-${randomUUID().slice(0, 6)}`.slice(0, room);
     // 网络路径连 stat 都不做
     if (strayNetPath(dir, [chatsDir, ...all.map(n => n.dir)])) throw new Error('这个目录不能用');
     if (p && p.depth >= 8) throw new Error('层数太深了，不能再往下加');
@@ -584,7 +612,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
       await readRoots();
       const rs = await roots();
       if (all.some(n => n.dir && path.resolve(n.dir) === real)) throw new Error('这个目录已经是一段对话了，换个名字或目录');
-      let id = part; for (let i = 2; rs.some(r => r.id === id); i++) id = `${part}-${i}`;
+      const id = numbered(part, x => rs.some(r => sameId(r.id, x)), room);
       await mkdir(real, { recursive: true });
       await mkdir(path.join(real, '.catbox'), { recursive: true });
       await ensureChatAgents(real, chatsDir, name, { skipRoot: baseRoot });
@@ -604,7 +632,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
       });
       return id;
     }
-    let id = part; for (let i = 2; all.some(n => n.id === `${parent}.${id}`); i++) id = `${part}-${i}`;
+    const id = numbered(part, x => all.some(n => sameId(n.id, `${parent}.${x}`)), room);
     const useChildrenIn = !plain && p.childrenIn && (p.suggests.length ? p.suggests.includes(tplId) : true);
     // 目录名：斜杠冒号换成 -，去掉开头的点、空格和连字符；那里已经是一段对话了就往后编号，不跟它共用一个目录
     let real = dir ? resolveAddDir(p.dir, dir) : '';
@@ -753,6 +781,16 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     return done(to);
   }
 
+  // 这个目录里一个文件都没有：只有空目录和 Agent 技能的软链
+  async function isShell(dir, inSkills = false) {
+    const list = await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (!list) return false;
+    for (const e of list) {
+      if (e.isSymbolicLink() ? !inSkills : !e.isDirectory() || !await isShell(path.join(dir, e.name), inSkills || e.name === 'skills')) return false;
+    }
+    return true;
+  }
+  async function makeDir(id) { const n = await find(id); if (!n) return false; await mkdir(n.dir, { recursive: true }); return true; }
   async function restore({ id = '', trashed = '', from = '', undo = null } = {}) {
     // 只能有几份的模板（如直播）：归档以后又新建了一个，再恢复旧的就超了，两个抢同一个服务端口
     if (trashed && id && skills?.templateManifest) {
@@ -781,6 +819,8 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
       relist = async () => { await saveManifest(undo.file, m); dropList(path.dirname(undo.file)); };
     }
     if (trashed) {
+      // 原处只剩空架子（一个文件都没有，至多几个技能的链接）的不算占着，收掉再放
+      if (await isShell(from)) await rm(from, { recursive: true, force: true });
       if (await stat(from).then(() => true, () => false)) throw new Error('原来的位置已经有同名的目录了');
       if (!(await isDir(trashed))) throw new Error('归档里的目录已经不在了');
       await mkdir(path.dirname(from), { recursive: true });
@@ -891,12 +931,10 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     // 情形 B：跨父级改变从属关系
     const basePart = id.includes('.') ? id.slice(id.lastIndexOf('.') + 1) : id;
     const targetSibs = all.filter(x => x.parent === targetParent);
-    let part = basePart;
-    for (let i = 2; targetSibs.some(x => x.id === (targetParent ? `${targetParent}.${part}` : part)) || (!targetParent && part === self.id); i++) {
-      part = `${basePart}-${i}`;
-    }
+    const part = numbered(basePart, p => targetSibs.some(x => sameId(x.id, targetParent ? `${targetParent}.${p}` : p)) || (!targetParent && sameId(p, self.id)));
     const newId = targetParent ? `${targetParent}.${part}` : part;
     const idMap = Object.fromEntries(subNodes.map(x => [x.id, newId + x.id.slice(id.length)]));
+    if (Object.values(idMap).some(x => x.length > ID_MAX)) throw new Error('层数太深了，放不下');
 
     const oldParentNode = n.parent ? all.find(x => x.id === n.parent) : null;
     const subIds = new Set(subNodes.map(x => x.id));
@@ -924,12 +962,13 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     for (const f of touched) before.set(f, await readFile(f).catch(e => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }));
     let nextDir = n.dir;
     try { return await moveSteps(); } catch (e) {
-      if (nextDir !== n.dir) await renameRetry(nextDir, n.dir);
+      if (nextDir !== n.dir) await renameRetry(nextDir, n.dir).catch(err => console.error(`移动没成，目录没移回：${err.message}`));
       for (const [f, raw] of before) {
         if (raw == null) await rm(f, { force: true }).catch(() => {});
         else await writeFile(f, raw).catch(err => console.error(`移动没成，${f} 没还原：${err.message}`));
       }
       for (const x of [p, oldParentNode]) if (x) dropList(x.dir);
+      invalidateNodes();
       throw e;
     }
 
@@ -1039,7 +1078,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
   const inLine = fn => (...a) => { const run = line.catch(() => {}).then(() => fn(...a)); line = run; return run; };
   const queuedUid = inLine(giveUid);
   return {
-    nodes, find, trail, add: inLine(add), remove: inLine(remove), restore: inLine(noted(restore)), rename: inLine(noted(renameNode)), setLocation: inLine(setLocation), move: inLine(noted(moveNode)), uidFor, settleUids: inLine(settleUids), dropUids: inLine(dropUids),
+    nodes, find, trail, add: inLine(add), makeDir: inLine(makeDir), remove: inLine(remove), restore: inLine(noted(restore)), rename: inLine(noted(renameNode)), setLocation: inLine(setLocation), move: inLine(noted(moveNode)), uidFor, settleUids: inLine(settleUids), dropUids: inLine(dropUids),
     writeChat, chatOf, dirFate,
     roots, rootsFile, settleRoots: inLine(async () => { await settleRoots(); await settleKids(); }),
   };

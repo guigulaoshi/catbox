@@ -21,7 +21,7 @@ test('对话页：样式表没到时、打开对话时都是转圈，不写字',
   try {
     await page.goto(`${srv.base}/term/chat?id=demo`, { waitUntil: 'commit' });
     await page.waitForSelector('#boot');
-    await page.waitForFunction(() => getComputedStyle(document.getElementById('boot'), '::before').backgroundImage.includes('loading.svg'));
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('boot')).backgroundImage.includes('loading.svg'));
     assert.equal(await page.evaluate(() => document.querySelectorAll('#boot i').length), 0, '没有三个跳动圆点');
     css.open();
     await page.waitForFunction(() => document.documentElement.classList.contains('booted'));
@@ -114,7 +114,7 @@ test('对话页：空对话有未发草稿时，服务持续 502 不遮盖草稿
     streamRes?.end();
     // 等第一次 502 返回：瞬断阶段不盖全屏遮罩，也不立刻闪出顶部重连提示
     await page.waitForFunction(() => document.getElementById('cover').hidden && document.getElementById('text').value === '这段没发出去的草稿不能被遮住');
-    while (open502 < 1) await page.waitForTimeout(50);
+    for (const end = Date.now() + 20000; open502 < 1;) { assert.ok(Date.now() < end, '断了以后没再去接'); await page.waitForTimeout(50); }
     assert.deepEqual(await page.evaluate(() => ({ coverHidden: document.getElementById('cover').hidden, barHidden: document.getElementById('reconnbar').hidden, draft: document.getElementById('text').value })), { coverHidden: true, barHidden: true, draft: '这段没发出去的草稿不能被遮住' }, '刚断连 502 时不盖遮罩且瞬断不闪提示条');
     // 持续断连超过 3 秒：顶部出现温和重连提示，草稿与输入框依然未被遮盖且可编辑
     await page.waitForFunction(() => !document.getElementById('reconnbar').hidden, null, { timeout: 6000 });

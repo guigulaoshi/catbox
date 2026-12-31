@@ -5,6 +5,7 @@
 #   scripts/build-android.sh --staging <设备号>    打成单独的「猫窝测试」App 装到指定设备/模拟器，经 adb reverse 连这份工作树的试用版；正式 App 不动
 #   scripts/build-android.sh --staging-off <设备号> 从那台设备上卸掉「猫窝测试」
 # 不用 Gradle：aapt2 + javac + d8 + zipalign + apksigner，几秒打完。
+[[ " $* " == *" --help "* || " $* " == *" -h "* ]] && { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0; }
 set -euo pipefail
 here="${0:A:h}"; repo="${here:h}"; src="$repo/android"
 sdk="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"

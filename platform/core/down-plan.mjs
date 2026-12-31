@@ -5,6 +5,7 @@ import { readdir, readFile, realpath } from 'node:fs/promises';
 import { rowsCheck, sameProc } from './proc-id.mjs';
 import { writeJson } from '../lib/agent/jsonfile.mjs';
 import { svcMap } from './svc-ports.mjs';
+import { alive as isAlive, ancestors, descendants, killTree, portPids, processRows, sideGroups, treeAlive } from '../lib/os.mjs';
 import path from 'node:path';
 
 const readJson = async (file, fallback) => { try { return JSON.parse(await readFile(file, 'utf8')); } catch { return fallback; } };
@@ -17,6 +18,26 @@ export async function servicePorts({ home, templatesDir }) {
     for (const s of Array.isArray(t?.services) ? t.services : []) if (Number(s?.port) > 0) { const at = svcMap(Number(s.port)); if (!at.why) ports.add(at.port); }
   }
   return [...ports];
+}
+
+// 收工这一轮收进程：进程表共用一份，收过进程再重新拿（Windows 上拿一次要起一个 PowerShell，忙的时候一次就要好几秒）。
+// 连同下面的子进程先 SIGTERM，等一会儿还在的 SIGKILL；自己和一路上级（start.sh、外壳）不收。reap 回收了几个
+export function createReaper({ read = processRows, alive = isAlive, kill = killTree, sleep = ms => new Promise(r => setTimeout(r, ms)), self = process.pid } = {}) {
+  let table = null, keep = null;
+  const rows = () => (table ||= read());
+  async function reap(pids) {
+    keep ||= new Set([self, ...ancestors(await rows(), self)]);
+    const now = await rows(), all = new Set();
+    for (const p of pids) if (Number(p) > 1) for (const k of [Number(p), ...descendants(now, Number(p))]) if (!keep.has(k)) all.add(k);
+    const list = [...all].filter(alive);
+    if (!list.length) return 0;
+    for (const p of list) kill(p, 'SIGTERM');
+    for (let i = 0; i < 40 && list.some(alive); i++) await sleep(150);
+    for (const p of list) if (alive(p)) kill(p, 'SIGKILL');
+    table = null;
+    return list.length;
+  }
+  return { rows, reap };
 }
 
 // 登记文件（procs.json / runs.json）里还对得上的进程号：进程号被系统复用给了别的程序的不收
@@ -51,10 +72,20 @@ export async function askChatQuit({ home, port, waitMs = 8000, isUp }) {
   let info = null;
   try { info = JSON.parse(await readFile(path.join(home, 'run', 'term.json'), 'utf8')); } catch { return false; }
   if (!info?.token || Number(info.port) !== Number(port)) return false;
+  // 它底下 Agent 正在跑的命令各有各的进程组：先记下来。老版本退的时候不收它们，等它一走就认不出是谁的了，命令接着跑、续跑时又来一遍
+  const sides = [...sideGroups(await portPids(port).catch(() => [])).values()].flat();
   const r = await fetch(`http://127.0.0.1:${port}/api/quit`, { method: 'POST', headers: { Authorization: `Bearer ${info.token}` }, signal: AbortSignal.timeout(3000) }).catch(() => null);
   if (!r?.ok) return false;
-  for (const t0 = Date.now(); Date.now() - t0 < waitMs;) { if (!await isUp(port)) return true; await new Promise(res => setTimeout(res, 150)); }
+  for (const t0 = Date.now(); Date.now() - t0 < waitMs;) { if (!await isUp(port)) { await endGroups(sides); return true; } await new Promise(res => setTimeout(res, 150)); }
   return false;
+}
+async function endGroups(groups) {
+  const left = () => groups.filter(g => treeAlive(g));
+  for (const t0 = Date.now(); left().length && Date.now() - t0 < 1500;) await new Promise(res => setTimeout(res, 100));   // 新版自己会收，等它一下
+  for (const sig of ['SIGTERM', 'SIGKILL']) {
+    for (const g of left()) killTree(g, sig);
+    for (const t0 = Date.now(); left().length && Date.now() - t0 < 2000;) await new Promise(res => setTimeout(res, 100));
+  }
 }
 
 // 这一套自己的目录：CatBox 根目录，加 templates/ 下每个模板的真实位置（装在别处、软链进来的，比如 CupCat）

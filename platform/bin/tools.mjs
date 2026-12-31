@@ -6,6 +6,7 @@
 //                                               几百兆以上的先问用户（退出码 3），用户同意了加 --yes 再跑
 //   node platform/bin/tools.mjs install <编号>   等于 ensure --yes
 // 装好后通知正在跑的 CatBox 刷新「开发 › 依赖」和等着工具的页面。
+import '../lib/help.mjs';
 import { createTools, ASK_MB } from '../core/tools.mjs';
 import { defaultTools } from '../server.mjs';
 import { testHome } from '../core/dev.mjs';
@@ -13,10 +14,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const [cmd = 'list', ...rest] = process.argv.slice(2);
-if (cmd === '--help' || cmd === '-h') {
-  console.log('用法：node platform/bin/tools.mjs [list | check <编号…> | ensure <编号> [--yes] | install <编号>]');
-  process.exit(0);
-}
 if (!['list', 'check', 'ensure', 'install'].includes(cmd)) {
   console.error('用法：node platform/bin/tools.mjs [list | check <编号…> | ensure <编号> [--yes] | install <编号>]');
   process.exit(2);

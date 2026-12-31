@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { methodOf } from './_java.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -210,7 +211,7 @@ test('全屏避让挖孔区：外壳把安全区发给全屏的那一页，转�
 test('安卓壳方向：手机平时锁定竖屏、平板不锁，进全屏自由转向、退全屏还原', async () => {
   const src = await readFile(path.join(plat, 'android', 'src', 'local', 'catbox', 'workbench', 'MainActivity.java'), 'utf8');
   assert.match(src, /smallestScreenWidthDp\s*>=\s*600[\s\S]*SCREEN_ORIENTATION_UNSPECIFIED[\s\S]*SCREEN_ORIENTATION_PORTRAIT/);
-  assert.match(src, /onCreate\([^)]*\)[\s\S]{0,200}setRequestedOrientation\(defaultOrientation\(\)\)/);
+  assert.match(methodOf(src, /void onCreate\(/).split('setContentView(')[0], /setRequestedOrientation\(defaultOrientation\(\)\)/, '画出来之前就定好方向');
   // 铺进挖孔区要带 LAYOUT_FULLSCREEN；退出后网页的安全区要明确归零，不然留双倍空白
   assert.match(src, /FULL_FLAGS = [^;]*SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN/);
   assert.match(src, /if \(!on && web != null\)[^\n]*dispatchApplyWindowInsets\(/);

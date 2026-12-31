@@ -81,29 +81,11 @@ test('移动端本机服务反代（/svc/<port>）：端口白名单、HTML 路�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
-test('手机端统一布局与 Token Meter 前端契约：顶部三主 Tab + 底部功能 UI Tab 栏 + 令牌汇总', async () => {
-  const [shellHtml, shellCss, shellJs, chatHtml, chatJs] = await Promise.all([
-    readFile(path.join(platRoot, 'web/shell.html'), 'utf8'),
-    readFile(path.join(platRoot, 'web/shell.css'), 'utf8'),
-    readFile(path.join(platRoot, 'web/shell.js'), 'utf8'),
-    readFile(path.join(platRoot, 'lib/agent/chat.html'), 'utf8'),
-    readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8'),
-  ]);
-  assert.match(shellHtml, /id="mtop"/, '外壳应包含手机顶部三主 Tab 栏');
-  assert.equal(/mtop-ico|mtop-add/.test(shellHtml), false, '手机顶栏不应放多余的左侧 logo 或右侧加号');
-  assert.match(shellHtml, /id="mtop-refresh"/, '手机顶栏右上角应包含极简刷新按钮');
-  assert.match(shellHtml, /data-pane="left"[\s\S]*data-pane="mid"[\s\S]*data-pane="right"/, '顶部三主 Tab 应依次为项目/对话/界面');
-  assert.equal(/id="tokbar"/.test(shellHtml), false, '左栏不应堆叠 Token 汇总栏，应统一收进设置页');
-  assert.match(shellCss, /\.right\s*>\s*#tabs\s*\{[^}]*order:\s*2/, '手机端功能 UI 页签应统一固定在底部 Tab 栏');
-  assert.match(shellJs, /function tabIconSvg\(/, '底部功能 UI 页签应带统一图标');
-  assert.match(shellJs, /setMtopPane\s*=/, '顶部三主 Tab 应与左右滑动双向同步');
-  assert.match(shellJs, /d\?\.catbox === 'swipe'/, '外壳应响应对话与界面 iframe 穿透上来的左右滑动手势');
-  assert.match(shellJs, /key:\s*'dev',\s*name:\s*'开发'/, '平台与项目设置侧边栏均应包含「开发」（代码、后台、数据库、日志、依赖）');
-  assert.doesNotMatch(shellJs, /key: 'procs'/, '「后台」在「开发」里，「系统」菜单不再单列');
-  assert.match(shellJs, /const isRemoteHost = .*window\.CatboxAndroid/, '安卓壳经 127.0.0.1（adb reverse）连本机时也应走 /svc/ 同源反代');
-  assert.match(chatJs, /catbox:\s*'swipe'/, '对话页 iframe 应把左右滑动手势传给外壳切换三栏');
-  assert.match(chatJs, /isMobileUa[\s\S]*isNarrowTop/, '对话页应自检测手机 UA 与顶层窄视口，不依赖一次性 phone=1 参数');
-  assert.equal(/id="tokmeter"/.test(chatHtml), false, '对话底栏不应放 Token 数字，统一收进设置 › Token');
+// 手机布局、页签过滤这些照行为测（ui-tab-reload、ui-mobile-shell、ui-fullscreen）；这里只守住跑不到的两处
+test('外壳：安卓壳经 127.0.0.1 连本机时也走 /svc/ 反代；「系统」里有开发页', async () => {
+  const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
+  assert.match(shellJs, /const isRemoteHost = .*window\.CatboxAndroid/);
+  assert.match(shellJs, /\{ key: 'dev',[^}]*tabs\/dev\/index\.html/);
 });
 test('设备配对去重与在线状态（devices.mjs）：同设备重配对原地替换不堆积，超 15 分钟自动置为非在线', async () => {
   const { createDevices } = await import('../lib/devices.mjs');
@@ -169,7 +151,7 @@ test('跨端已读状态同步（POST /api/talk/seen）：桌面端标已读后�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
-test('手机端页面过滤与深浅色同步：透传 ui.mobile:false，窄屏按声明隐藏，「系统」每一级都在，并主动同步 catboxTone', async () => {
+test('页签的 mobile: false 随 /api/tree 带给外壳', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-mobtab-'));
   const home = path.join(top, 'runtime');
   const templatesDir = path.join(top, 'templates');
@@ -197,10 +179,6 @@ test('手机端页面过滤与深浅色同步：透传 ui.mobile:false，窄屏�
     const media = tr.nodes.find(n => n.id === 'media');
     assert.equal(media?.tabs?.find(u => u.name === '直播')?.mobile, false, '应透传 tab 项的 mobile: false');
     assert.equal(media?.tabs?.find(u => u.name === '数据')?.mobile, undefined);
-    const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
-    assert.match(shellJs, /u\.mobile !== false/, '手机端 tabsOf 应过滤 mobile: false 的页签');
-    assert.doesNotMatch(shellJs, /mobileSettings/, '「系统」每一级都有，手机上也不隐藏');
-    assert.match(shellJs, /function syncFrameTone\(/, '外壳应主动同步深浅色给同源子框');
   } finally {
     await new Promise(r => box.server.close(r));
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

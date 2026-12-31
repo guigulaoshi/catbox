@@ -108,7 +108,7 @@
     };
     async function load() {
       const no = ++asked;
-      if (!cards.length && !root.childElementCount) root.append(el('div', 'card-wait cb-loading'));
+      if (!cards.length && !root.childElementCount) root.append(el('div', 'card-wait cb-loading cb-page'));
       try {
         const got = await ask('GET');
         if (no !== asked || saving) return;   // 读的时候又改了：以改的为准

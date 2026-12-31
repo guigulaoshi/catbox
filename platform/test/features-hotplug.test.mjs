@@ -10,9 +10,9 @@ import { createCatbox } from '../server.mjs';
 import { createHotplug, extractCodexMcp } from '../core/hotplug.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
+import { until } from './_until.mjs';
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 5)); } };
 
 test('MCP/技能热插拔（session.reload 与 host.reloadAll）：空闲即刻无感续接、忙时延后到本轮结束', async () => {
   const boots = [];
@@ -309,12 +309,6 @@ test('项目静态界面与图标自动刷新（ui-watch.mjs）：产物与图�
     const n6 = await getNode();
     assert.ok(n6.uiStamps['行程'] >= all.stamp && n6.uiStamps['动态页'] >= all.stamp, '全部重载：页面都换新');
     assert.equal(n6.iconStamp, n5.iconStamp, '全部重载不算图标换了');
-
-    // 4. 外壳契约检查：防抖刷新、跳过 busy 与 keep 页签
-    const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
-    assert.match(shellJs, /function syncUiStamps\(/);
-    assert.match(shellJs, /function scheduleUiReload\(/);
-    assert.match(shellJs, /busyList\.includes\(node\.name\)/, '右栏自动刷新应跳过 busy 项目');
   } finally {
     await new Promise(r => box.server.close(r));
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

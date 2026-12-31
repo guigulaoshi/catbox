@@ -8,12 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { createTree } from '../core/tree.mjs';
 import { createChats as createTalks } from '../core/chats.mjs';
 import { createRelay } from '../core/relay.mjs';
-import { createDev } from '../core/dev.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { createAgents } from '../lib/agent/agents.mjs';
+import { until } from './_until.mjs';
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 10)); } };
 
 test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、同步等回复、异步回传与防循环保护', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-relay-'));
@@ -92,16 +91,12 @@ test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、�
     const note = await talks.notes('catbox');
     assert.match(note, /\/api\/chat\/send/);
     assert.match(note, /\/api\/chat\/read/);
-    assert.match(note, /派发成功后结束本轮/);
-    assert.match(note, /安全与协作底线/);
-    assert.match(note, /catbox-issue/);
-    // 反馈的先后：能在本地修的先修，没修好不附；三种情况直接附
-    assert.match(note, /先在本地修，修好了再反馈/);
-    assert.match(note, /没修好以前只说问题和进展，不附反馈块/);
-    assert.match(note, /没有仓库可改；试过了修不了；缺的是功能/);
-    // 设置里关了「提示提交问题」：先在本地修的规矩还在，只是不附反馈块
+    assert.match(note, /安全与协作底线/, '每段对话开场都带着安全底线');
+    assert.match(note, /派发成功后结束本轮/, '派出去就收工，不干等'); assert.match(note, /没修好以前[^。]*不附反馈块/, '没修好不附反馈块');
+    assert.match(note, /语言标 catbox-issue/, '默认叫它附反馈块');
+    // 设置里关了「提示提交问题」：不叫它附反馈块
     const quiet = await createTalks({ file: path.join(home, 'talks-quiet.json'), tree, agents, issueCard: async () => false }).notes('catbox');
-    assert.match(quiet, /先在本地修.*修根因，临时绕过不算修好/); assert.match(quiet, /不附 catbox-issue 反馈块/); assert.doesNotMatch(quiet, /语言标 catbox-issue/);
+    assert.doesNotMatch(quiet, /语言标 catbox-issue/);
     for (const f of ['AGENTS.md', 'platform/oss/root/AGENTS.md']) { const text = await readFile(new URL(`../../${f}`, import.meta.url), 'utf8').catch(() => null); if (text) assert.match(text, /CatBox 自身的问题先修再反馈/, f); }
     assert.match(note, /api\/schedules\/save/);
     assert.match(note, /kind: "triage"/);
@@ -145,7 +140,7 @@ test('跨 Session 原生通信（relay.mjs）：按名寻址、休眠只读、�
     state.get('media').phase = 'ask';
     await assert.rejects(() => relay.send({ from: 'catbox', to: 'media', text: 'hi' }), /等待用户确认|等用户确认/);
     state.get('media').phase = 'run';
-    await assert.rejects(() => relay.send({ from: 'catbox', to: 'media', text: 'hi' }), /正在忙/);
+    await assert.rejects(() => relay.send({ from: 'catbox', to: 'media', text: 'hi', wait: true }), /正在忙/, '要当场等结果的才说忙');
 
     // 6. 列表与派发历史
     const all = await relay.list();
@@ -187,60 +182,18 @@ test('跨对话读记录：对话没开着、运行目录里也没缓存（刚�
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 
-test('跨对话与待议讨论：本轮回复后紧接着进入下一条用户消息且处于 run 时，截断在本轮内不串取后续回复', async () => {
+test('跨对话：本轮回复后紧接着进入下一条用户消息且处于 run 时，截断在本轮内不串取后续回复', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-turn-slice-'));
-  const home = path.join(top, 'home'), nest = path.join(top, 'catbox'), media = path.join(top, 'media');
+  const home = path.join(top, 'home'), media = path.join(top, 'media');
   await mkdir(home, { recursive: true });
-  await mkdir(path.join(nest, '.catbox'), { recursive: true });
   await mkdir(path.join(media, '.catbox'), { recursive: true });
   await writeFile(path.join(media, '.catbox', 'chat.json'), JSON.stringify({ id: 'media', name: '自媒体' }));
   await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'media', dir: media }]));
-  await writeFile(path.join(nest, '.catbox', 'todos.json'), JSON.stringify({ items: [
-    { id: 't_orphan', kind: 'triage', status: 'todo', at: Date.now(), text: '四个孤儿目录要不要删？', options: [{ key: 'A', label: '删', rec: true }, { key: 'B', label: '留' }] },
-  ] }));
   const tree = createTree({ home, self: { id: 'catbox', dir: platRoot, name: '猫窝' } });
   const agents = createAgents({ store: { read: async () => ({}), write: async () => {} }, models: async () => ({}) });
   const talks = createTalks({ file: path.join(home, 'talks.json'), tree, agents });
 
-  // 1. 待议讨论：发完带 mark 的消息并拿到 JSON 拍板后，紧接着又进来另一条用户消息且会话仍在 run
-  let triageItems = [], sentTriage = false;
-  const devChat = {
-    async ensure() { return { ok: true, kind: 'chat' }; },
-    async term(api, opts = {}) {
-      if (api === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'catbox', phase: sentTriage ? 'run' : 'idle' }] }) };
-      if (api === 'agent/send') {
-        sentTriage = true;
-        const text = String(opts.body?.text || '');
-        triageItems = [
-          { k: 'me', text, at: 1, endAt: 3 },
-          { k: 'ai', at: 2, text: '已拍板。\n```json\n{"decided":true,"reply":"已拍板删除","todoText":"删除四个孤儿目录并查明成因"}\n```' },
-          { k: 'me', at: 4, text: '【执行待办（共 1 项）】另一条毫不相干的待办' },
-          { k: 'ai', at: 5, text: '已收到另一条无关待办，正在处理中' },
-        ];
-        return { ok: true, json: async () => ({ ok: true }) };
-      }
-      if (api === 'agent/snapshot') return { ok: true, json: async () => ({ items: triageItems }) };
-      return { ok: false, status: 404, json: async () => ({}) };
-    },
-  };
-  const dev = createDev({ home, selfDir: platRoot, catboxDir: nest, tree, chat: devChat, talks, triagePollMs: 10, triageWaitMaxMs: 2000 });
-  let replyStatus = 0;
-  await dev.handle({
-    req: { method: 'POST', headers: { 'x-catbox': '1' } },
-    url: new URL('http://127.0.0.1/api/dev/todos/reply'),
-    body: async () => ({ id: 'catbox', itemId: 't_orphan', target: 'catbox', text: '删除并查出成因' }),
-    send: s => { replyStatus = s; },
-  });
-  assert.equal(replyStatus, 200);
-  await until(async () => {
-    const data = JSON.parse(await readFile(path.join(nest, '.catbox', 'todos.json'), 'utf8'));
-    return data.items[0]?.kind !== 'triage';
-  }, '待议讨论应在下一轮无关消息进来时仍正确截取本轮 JSON 并转成待办', 2000);
-  const saved = JSON.parse(await readFile(path.join(nest, '.catbox', 'todos.json'), 'utf8')).items[0];
-  assert.equal(saved.text, '删除四个孤儿目录并查明成因');
-  assert.equal(saved.thread.at(-1).text, '已拍板删除');
-
-  // 2. 跨对话协作：对方回完本轮后立刻又收到下一条用户消息并处于 run，仍应截取本轮回复不串台
+  // 对方回完本轮后立刻又收到下一条用户消息并处于 run，仍应截取本轮回复不串台
   let mediaItems = [];
   const relayChat = {
     async ensure() { return { ok: true, kind: 'chat' }; },
@@ -289,7 +242,7 @@ async function liveChat(id) {
     },
   };
   // 又来看过两回（头一回可能是改之前就在路上的），还没收尾就是在接着等
-  const looked = async () => { const n = looks + 2; await until(() => looks >= n, '又来看过', 5000); };
+  const looked = async () => { const n = looks + 2; await until(() => looks >= n, '又来看过'); };
   return { s, chat, looked, emit: e => emit(e) };
 }
 const oneChat = async () => {
@@ -297,6 +250,49 @@ const oneChat = async () => {
   await mkdir(path.join(top, 'b', '.catbox'), { recursive: true });
   return { top, nodes, tree: { nodes: async () => nodes, find: async id => nodes.find(n => n.id === id) || null } };
 };
+
+test('跨对话接力：甲派乙、乙又派丙，等丙的结果回到乙、乙说完最后的结论才送回甲', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-chain-')), ids = ['a', 'b', 'c'], live = {};
+  const tree = { nodes: async () => ids.map(id => ({ id, name: id, dir: top })) };
+  for (const id of ids) live[id] = await liveChat(id);
+  const ok = body => ({ ok: true, status: 200, json: async () => body });
+  const chat = { ensure: async () => ({ ok: true, kind: 'chat' }), term: async (api, o = {}) => (api === 'sessions' ? ok({ sessions: ids.map(id => ({ id, phase: live[id].s.phase })) }) : live[o.id].chat.term(api, o)) };
+  const relay = createRelay({ home: top, tree, talks: { all: async () => ({}) }, chat, notify: () => {}, pollMs: 5 });
+  const heard = id => live[id].s.snapshot().items.filter(x => x.k === 'me').map(x => x.text), say = (id, text) => { live[id].emit({ t: 'ai', text, key: text }); live[id].emit({ t: 'turn', phase: 'done' }); };
+  try {
+    await relay.send({ from: 'a', to: 'b', text: '查一下' });
+    await relay.send({ from: 'b', to: 'c', text: '你去查' });
+    say('b', '已派给丙，等回传');
+    await live.b.looked(); await live.b.looked();
+    assert.equal(heard('a').length, 0, '「已派出去」不当结果送回去');
+    say('c', '查到了：42');
+    await until(() => heard('b').some(t => t.includes('查到了：42')), '丙的结果回到乙');
+    await live.b.looked(); assert.equal(heard('a').length, 0, '乙还没说完');
+    say('b', '结论是 42');
+    await until(() => heard('a').length === 1, '结论送回甲');
+    assert.match(heard('a')[0], /结论是 42/); assert.doesNotMatch(heard('a')[0], /等回传/);
+  } finally { relay.stopAll(); for (const id of ids) live[id].s.close(); await rm(top, { recursive: true, force: true }); }
+});
+
+test('跨对话接力：丙先做完、乙这一轮还没完，结果排在乙那里：照样等乙看完再说的结论，不拿「已经派出去了」当结果', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-chain-')), ids = ['a', 'b', 'c'], live = {}; let clock = Date.now();
+  const tree = { nodes: async () => ids.map(id => ({ id, name: id, dir: top })) };
+  for (const id of ids) live[id] = await liveChat(id);
+  const ok = body => ({ ok: true, status: 200, json: async () => body });
+  const chat = { ensure: async () => ({ ok: true, kind: 'chat' }), term: async (api, o = {}) => (api === 'sessions' ? ok({ sessions: ids.map(id => ({ id, phase: live[id].s.phase })) }) : live[o.id].chat.term(api, o)) };
+  const relay = createRelay({ home: top, tree, talks: { all: async () => ({}) }, chat, notify: () => {}, pollMs: 5, now: () => clock });
+  const mes = id => live[id].s.snapshot().items.filter(x => x.k === 'me');
+  try {
+    await relay.send({ from: 'a', to: 'b', text: '查一下' }); await relay.send({ from: 'b', to: 'c', text: '你去查' });
+    live.c.emit({ t: 'ai', text: '查到了：42', key: 'c' }); live.c.emit({ t: 'turn', phase: 'done' });
+    // 送回乙之前先等它空闲、等满一分钟才排在它那一轮后面。那段等什么时候开始不由测试定：每看一次拨一秒
+    await until(() => { clock += 1e3; return mes('b').some(x => x.queued && x.text.includes('42')); }, '丙的结果排在乙那里');
+    live.b.emit({ t: 'ai', text: '已派给丙，等回传', key: 'b1' }); live.b.emit({ t: 'turn', phase: 'done' });
+    await live.b.looked(); await live.b.looked(); assert.equal(mes('a').length, 0, '过渡话不当结果');
+    live.b.emit({ t: 'ai', text: '结论是 42', key: 'b2' }); live.b.emit({ t: 'turn', phase: 'done' });
+    await until(() => mes('a').length === 1, '结论送回甲'); assert.match(mes('a')[0].text, /结论是 42/);
+  } finally { relay.stopAll(); for (const id of ids) live[id].s.close(); await rm(top, { recursive: true, force: true }); }
+});
 
 test('跨对话：干到一半用户插一句，这一轮没完接着等；完了以后的下一轮不算进来', async () => {
   const { top, tree } = await oneChat(), c = await liveChat('b');
@@ -317,22 +313,39 @@ test('跨对话：干到一半用户插一句，这一轮没完接着等；完�
   } finally { relay.stopAll(); c.s.close(); await rm(top, { recursive: true, force: true }); }
 });
 
-test('待议讨论：想到一半用户插一句，等这一轮真完了才照最后那句定', async () => {
-  const { top, tree, nodes } = await oneChat(), c = await liveChat('b'), file = path.join(nodes[1].dir, '.catbox', 'todos.json');
-  await writeFile(file, JSON.stringify({ items: [{ id: 't1', kind: 'triage', status: 'todo', at: 1, text: '要不要删？', options: [{ key: 'A', label: '删' }, { key: 'B', label: '留' }] }] }));
-  const dev = createDev({ home: top, selfDir: platRoot, catboxDir: path.join(top, 'a'), tree, chat: c.chat, triagePollMs: 5, triageWaitMaxMs: 60000 });
-  const item = async () => JSON.parse(await readFile(file, 'utf8')).items[0];
+test('跨对话：对方被停下、出错，照实说没做完，不拿停之前的半截话当结果', async () => {
+  for (const [end, say] of [['stop', /被停下了，没做完；对方最后说到：我先跑这三条/], ['error', /额度|出错|boom/]]) {
+    const { top, tree } = await oneChat(), c = await liveChat('b');
+    const relay = createRelay({ home: top, tree, talks: { all: async () => ({}) }, chat: c.chat, notify: () => {}, pollMs: 5 });
+    try {
+      const sending = relay.send({ from: 'a', to: 'b', text: '干活', wait: true, timeoutSec: 60 });
+      await until(() => c.s.phase === 'run', '派进去了');
+      c.emit({ t: 'ai', text: '我先跑这三条', key: '1' });
+      if (end === 'stop') { c.s.interrupt(); c.emit({ t: 'turn', phase: 'done' }); } else c.emit({ t: 'turn', phase: 'error', error: 'boom' });
+      const got = await sending;
+      assert.deepEqual([got.ok, got.reply], [false, ''], end);
+      assert.match(got.error, say);
+    } finally { relay.stopAll(); c.s.close(); await rm(top, { recursive: true, force: true }); }
+  }
+});
+
+test('跨对话：对方干到一半对话服务重启（会话暂时没了），接着等，不当场报失败；一直没回来才算', async () => {
+  const { top, tree } = await oneChat(), c = await liveChat('b'); let away = false;
+  const term = async (api, o) => (away && api !== 'agent/send' ? (api === 'sessions' ? { ok: true, status: 200, json: async () => ({ sessions: [] }) } : { ok: false, status: 404, json: async () => ({}) }) : c.chat.term(api, o));
+  const mk = goneMs => createRelay({ home: top, tree, talks: { all: async () => ({}) }, chat: { ...c.chat, term }, notify: () => {}, pollMs: 5, goneMs });
+  const relay = mk(60e3), quick = mk(20);
   try {
-    const r = await dev.replyTriage({ id: 'b', itemId: 't1', text: '讲讲' });
-    assert.equal(r.pending, true);
-    c.emit({ t: 'ai', text: '我先查一下', key: '1' });
-    c.s.send('查仔细点');
-    await c.looked();
-    assert.equal((await item()).thread.length, 1, '半截话不写回去');
-    c.emit({ t: 'ai', text: '```json\n{"decided":true,"reply":"好","todoText":"删掉"}\n```', key: '2' });
-    c.emit({ t: 'turn', phase: 'done' });
-    c.s.send('别的事');
-    await until(async () => (await item()).kind !== 'triage', '转成待办', 5000);
-    assert.equal((await item()).text, '删掉');
-  } finally { c.s.close(); await rm(top, { recursive: true, force: true }); }
+    let got = null;
+    const sending = relay.send({ from: 'a', to: 'b', text: '干活', wait: true, timeoutSec: 60 }).then(r => { got = r; });
+    await until(() => c.s.phase === 'run', '派进去了');
+    c.emit({ t: 'ai', text: '我先看看', key: '1' });
+    away = true;
+    const lost = await quick.send({ from: 'a', to: 'b', text: '另一件', wait: true, timeoutSec: 60, force: true });
+    assert.equal(lost.ok, false, '等够了还没回来：照实说');
+    assert.equal(got, null, '还没等够：接着等');
+    away = false;
+    c.emit({ t: 'ai', text: '最后的结果', key: '2' }); c.emit({ t: 'turn', phase: 'done' });
+    await sending;
+    assert.deepEqual([got.ok, got.reply], [true, '最后的结果']);
+  } finally { relay.stopAll(); quick.stopAll(); c.s.close(); await rm(top, { recursive: true, force: true }); }
 });

@@ -22,11 +22,11 @@ test('开着模板的设置页：报它的端口在看；切走再切回，先�
     await page.click('#tabs [data-tkey="settings"]');
     await page.waitForSelector('iframe[name="cb:aa|ui:设置"]');
     await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
-    await until('报了设置页的端口', () => seen.includes(port));
+    await until(() => seen.includes(port), '报了设置页的端口');
     await page.click('#tabs [data-tkey="ui:页"]');
     woke.length = 0;
     await page.click('#tabs [data-tkey="settings"]');
-    await until('切回来叫醒设置页的服务', () => woke.some(u => new URL(u).port === String(port)));
+    await until(() => woke.some(u => new URL(u).port === String(port)), '切回来叫醒设置页的服务');
   } finally { await page.close(); svc.closeAllConnections(); svc.close(); await b.close(); }
 });
 
@@ -36,9 +36,9 @@ test('系统切到深色：告诉安卓壳换状态栏', ui, async () => {
     await ctx.addInitScript(() => { if (window.top !== window) return; window.__calls = []; window.CatboxAndroid = { capabilities: () => JSON.stringify({ version: 2, keyed: true, methods: ['ui.setTheme'] }), callSync: (m, p) => { window.__calls.push([m, p]); return '{"ok":true,"data":true}'; }, call: () => {} }; });
     const page = await ctx.newPage(); await page.goto(b.base);
     const calls = () => page.evaluate(() => window.__calls.filter(x => x[0] === 'ui.setTheme').map(x => JSON.parse(x[1]).mode));
-    await until('起好时说过一次', async () => (await calls()).length);
+    await until(async () => (await calls()).length, '起好时说过一次');
     await page.evaluate(() => { window.__calls.length = 0; });
     await page.emulateMedia({ colorScheme: 'dark' });
-    assert.deepEqual(await until('切深色时再说一次', async () => { const c = await calls(); return c.length && c; }), ['system']);
+    assert.deepEqual(await until(async () => { const c = await calls(); return c.length && c; }, '切深色时再说一次'), ['system']);
   } finally { await ctx.close(); await b.close(); }
 });

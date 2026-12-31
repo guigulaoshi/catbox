@@ -137,8 +137,8 @@ test('同一段对话经软链写成两种路径（roots.json 里登记的是软
     // 平台拿软链那条路径问放哪：跟真实路径一样放根上
     assert.equal(chatAgentsFile(path.join(link, 'chats', 'media'), chats), path.join(link, 'chats', 'media', 'AGENTS.md'));
     const r = await run(process.execPath, [path.join(plat, 'bin', 'chat-agents-migrate.mjs'), '--chats', chats, '--backup', bak, '--write']);
-    assert.equal((r.stdout.match(/context\.md/g) || []).length >= 1, true, r.stdout);
-    assert.match(await readFile(path.join(chats, 'media', 'AGENTS.md'), 'utf8'), /一条规矩/);
+    assert.match(r.stdout, /改了 1 段/);
+    assert.equal((await readFile(path.join(chats, 'media', 'AGENTS.md'), 'utf8')).split('一条规矩').length - 1, 1, '只接了一遍');
     assert.equal(existsSync(path.join(chats, 'media', '.catbox', 'context.md')), false);
   } finally { await rm(top, { recursive: true, force: true }); }
 });

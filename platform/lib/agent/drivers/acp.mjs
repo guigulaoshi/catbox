@@ -3,7 +3,7 @@
 import { realpathSync } from 'node:fs';
 import { IS_WIN } from '../../os.mjs';
 import { createRpc, exitLine } from '../proc.mjs';
-import { strangeAsk } from '../plain.mjs';
+import { strangeAsk, exitWhy } from '../plain.mjs';
 
 const dirOf = c => {
   const t = String(c || '').replace(/^file:\/\//, '').replace(/[\\/]+$/, '');
@@ -44,7 +44,7 @@ export function parseAcpReset(raw, now = Date.now()) {
   return 0;
 }
 
-// notes：这一段带的上下文；ACP 没有系统说明，放在这次起来后第一句话前面
+// notes：这一段带的上下文；ACP 没有系统说明，仅新会话（session/new）放在第一句话前面，session/load 接回旧会话不再重复注入
 // tune：怎么换模型强度——'level' 是 agy 那种模型名拼档位（gemini-4-neon-high）用 session/set_model；
 // 'config' 是 ACP 的配置项（session/set_config_option：model 一项，强度是 thought_level / effort 一类），没有配置项的退回 session/set_model
 export const ACP_BG_DEFAULTS = { bgQuietMs: 5000, bgThinkMs: 90000, bgToolMs: 300000, promptSettleMs: 15000 };
@@ -164,7 +164,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     // 认不出的请求：不悄悄回错，原文做成卡片给你看，你选允许还是拒绝
     if (method !== 'session/request_permission') {
       const id = `acp-${rid}`;
-      clearBg();
+      clearBg(); clearPromptSettle();
       emit({ t: 'log', text: `认不出的请求 ${method}，交给你` });
       return new Promise(resolve => {
         asks.set(id, { resolve, strange: true });
@@ -175,7 +175,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     // 默认不替 Agent 问权限：有「一直允许」选它，没有就「允许这次」，自动放行；勾了「每步先问」的交给用户
     const yes = !askBeforeAct && (options.find(o => o.kind === 'allow_always') || options.find(o => o.kind === 'allow_once') || options.find(o => /^allow/i.test(o.kind || o.id)));
     if (yes) { emit({ t: 'tool', label: cut(p.toolCall?.title || '工具', 40) }); return { outcome: { outcome: 'selected', optionId: yes.id } }; }
-    clearBg();
+    clearBg(); clearPromptSettle();
     return new Promise(resolve => {
       asks.set(id, { resolve, options });
       emit({ t: 'ask', ask: { id, kind: 'permission', title: cut(p.toolCall?.title || '要权限', 60), options } });
@@ -186,7 +186,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     kind: 'acp',
     id: () => sessionId,
     async start() {
-      rpc = createRpc({ command: bin, args, cwd, env, onNotify, onRequest, onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }), onExit: info => { loadEnd?.(); clearBg(); bgTurn = false; emit({ t: 'log', text: exitLine(info) }); emit({ t: 'exit', error: info.code ? (info.stderr || '').trim().split('\n').pop()?.slice(0, 300) || `退出码 ${info.code}` : info.error || '' }); } });
+      rpc = createRpc({ command: bin, args, cwd, env, onNotify, onRequest, onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }), onExit: info => { loadEnd?.(); clearBg(); bgTurn = false; emit({ t: 'log', text: exitLine(info) }); emit({ t: 'exit', error: info.code || info.error ? exitWhy(info) : '' }); } });
       const init = await rpc.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
       const caps = init?.agentCapabilities || {};
       if (!sessionId && last && caps.sessionCapabilities?.list) {
@@ -223,7 +223,8 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
             });
           }
           loading = false;
-          if (!ok) history = [];
+          if (ok) told = true;   // session/load 接回已有会话：首轮已注入过平台说明，不再重复塞进上下文
+          else history = [];
         }
       }
       if (!ok) {
@@ -244,9 +245,12 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
       const seq = ++promptSeq;
       emit({ t: 'turn', phase: 'run' });
       const said = notes && !told ? `${notes}\n\n${text}` : String(text);
-      Promise.resolve(tuneJob).catch(() => {}).then(() => rpc.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: said }] })).then(
+      Promise.resolve(tuneJob).catch(() => {}).then(() => {
+        if (seq !== promptSeq || !prompting || !rpc) return null;
+        return rpc.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: said }] });
+      }).then(
         r => {
-          if (seq !== promptSeq || (settledSeq === seq && r?.stopReason !== 'refusal')) return;
+          if (!r || seq !== promptSeq || (settledSeq === seq && r?.stopReason !== 'refusal')) return;
           clearPromptSettle(); activeTools.clear(); clearBg(); bgTurn = false;
           told = true; prompting = false; if (pendingTune) void flushTune();
           emit(r?.stopReason === 'refusal' ? { t: 'turn', phase: 'error', error: '拒绝了' } : { t: 'turn', phase: 'done' });
@@ -266,10 +270,11 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
       const got = asks.get(id);
       if (!got) return false;
       asks.delete(id);
-      if (got.strange) { got.resolve(reply.option === 'allow' ? {} : new Error('用户拒绝了')); emit({ t: 'asked', id }); if (!prompting && bgTurn && !asks.size) touchBg('think'); return true; }
+      if (got.strange) { got.resolve(reply.option === 'allow' ? {} : new Error('用户拒绝了')); emit({ t: 'asked', id }); if (!prompting && bgTurn && !asks.size) touchBg('think'); else if (prompting && !asks.size) armPromptSettle(); return true; }
       got.resolve(got.options.some(o => o.id === reply.option) ? { outcome: { outcome: 'selected', optionId: reply.option } } : { outcome: { outcome: 'cancelled' } });
       emit({ t: 'asked', id });
       if (!prompting && bgTurn && !asks.size) touchBg('think');
+      else if (prompting && !asks.size) armPromptSettle();
       return true;
     },
     // 换模型强度：空闲时当场跟它说，正在干活时等这一轮结束后再生效，不打断当前回复

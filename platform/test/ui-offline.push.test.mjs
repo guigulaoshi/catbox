@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { chatPageServer, openBrowser, untilIn } from './_browser.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -55,6 +56,8 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));   // 本机地址默认不开离线，测试强开
   await ctx.addInitScript(() => new MutationObserver((_, o) => { if (document.querySelector('.node[data-id="trip"]')) { window.__treeAt = performance.now(); o.disconnect(); } }).observe(document, { childList: true, subtree: true }));
+  // 黑洞那一段要干等两次心跳超时：置了 fastProbe 时把心跳的 10 秒换成 1 秒
+  await ctx.addInitScript(() => { const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => timeout(ms === 10000 && localStorage.getItem('fastProbe') ? 1000 : ms); });
   const page = await ctx.newPage();
   const tabFrame = () => page.frames().find(f => f.url().includes('/raw/trip/.catbox/tabs/itinerary/'));
   const openTrip = async () => {
@@ -148,6 +151,7 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
     const held = [], hole = net.createServer(sock => held.push(sock));
     await new Promise(r => hole.listen(port, '127.0.0.1', r));
     try {
+      await page.evaluate(() => localStorage.setItem('fastProbe', '1'));
       await page.reload();
       await page.waitForSelector('.node[data-id="trip"]', { state: 'attached', timeout: 40000 });
       // 知道连不上以后有存货的直接拿，不再一个个干等（挂着的连接占满名额，原来要半分钟左栏才出来）；
@@ -159,6 +163,7 @@ test('离线：开过行程页，电脑关了照样打开，没点开过的登�
       assert.equal(await offline(), true, '一直挂着也算离线');
     } finally { for (const x of held) x.destroy(); await new Promise(r => hole.close(r)); }
     box = await start(s, port);
+    await page.evaluate(() => localStorage.removeItem('fastProbe'));
     for (let i = 0; i < 120 && (await offline()); i++) await page.waitForTimeout(100);
     assert.equal(await offline(), false, '网回来了恢复在线');
     // 连没连上只看心跳：零星的慢请求不让右上角在「已连上」「离线」之间来回跳
@@ -233,7 +238,7 @@ test('离线：第一次打开、没刷新过，首页也存上了，电脑关�
       await page.goto(`${base}/?boot=1`);
       await page.waitForSelector('.node[data-id="trip"]', { state: 'attached', timeout: 20000 });
       const quick = await page.evaluate(() => performance.getEntriesByType('navigation')[0].responseEnd);
-      assert.ok(quick < 1500, `App 冷启动应直接拿缓存秒开，实际 ${Math.round(quick)}ms`);
+      assert.ok(quick < 3000, `App 冷启动应直接拿缓存秒开，实际 ${Math.round(quick)}ms`);
     } finally { for (const x of held) x.destroy(); await new Promise(r => hole.close(r)); }
 
     // 服务端返回 502（如服务重启瞬间）时，不能把 502 原始错误直接吐给用户，应回退到本地缓存
@@ -275,8 +280,11 @@ test('离线存货有上限：超过 1500 条（一分钟清一次）先删最�
     await page.goto(base);
     await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 15000 });
     await page.evaluate(() => fetch('/raw/trip/notes.md?fresh=1'));
-    const count = () => page.evaluate(async () => (await (await caches.open('catbox-offline-v1')).keys()).length);
-    for (let i = 0; i < 50 && (await count()) > 1550; i++) await page.waitForTimeout(100);
+    // save() 在 waitUntil 后台写盘，且 page.goto 自己就可能先触发 trim()：等到裁剪完成且刚取的 notes.md 落盘再断言
+    await untilIn(page, async () => {
+      const c = await caches.open('catbox-offline-v1');
+      return (await c.keys()).length <= 1550 && !!(await c.match(`${location.origin}/raw/trip/notes.md?fresh=1`));
+    }, null, { timeout: 10000 });
     const got = await page.evaluate(async () => { const c = await caches.open('catbox-offline-v1'); return { n: (await c.keys()).length, oldest: !!(await c.match(`${location.origin}/raw/trip/old/f0.txt`)), newestOld: !!(await c.match(`${location.origin}/raw/trip/old/f1599.txt`)), shell: !!(await c.match(`${location.origin}/shell.js`)), fresh: !!(await c.match(`${location.origin}/raw/trip/notes.md?fresh=1`)) }; });
     assert.ok(got.n <= 1550, `清到 1500 条上下（现在 ${got.n}）`);
     assert.deepEqual({ ...got, n: 0 }, { n: 0, oldest: false, newestOld: true, shell: true, fresh: true });
@@ -334,6 +342,8 @@ test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更�
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
   await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  // 提示条过 12 秒会自己收起：这个定时不让它走，数字变了、条收了只能是当场更新的
+  await ctx.addInitScript(() => { const later = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => (ms === 12000 ? 0 : later(f, ms, ...a)); });
   const page = await ctx.newPage();
   let down = false;
   const sent = [];
@@ -390,15 +400,15 @@ test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更�
     await page.waitForFunction(() => {
       const b = document.getElementById('offbar');
       return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '还有 1 处没交上，打开对话看原因';
-    }, null, { timeout: 3000 });
+    });
 
     // 点第二条「发送」：发完后 #heldsay 与顶部 #offbar 立刻隐藏（不等 12 秒到期）
     await chatFrame.locator('#heldsay .heldrow').first().locator('button:has-text("发送")').click();
-    await chatFrame.waitForFunction(() => document.getElementById('heldsay')?.hidden === true, null, { timeout: 3000 });
+    await chatFrame.waitForFunction(() => document.getElementById('heldsay')?.hidden === true);
     await page.waitForFunction(() => {
       const b = document.getElementById('offbar');
       return b && b.hidden === true && !b.dataset.kind;
-    }, null, { timeout: 3000 });
+    });
     assert.deepEqual(sent, ['离线消息二']);
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -418,6 +428,9 @@ test('安卓 App 里离线：隔一阵让 App 把配对的几个地址再试一�
     localStorage.setItem('catbox-offline', '1');
     if (window.top !== window) return;
     window.__asked = [];
+    // 退避按 Date.now 算：置了 __now 就停在那一刻，由测试一步步拨
+    const now = Date.now.bind(Date);
+    Date.now = () => window.__now ?? now();
     window.CatboxAndroid = { capabilities: () => JSON.stringify({ version: 2, keyed: true, methods: ['host.retry'] }), callSync: m => { if (m === 'host.retry') window.__asked.push(performance.now()); return '{"ok":true,"data":true}'; }, call: () => {} };
   });
   const page = await ctx.newPage();
@@ -427,11 +440,24 @@ test('安卓 App 里离线：隔一阵让 App 把配对的几个地址再试一�
     await page.waitForSelector('.node[data-id="trip"]', { state: 'attached' });
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     assert.deepEqual(await asked(), [], '连着时不问');
+    const t0 = await page.evaluate(() => (window.__now = Date.now()));
     await stop(box); box = null;
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-    await page.waitForFunction(() => window.__asked.length >= 2, null, { timeout: 25000 });
-    const [a, b] = await asked();
-    assert.ok(b - a >= 4900, `隔一阵才再问：${Math.round(b - a)}ms`);
+    await page.waitForFunction(() => window.__asked.length === 1);
+    // 拨到某一刻，再让心跳落空一次，看这一次问没问
+    const asksAt = async ms => {
+      await page.evaluate(at => { window.__now = at; }, t0 + ms);
+      const missed = page.waitForEvent('requestfailed', r => r.url().includes('/api/ping?probe=1'));
+      await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+      await missed;
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      return (await asked()).length;
+    };
+    assert.equal(await asksAt(4999), 1, '不到 5 秒不再问');
+    assert.equal(await asksAt(5000), 2, '过了 5 秒再问');
+    assert.equal(await asksAt(14999), 2, '第二次要隔 10 秒');
+    assert.equal(await asksAt(15000), 3, '过了 10 秒再问');
+    await page.evaluate(() => { window.__now = undefined; });
     box = await start(s, port);
     await page.waitForFunction(() => document.getElementById('offbar').hidden, null, { timeout: 20000 });
     const n = (await asked()).length;

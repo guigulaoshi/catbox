@@ -4,6 +4,7 @@
 // 产物：
 //   - darwin：CatBox-macOS-arm64.dmg（内含 CatBox.app 与 Applications 软链，临时签名）
 //   - win32 ：CatBox-Windows-x64.zip（解压即用的便携版 CatBox/CatBox.exe，免管理员权限）
+import '../lib/help.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

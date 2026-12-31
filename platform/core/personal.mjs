@@ -21,7 +21,7 @@ export const CHAT_MODELS = 'chat-models.json';
 // 设置文件现在在哪：个人数据目录里有就用它；服务还没起过、没搬的在运行目录里。读别的那一套（试用版抄正式版的）时用
 export const settingFile = (home, data, name) => [data, home].filter(Boolean).map(d => path.join(d, name)).find(f => existsSync(f)) || path.join(data || home, name);
 // 个人数据目录可能跟运行目录是同一个（自包含发行版），里面还有钥匙和登录态：进快照的只有这几样
-export const BACKED_UP = [...PERSONAL.map(([name]) => name), 'backup.json', 'backup-stats.json', 'agent-config', CHAT_MODELS, ...SETTINGS];
+export const BACKED_UP = [...PERSONAL.map(([name]) => name), 'backup.json', 'backup-stats.json', 'start.json', 'agent-config', CHAT_MODELS, ...SETTINGS];
 
 // 搬过设置以后在运行目录留的记号：退回旧版用过一阵、又升回来的，运行目录里会再冒出一份旧版写的，靠它跟「装机时写的、又从备份恢复」分开
 export const MOVED = 'settings-moved.json';

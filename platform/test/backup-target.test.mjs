@@ -1,10 +1,11 @@
 // 备份存到哪（core/backup-target.mjs）：文件夹要选对；没选过时 Drive 授权了算 Drive；选了拍快照的挂上猫窝三条定时，改选别的就关掉
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { applyTarget, belongsToBackupRepo, checkFolder, repoOf, targetStatus } from '../core/backup-target.mjs';
+import { applyTarget, backupHealth, belongsToBackupRepo, checkFolder, repoOf, targetStatus } from '../core/backup-target.mjs';
 
 const fakeSchedules = () => {
   const rows = [];
@@ -83,4 +84,28 @@ test('备份地方：自定义 chats 目录或运行数据目录在代码根之�
     await applyTarget({ ...base, kind: 'folder', folder: ok });
     assert.equal(repoOf(await targetStatus({ dataDir: data })), path.join(ok, 'catbox-snapshots'));
   } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('备份命令：猫窝目录经过软链也指得到脚本；以前写错的重选时换掉，用户自己的命令不动', { skip: process.platform === 'win32' && 'Windows 上普通用户建不了软链' }, async () => {
+  const top = await realpath(await mkdtemp(path.join(tmpdir(), 'catbox-bt-link-')));
+  try {
+    const platformDir = path.join(top, 'CatBox', 'platform'), deep = path.join(top, 'disk', 'a', 'b', 'chats', '猫窝');
+    await mkdir(path.join(platformDir, 'bin'), { recursive: true }); await writeFile(path.join(platformDir, 'bin', 'snapshot.mjs'), ''); await mkdir(deep, { recursive: true }); await mkdir(path.join(top, 'bk'));
+    await symlink(path.join(top, 'disk', 'a', 'b', 'chats'), path.join(top, 'CatBox', 'chats'));
+    const saved = new Map([['hourly-snapshot', { owner: 'catbox', id: 'hourly-snapshot', command: 'node "../../没有/snapshot.mjs" backup' }], ['daily-snapshot-prune', { owner: 'catbox', id: 'daily-snapshot-prune', command: 'sh my-prune.sh' }]]);
+    const schedules = { list: async () => [...saved.values()], save: async (_o, t) => { saved.set(t.id, { owner: 'catbox', ...t }); } };
+    await mkdir(path.join(top, 'data')); await applyTarget({ dataDir: path.join(top, 'data'), root: path.join(top, 'CatBox'), schedules, catboxDir: path.join(top, 'CatBox', 'chats', '猫窝'), platformDir, kind: 'folder', folder: path.join(top, 'bk') });
+    for (const id of ['hourly-snapshot', 'monthly-restore-drill']) assert.equal(existsSync(path.resolve(deep, /"([^"]+)"/.exec(saved.get(id).command)[1])), true, `${id}：在真实目录里跑得到脚本`);
+    assert.equal(saved.get('daily-snapshot-prune').command, 'sh my-prune.sh');
+  } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('备份状态：定时没跑起来、很久没拍成都不算好；脚本后来又拍成了就好', () => {
+  const now = Date.parse('2026-06-10T12:00:00Z'), h = 3600e3, ok = at => ({ ok: true, at: new Date(at).toISOString() });
+  assert.equal(backupHealth({ since: now - h, now }), null, '刚选好还没到点');
+  assert.equal(backupHealth({ last: ok(now - h), task: { last: { ok: true, at: now - h } }, now }).ok, true);
+  assert.equal(backupHealth({ last: ok(now - 3 * h), task: { last: { ok: false, at: now - h } }, now }).ok, false, '脚本没起来，只有定时知道');
+  assert.equal(backupHealth({ last: ok(now - h), task: { last: { ok: false, at: now - 3 * h } }, now }).ok, true);
+  assert.match(backupHealth({ last: ok(now - 72 * h), now }).error, /3 天没拍成/);
+  assert.deepEqual([backupHealth({ since: now - 72 * h, now }).ok, backupHealth({ since: now - 72 * h, now }).stale], [false, true]);
 });

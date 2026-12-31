@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
-import { hashOf, PROTO } from '../core/sync.mjs';
+import { createSync, hashOf, PROTO } from '../core/sync.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 let n = 0;
@@ -120,14 +120,15 @@ test('消息：文稿有冲突先扣住；对话有了新进展先问；对话�
   assert.equal((await push(op))[0].status, 'retry', '冲突处理完就不再扣着');
 });
 
-test('把关：没声明的文件、经软链跑到外面、原稿对不上、旧版页面、别的电脑，都不写', { skip: process.platform === 'win32' && '建软链要权限' }, async t => {
+test('把关：没声明的文件、经软链跑到外面、原稿对不上、旧版页面、别的电脑，都不写', async t => {
   const { top, push, put, post, file } = await setup(t);
   for (const p of ['AGENTS.md', '../外面.txt', '.catbox/chat.json']) assert.equal((await push(put('x', '', { path: p })))[0].status, 'bad');
   assert.equal((await push(put('x', '', { base: { hash: hashOf('a'), text: 'b' } })))[0].status, 'bad');
   assert.equal((await post('/api/sync/push', { proto: 0, ops: [] })).code, 426);
   assert.equal((await post('/api/sync/push', { proto: PROTO, computer: '别的', ops: [] })).code, 409);
   await mkdir(path.join(top, 'out'));
-  await symlink(path.join(top, 'out'), path.dirname(file));
+  // Windows 上用目录联接，不要管理员权限
+  await symlink(path.join(top, 'out'), path.dirname(file), 'junction');
   assert.equal((await push(put('x', '')))[0].status, 'bad');
   assert.deepEqual(await readdir(path.join(top, 'out')), []);
 });
@@ -242,4 +243,39 @@ test('撤回：已算好的合并稿仍对得上原稿时保留 review 状态，
   assert.equal((await post('/api/sync/resolve', { chat: id, id: r.conflict, use: 'client', hash: d3.hash })).code, 200);
   assert.equal((await post('/api/sync/undo', { chat: id, id: r.conflict })).code, 200);
   assert.equal((await get(q)).state, 'open');
+});
+
+test('叫不动 Agent、状态又改不回去（对话正好没了、盘写不进去）：记一行日志，不留没人接的错误把主服务带崩', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sync-late-')), dir = path.join(top, '甲');
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  await mkdir(path.join(dir, 'project'), { recursive: true });
+  await writeFile(path.join(dir, 'project', '稿.txt'), '电脑版');
+  let free, bad = false, went; const sent = new Promise(r => { went = r; });
+  const said = new Promise(r => t.mock.method(console, 'error', m => r(String(m))));
+  const sync = createSync({ dataDir: top, tree: { nodes: async () => [{ id: 'jia', uid: 'uid-1', dir }] }, docsFor: async () => [{ path: 'project/稿.txt', paths: ['project/稿.txt'], name: '稿' }],
+    quietMs: 0, askAgent: () => new Promise(r => { free = () => r(false); went(); }), emit: () => { if (bad) throw new Error('写不进去'); } });
+  const { results } = await sync.push({ proto: PROTO, ops: [{ opId: oid(), type: 'doc.put', chat: { id: 'jia', uid: 'uid-1' }, path: 'project/稿.txt', base: base('原稿'), text: '手机版' }] });
+  assert.equal(results[0].status, 'conflict');
+  await sent; bad = true; free();
+  assert.match(await said, /没改回去：写不进去/);
+});
+
+test('两边都改过、还在接着写：停笔了才派一次合稿，带的是最后那份；重启过没派出去的看到就补上；用户点重新合马上派', async t => {
+  const { createHash } = await import('node:crypto'), hash = x => createHash('sha256').update(x).digest('hex');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-quiet-')), dir = path.join(top, 'jia'); t.after(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  await mkdir(dir, { recursive: true }); await writeFile(path.join(dir, '稿.txt'), '电脑上改成了这样。');
+  const node = { id: 'jia', uid: 'uid-1', dir }, asked = [];
+  const make = quietMs => createSync({ dataDir: top, tree: { nodes: async () => [node], find: async () => node }, docsFor: async () => [{ path: '稿.txt', paths: ['稿.txt'], name: '稿' }], create: async () => '', say: async () => true, itemsAfter: async () => false, quietMs, askAgent: async (_n, text) => { asked.push(text); return true; } });
+  const until = async f => { for (const end = Date.now() + 5000; !(await f());) { assert.ok(Date.now() < end, '等不到'); await new Promise(r => setTimeout(r, 20)); } };
+  const slow = make(3600e3), base = { text: '原来是这样。', hash: hash('原来是这样。') };
+  let last = base;
+  for (let i = 0; i < 6; i++) { const text = `离线改成另一样${'啊'.repeat(i)}。`; const { results } = await slow.push({ proto: 1, ops: [{ opId: `op-000000${i}`, type: 'doc.put', chat: { uid: 'uid-1' }, path: '稿.txt', text, base: last }] }); assert.equal(results[0].status, 'conflict'); last = { text, hash: hash(text) }; }
+  assert.equal(asked.length, 0, '还在写，一次都不派');
+  // 主服务重启：换一个，看到没派的就补
+  const quick = make(0); await quick.list();
+  await until(() => asked.length === 1);
+  assert.match(asked[0], new RegExp(last.hash), '带的是最后那份');
+  const id = (await quick.list())[0].id;
+  await quick.remerge({ chat: 'jia', id });
+  assert.equal(asked.length, 2, '自己点的马上派');
 });

@@ -23,6 +23,8 @@ import { noteRestartWait } from '../core/restart-waits.mjs';
 import { askDesk } from '../lib/start-desk.mjs';
 import { askChatQuit } from '../core/down-plan.mjs';
 import { readInstanceEnv, writeInstanceEnv } from '../lib/instance-env.mjs';
+import { cliSay } from '../core/cli-lang.mjs';
+import { personalDir } from '../lib/places.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(plat);
@@ -30,6 +32,7 @@ const home = homeDir(plat);
 // 应用包里的那套：数据目录是外壳给的，对话里的 Agent 环境里没有，从外壳记下的补回来，不然新服务会把对话目录认到应用包里
 if (process.env.CATBOX_FROM_SHELL === '1' && process.env.CATBOX_CHATS) try { writeInstanceEnv({ home, plat, env: process.env }); } catch { /* 记不下：照旧起 */ }
 for (const [k, v] of Object.entries(readInstanceEnv({ home, plat }))) process.env[k] ||= v;
+const T = cliSay({ home, data: personalDir() });
 const port = Number(process.env.CATBOX_PORT || 4500), cport = Number(process.env.CATBOX_CHAT_PORT || 4501);
 const up = p => new Promise(r => { const s = net.connect({ host: '127.0.0.1', port: p }); const done = ok => { s.destroy(); r(ok); }; s.setTimeout(800, () => done(false)); s.once('connect', () => done(true)); s.once('error', () => done(false)); });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -65,7 +68,7 @@ function run(script, log) {
 async function stop(p) {
   // 端口后来给了另一套猫窝或别的程序：不是自己的不收。收的只是这一刻认过的这几个进程：它们退了端口又被别人占上的，不归这次收
   const own = await ownPids(p, { home, plat, kind: p === port ? 'main' : 'chat' });
-  if (!own) { console.error(`端口 ${p} 上的不是这一套，没动它`); return; }
+  if (!own) { console.error(T(`端口 ${p} 上的不是这一套，没动它`, `Port ${p} belongs to something else; left it alone`)); return; }
   // 不肯退的硬杀；还占着端口就照实说，不当停了（新代码起不来，跑着的还是旧的）
   // 认过的还有活着的、还是它们占着、或查不出谁占着，才算没停掉
   const left = async () => {
@@ -78,7 +81,7 @@ async function stop(p) {
     for (let i = 0; i < 30 && await left(); i++) await sleep(200);
     if (!await left()) return;
   }
-  console.error(`端口 ${p} 上的服务停不掉`);
+  console.error(T(`端口 ${p} 上的服务停不掉`, `Could not stop the service on port ${p}`));
   process.exit(1);
 }
 
@@ -95,19 +98,21 @@ async function leaveTree() {
   process.exit(0);
 }
 
+const wantsHelp = process.argv.slice(2).some(a => a === '--help' || a === '-h');
 const downAll = own => { try { execFileSync(process.execPath, [path.join(plat, 'bin', 'down.mjs'), ...(own ? ['--own'] : [])], { stdio: 'inherit', env: { ...process.env, CATBOX_HOME: home }, windowsHide: true }); } catch { /* 收不干净的下面再按端口收一遍 */ } };
 
 {
   const mine = otherInstance(process.env, port);
-  if (mine && !['--help', '-h'].includes(process.argv[2])) {
+  if (mine && !wantsHelp) {
     console.error(`这段对话属于端口 ${mine} 上的那套猫窝，这条命令会动到端口 ${port} 上的另一套，没有执行。要重启它自己那套，带上它的 CATBOX_HOME、CATBOX_PORT=${mine}、CATBOX_CHAT_PORT 再跑`);
     process.exit(2);
   }
 }
+// 写在哪个位置都算：「stop --help」问的是用法，不是真要停
 let cmd = process.argv[2] || '';
 const flag = process.argv[3] || '';
 const VALID_CMDS = new Set(['', 'stop', 'restart', 'down', 'boot', 'fresh', 'main', 'all']);
-if (cmd === '--help' || cmd === '-h') {
+if (wantsHelp) {
   console.log('用法：node platform/bin/start.mjs [main | all [--wait|--force] | restart | boot | fresh | stop | down]');
   process.exit(0);
 }
@@ -124,7 +129,7 @@ const markRestarting = (ms = 60000, stopped = false) => {
     writeFileSync(path.join(dir, 'restarting.json'), JSON.stringify({ at: Date.now(), until: Date.now() + ms, cmd, stopped }));
   } catch { /* ignore */ }
 };
-if (cmd !== 'stop' && cmd !== 'down') { const bad = homeProblem(home); if (bad) { console.error(bad); process.exit(1); } }
+if (cmd !== 'stop' && cmd !== 'down') { const bad = homeProblem(home, T); if (bad) { console.error(bad); process.exit(1); } }
 // 上一次退出的收工还没做完：等它做完再动，免得它把刚起的收掉
 for (let i = 0; i < 100 && await downRunning(plat); i++) await sleep(200);
 // 停、重启、收工：连模板起的按需服务、对话起的临时进程一起收（bin/down.mjs），不留在后台
@@ -135,26 +140,33 @@ if (cmd === 'stop' || cmd === 'restart' || cmd === 'down' || cmd === 'boot') {
   downAll(cmd === 'stop' || cmd === 'restart');
   await stop(port); await stop(cport);
 }
-if (cmd === 'stop' || cmd === 'down') { console.log('CatBox 已停'); process.exit(0); }
+if (cmd === 'stop' || cmd === 'down') { console.log(T('CatBox 已停', 'CatBox stopped')); process.exit(0); }
 if (cmd === 'fresh') {
-  if (await up(port) && await up(cport) && stale({ plat, home })) { console.error('代码比在跑的服务新，等对话空下来重启'); cmd = 'all'; } else cmd = '';
+  if (await up(port) && await up(cport) && stale({ plat, home })) { console.error(T('代码比在跑的服务新，等对话空下来重启', 'The code is newer than the running services; restarting once chats are idle')); cmd = 'all'; } else cmd = '';
 }
 if (cmd === 'main') { markRestarting(); await stop(port); }
 if (cmd === 'all') {
   if (flag !== '--force' && process.env.CATBOX_FORCE !== '1') {
     const self = process.env.CATBOX_EDIT_ID || '';
-    let busy = await busySessions({ home, port, self });
+    // 主服务没在跑（崩了、被杀了）：先把它起来，不然问不到谁的后台还在等；起不来就只看对话服务自己报的
+    let mainDead = false;
+    if (await up(cport) && !await up(port)) {
+      run('server.mjs', 'main');
+      for (let i = 0; i < 75 && !await up(port); i++) await sleep(200);
+      mainDead = !await up(port);
+    }
+    let busy = await busySessions({ home, port, self, mainDead });
     if (busy.length && (flag === '--wait' || process.argv[2] === 'fresh')) {
       await leaveTree();   // 等的就是调这条命令的这一轮干完：在树里等会互相等死
-      console.error(`等待运行中的对话结束：${busy.join('、')}`);
+      console.error(T(`等待运行中的对话结束：${busy.join('、')}`, `Waiting for running chats to finish: ${busy.join(', ')}`));
       const note = noteRestartWait({ home, chat: self });
       // 界面上写在等谁；认不出名字的（无痕、问不到）写「别的对话」
       const list = await fetch(`http://127.0.0.1:${port}/api/chat/list`, { signal: AbortSignal.timeout(3000) }).then(r => r.json()).catch(() => null);
       const names = new Map((list?.chats || []).map(c => [c.id, c.name]));
-      for (const until = Date.now() + 600e3; busy.length && Date.now() < until;) { note.set([...new Set(busy.map(id => names.get(id) || '别的对话'))]); await sleep(2000); busy = await busySessions({ home, port, self }); }
+      for (const until = Date.now() + 600e3; busy.length && Date.now() < until;) { note.set([...new Set(busy.map(id => names.get(id) || '别的对话'))]); await sleep(2000); busy = await busySessions({ home, port, self, mainDead }); }
       note.end();
     }
-    if (busy.length) { console.error(`以下对话正在运行或在后台等着，暂不重启对话服务（加 --wait 等待空闲再重启，或 --force 强制重启）：${busy.join('、')}`); process.exit(1); }
+    if (busy.length) { console.error(T(`以下对话正在运行或在后台等着，暂不重启对话服务（加 --wait 等待空闲再重启，或 --force 强制重启）：${busy.join('、')}`, `These chats are running or waiting in the background, so the chat service was not restarted (add --wait to restart once they are idle, or --force to restart now): ${busy.join(', ')}`)); process.exit(1); }
   }
   await leaveTree();
   markRestarting();
@@ -175,10 +187,11 @@ const portTaken = async () => {
 };
 // 对话口也一样：只换了 CATBOX_PORT 时它还是默认的 4501，上面可能是另一套的对话服务
 const chatTaken = async () => await up(cport) && await foreign(cport, { home, plat, kind: 'chat' });
-const chatMsg = `端口 ${cport}（对话服务）被另一套猫窝或别的程序占着，这一套没起来。另装一套要三个端口一起换：CATBOX_PORT、CATBOX_CHAT_PORT、CATBOX_SITE_PORT。`;
+const chatMsg = T(`端口 ${cport}（对话服务）被另一套猫窝或别的程序占着，这一套没起来。另装一套要三个端口一起换：CATBOX_PORT、CATBOX_CHAT_PORT、CATBOX_SITE_PORT。`, `Port ${cport} (chat service) is taken by another CatBox or another program, so this one did not start. A second install needs all three ports changed: CATBOX_PORT, CATBOX_CHAT_PORT, CATBOX_SITE_PORT.`);
+const takenMsg = other => T(`端口 ${port} 被${other ? '另一套猫窝' : '别的程序'}占着，这一套没起来。先停掉它，或设环境变量 CATBOX_PORT（还有 CATBOX_CHAT_PORT、CATBOX_SITE_PORT）换几个没人用的端口再跑。`, `Port ${port} is taken by ${other ? 'another CatBox' : 'another program'}, so this one did not start. Stop it first, or set CATBOX_PORT (plus CATBOX_CHAT_PORT and CATBOX_SITE_PORT) to free ports and run again.`);
 const takenBefore = await portTaken();
 if (takenBefore) {
-  console.error(`端口 ${port} 被${takenBefore.otherCatbox ? '另一套猫窝' : '别的程序'}占着，这一套没起来。先停掉它，或设环境变量 CATBOX_PORT（还有 CATBOX_CHAT_PORT、CATBOX_SITE_PORT）换几个没人用的端口再跑。`);
+  console.error(takenMsg(takenBefore.otherCatbox));
   process.exit(1);
 }
 if (await chatTaken()) { console.error(chatMsg); process.exit(1); }
@@ -195,9 +208,9 @@ if (byShell && !await bothUp()) { await startOwn(); await waitUp(); }   // 外�
 const takenAfter = await portTaken();
 if (takenAfter) {
   if (startedChat) { await leaveTree(); await stop(cport); }
-  console.error(`端口 ${port} 被${takenAfter.otherCatbox ? '另一套猫窝' : '别的程序'}占着，这一套没起来。先停掉它，或设环境变量 CATBOX_PORT（还有 CATBOX_CHAT_PORT、CATBOX_SITE_PORT）换几个没人用的端口再跑。`);
+  console.error(takenMsg(takenAfter.otherCatbox));
   process.exit(1);
 }
 if (await chatTaken()) { console.error(chatMsg); await stop(port); process.exit(1); }
-if (await up(port) && await up(cport)) { markRestarting(5000); console.log(`CatBox：http://127.0.0.1:${port}/`); }
-else { console.error([`没起来，看 ${path.join(home, 'logs')}`, ...whyNot()].join('\n')); process.exit(1); }
+if (await up(port) && await up(cport)) { markRestarting(5000); console.log(`CatBox${T('：', ': ')}http://127.0.0.1:${port}/`); }
+else { console.error([T(`没起来，看 ${path.join(home, 'logs')}`, `Did not start; see ${path.join(home, 'logs')}`), ...whyNot()].join('\n')); process.exit(1); }

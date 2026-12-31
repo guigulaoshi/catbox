@@ -80,7 +80,7 @@ test('三个仓库首页：README、INSTALL 里引用的图和文件都在', asy
         const ref = (m[1] || m[2]).split('#')[0];
         if (!ref || /^(https?:|mailto:)/.test(ref)) continue;
         const hit = bases.some(b => existsSync(pathMod.join(root, b, ref)));
-        assert.ok(hit || /^(platform|templates|skills)\//.test(ref), `${dir}/${f} 引用的 ${ref} 不存在`);
+        assert.ok(hit, `${dir}/${f} 引用的 ${ref} 不存在`);
       }
     }
   }

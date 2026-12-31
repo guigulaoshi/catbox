@@ -11,9 +11,14 @@ import { createChats as createTalks } from '../core/chats.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
 import { createTokens } from '../core/tokens.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { until } from './_until.mjs';
+import { createCatbox } from '../server.mjs';
+import { chatPageServer, openBrowser } from './_browser.mjs';
+
+const browser = await openBrowser();
+test.after(() => browser?.close());
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 5)); } };
 
 test('Token Meter 数据库（core/tokens.mjs）：三家日志增量统计、Claude 去重、树汇总、断 log 留存与在线快照', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-tokens-'));
@@ -203,10 +208,6 @@ test('额度到了重置时间：按已重置显示并马上重拉，不等缓�
   assert.deepEqual([after[0].left, after[0].resetAt], [100, 0], '旧数据先按已重置显示');
   await until(() => calls === 2, '后台马上重拉');
   assert.equal((await usage.forModel('claude', 'claude-opus'))[0].left, 98);
-  const chatJs = await readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8');
-  assert.match(chatJs, /const freshWins =/);
-  const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
-  assert.match(shellJs, /usageOverdue\(\)/);
 });
 test('额度：Codex 从没登录过（查额度回 authentication required）算要登录，对话页才给「去登录」', async () => {
   const { createUsage } = await import('../lib/agent/usage.mjs');
@@ -275,10 +276,6 @@ test('Antigravity 生图额度：额度命令未提供，从 agy 日志里的额
   clk = reset + 60000;
   const back = await usage.forModel('antigravity', 'nano-banana-pro');
   assert.deepEqual(back, [{ key: 'image', label: '生图', left: null, resetAt: 0 }], '到点恢复只说能用，不拿聊天的额度充数');
-  const picker = await readFile(path.join(platRoot, 'lib/agent/model-picker.js'), 'utf8');
-  assert.match(picker, /\['five', 'week', 'model', 'image'\]/, '额度条画生图那一条');
-  const chatJs = await readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8');
-  assert.match(chatJs, /left: w\.key === 'image' \? null : 100/, '前端到点把生图那一条换成能用');
 });
 test('Antigravity 没登录不反复弹登录页：没用过 agy 不问，问了没回半小时内不再问', async () => {
   const { createUsage } = await import('../lib/agent/usage.mjs');
@@ -395,12 +392,6 @@ test('Agent 登录过期检测与一键登录入口（usage.mjs / switch.mjs / c
   assert.deepEqual(fable.map(w => [w.key, w.label, w.left]), [['five', '5 小时', 69], ['week', '每周', 97], ['model', 'Fable 每周', 60]]);
   assert.deepEqual((await scoped.forModel('claude', 'claude-opus-5-5')).map(w => w.key), ['five', 'week'], '别的模型不带 Fable 那份');
 
-  const chatJs = await readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8');
-  assert.match(chatJs, /未登录 · 去登录/, '底栏未登录时应显示登录入口按钮');
-  assert.match(await readFile(new URL('../lib/agent/chat.css', import.meta.url), 'utf8'), /\.loginbtn, \.loginslot \{ flex: none; white-space: nowrap; \}/, '窄屏上登录钮不折行');
-  assert.match(chatJs, /重新登录/, '登录过期提示旁应附带重新登录按钮');
-  assert.doesNotMatch(chatJs, /drawUsage\(\[\]\);/, '切换模型时不应清空已缓存的用量圆环');
-
   // 验证 SWR：过期后立即先返回旧缓存，同时后台刷新并触发 onFresh
   let clk = 1000, calls = 0, freshCount = 0;
   const swr = createUsage({
@@ -418,6 +409,58 @@ test('Agent 登录过期检测与一键登录入口（usage.mjs / switch.mjs / c
   const next = await swr.forModel('claude', 'claude-opus');
   assert.equal(next[0].left, 80, '刷新后应读到新值');
 });
+test('对话页：过了恢复时间的额度当场按恢复显示；没登录给登录钮、登录过期的提示旁也给；换模型不清掉已有的额度圈', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'me', text: '你好', at: 1 }, { k: 'note', text: 'Claude 登录过期了，需要重新登录', at: 2 }], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=demo`);
+    await page.waitForSelector('.row.note .loginbtn');
+    const models = ['opus', 'sonnet'].map(model => ({ agent: 'claude', model, name: model, group: 'Claude' }));
+    const post = m => page.evaluate(x => postMessage(x, '*'), m);
+    const tune = model => post({ catbox: 'tune', models, agent: 'claude', model, effort: '' });
+    const usage = (windows, more = {}) => post({ catbox: 'usage', agent: 'claude', model: 'opus', windows, ...more });
+    const tips = () => page.$$eval('#usage [role="img"]', els => els.map(e => e.getAttribute('aria-label')).join());
+    await tune('opus');
+    await usage([{ key: 'five', label: '5 小时', left: 0, resetAt: Date.now() - 1000 }]);
+    await page.waitForSelector('#usage .ring', { state: 'attached' });
+    assert.equal(await tips(), '5 小时还剩 100%');
+    await usage([{ key: 'image', label: '生图', left: 0, resetAt: Date.now() - 1000 }]);
+    await page.waitForSelector('#usage .qdot.ok', { state: 'attached' });
+    await usage([{ key: 'five', label: '5 小时', left: 40, resetAt: 0 }]);
+    await page.waitForSelector('#usage .ring', { state: 'attached' });
+    await tune('sonnet');
+    assert.equal(await tips(), '5 小时还剩 40%', '换模型时额度圈还在');
+    await usage([], { model: 'sonnet', authNeeded: true });
+    const login = await page.waitForSelector('#login-slot .loginbtn', { state: 'attached' });
+    assert.equal(await login.evaluate(e => getComputedStyle(e).whiteSpace), 'nowrap', '窄屏上不折行');
+  } finally { await page.close(); srv.close(); }
+});
+
+test('外壳：存着的额度过了恢复时间，不等例行的那一轮就重拉', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-usage-due-'));
+  const box = createCatbox({ home: top, selfDir: platRoot, catboxDir: path.join(top, 'nest'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage();
+  let asked = 0;
+  try {
+    await page.route('**/term/**', r => r.fulfill({ contentType: 'text/html', body: '<p>话</p>' }));
+    await page.route('**/api/chat/model?*', r => r.fulfill({ json: { agent: 'claude', model: 'opus', effort: '', tunes: {}, models: [{ agent: 'claude', model: 'opus', name: 'Opus', group: 'Claude' }] } }));
+    await page.route('**/api/chat/image?*', r => r.fulfill({ json: { options: [] } }));
+    await page.route('**/api/chat/usage?*', r => { if (r.request().url().includes('models=')) asked++; return r.fulfill({ json: { windows: [{ key: 'five', label: '5 小时', left: 0, resetAt: 1000 }], byModel: {} } }); });
+    await page.clock.install();
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    await until(async () => { await page.clock.runFor(1000); return asked && await page.evaluate(() => !!localStorage.getItem('catbox.usageCache')); }, '打开时取一次额度并写入缓存');
+    const first = asked;
+    // 例行重拉要隔 170 秒，这里只拨一分钟（分步拨钟，确保缓存落盘后再触发定时重拉）
+    await page.clock.runFor(30000);
+    await page.clock.runFor(30000);
+    await until(() => asked > first, '到点的额度马上重拉');
+  } finally { await page.close(); box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r)); await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
+});
+
 test('本地 Agent（Goose + Ollama）与本地生图（mflux）接入及切走即时卸载内存', async () => {
   const { BUILTIN_AGENTS, IMAGE_AGENTS, IMAGE_MODELS } = await import('../lib/agent/agents.mjs');
   const { unloadOllama } = await import('../lib/agent/local.mjs');

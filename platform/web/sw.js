@@ -10,7 +10,7 @@ const WAIT_MS = 4000, API_WAIT_MS = 12000, KEEP_MS = 60000, DOUBT_MS = 1000, PAG
 // 安卓 App 一打开带 ?boot=1：有存货直接 0ms 先给人看，后台同时问电脑刷新缓存（连电脑的事在右上角和离线浮层显示，不再闪错误页或整屏连接页）
 const BOOT_WAIT_MS = 0;
 let doubt = false;
-const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/cluster|api\/devices\/web|api\/connections\/token|api\/page|page)\b/;
+const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/chat\/search|api\/cluster|api\/devices\/web|api\/connections\/token|api\/page|page|_catbox_local)\b/;
 const SKIP_PARAMS = ['_cb', 'v', 't', '_', 'boot'];
 // 对话页 HTML 静态内容与 id/tone/phone/hidden 无关，统一按 /term/chat 存一份，离线切换任何对话或深浅色都不漏缓存
 const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang', 'hidden'];
@@ -18,7 +18,8 @@ const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang', 'hidden'];
 const WRITE_PAGE = '/raw/catbox/tabs/write/index.html';
 // 装好时只预存主服务上的核心外壳静态文件（并行），不碰 /term/ 以免对话服务未起时卡住 install
 const CORE_URLS = ['/', '/shell.css', '/shell.js', '/android-bridge.js', '/i18n.js', '/theme.css', '/logo.svg', '/loading.svg', '/outbox.js', '/loading.css', ...['index.html', 'write.js', 'write.css'].map(f => `/raw/catbox/tabs/write/${f}`)];
-const NOISY_MS = 30000;   // 外壳每 1.5 秒取一次的接口：最多 30 秒存一次，别一直写
+const NOISY_MS = 5000;   // 接口：同一个地址最多 5 秒存一次，别一直写；这中间来的留着最新那份（held），到点补存、要用存货时当场补存，最后一次改动不丢
+const held = new Map();
 const PREFETCH_MS = 10 * 60e3;
 const lastPut = new Map(), lastPrefetch = new Map(), keeping = new Set();
 // 存货有上限：条数超过 MAX_KEYS、或这台设备上占的超过 MAX_BYTES，先删最早存的（再存一遍的算新的），不然几个月下来越积越多（归档了的对话的页也一直留着）
@@ -58,6 +59,7 @@ const tagOf = async (url, image) => { const u = new URL(url), code = codeOf(u), 
 const tagged = (res, tag) => { if (!tag || res.headers.get('X-Catbox-Live')) return res; const headers = new Headers(res.headers); headers.delete('Content-Encoding'); headers.delete('Content-Length'); headers.set('X-Catbox-Tag', tag); return new Response(res.body, { status: res.status, headers }); };
 // 存着的这份还是不是现在这版：是就直接用，一趟都不跑
 async function fresh(req, u, key) {
+  if (u.pathname === '/i18n.js' && u.searchParams.has('t')) return null;
   const theme = u.pathname === '/theme.css' && !u.searchParams.has('t');
   const tag = theme ? '' : await tagOf(req.url, isImage(req, u));
   if (!tag && !theme) return null;
@@ -182,7 +184,7 @@ async function withoutIncognito(u, res) {
   if (!incognito.ids.size || !/^\/(term\/)?api\//.test(u.pathname) || !/json/.test(res.headers.get('Content-Type') || '')) return res;
   const text = await res.clone().text();
   if (![...incognito.ids].some(id => text.includes(JSON.stringify(id)))) return res;
-  const theirs = x => !!x && typeof x === 'object' && (incognito.ids.has(x.owner) || incognito.ids.has(x.id) || incognito.ids.has(x.chat) || incognito.ids.has(x.from));
+  const theirs = x => !!x && typeof x === 'object' && (incognito.ids.has(x.owner) || incognito.ids.has(x.id) || incognito.ids.has(x.chat) || incognito.ids.has(x.from) || incognito.ids.has(x.target) || incognito.ids.has(x.runBy));
   const clean = v => {
     if (Array.isArray(v)) return v.filter(x => !theirs(x)).map(clean);
     if (v && typeof v === 'object') {
@@ -221,11 +223,24 @@ async function save(key, res, from) {
   if (u.pathname !== '/api/tree' && await isIncognito(u)) return;
   const now = Date.now();
   // 左栏清单一有变就存（新建的对话马上断网也在里面），别的接口太频繁的隔一阵存一次
-  if (/\/api\//.test(u.pathname) && u.pathname !== '/api/tree' && u.pathname !== '/term/api/agent/image' && u.pathname !== '/api/file/read' && now - (lastPut.get(key) || 0) < NOISY_MS) return;
+  if (/\/api\//.test(u.pathname) && u.pathname !== '/api/tree' && u.pathname !== '/term/api/agent/image' && u.pathname !== '/api/file/read' && now - (lastPut.get(key) || 0) < NOISY_MS) {
+    if (!held.has(key)) setTimeout(() => void flush(key).catch(() => {}), NOISY_MS - (now - lastPut.get(key)));
+    if (!(held.get(key)?.from > from)) held.set(key, { res, from });
+    return;
+  }
+  // 比这份新的还攒着：到点会存，不倒回去
+  if (!(held.get(key)?.from > from)) held.delete(key);
   lastPut.set(key, now);
   const cache = await caches.open(CACHE);
   if (!await put(cache, key, res, from)) lastPut.delete(key);   // 没存进去的不算存过，下一份照样存
   await trim();
+}
+// 攒着的那份存进去
+async function flush(key) {
+  const h = held.get(key);
+  if (!h) return;
+  held.delete(key); lastPut.set(key, Date.now());
+  await put(await caches.open(CACHE), key, h.res, h.from);
 }
 // 生成型页面开过一次：把它那一页文件夹里的都存下
 async function prefetchPage(url) {
@@ -287,7 +302,7 @@ self.addEventListener('fetch', e => {
     keeping.add(key);
     const rawNet = fetch(req).finally(() => keeping.delete(key));
     let failed = false, settled = false;
-    const net = rawNet.then(async res => {
+    const take = async (res, at = from) => {
       heard();
       // 页面和静态文件：服务端重启等瞬时 5xx 不覆盖缓存，有存货时优先用存货。
       // 接口：电脑明明回了出错，照实给页面（页面自己说没读到），不拿旧数据冒充现在的
@@ -295,36 +310,44 @@ self.addEventListener('fetch', e => {
       doubt = false;
       if (cacheable(res)) {
         // 存和顺带存整页文件夹都放后台，不拖慢这次回应（回应先拿了存着的那份时事件已经结束，就不再延寿）
-        const later = Promise.all([save(key, tagged(res.clone(), tag), from), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
+        const later = Promise.all([save(key, tagged(res.clone(), tag), at), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
         try { e.waitUntil(later); } catch { /* 事件已结束：照样在跑 */ }
       }
       return res;
-    });
+    };
+    const net = rawNet.then(r => take(r));
     // 电脑那边回了就用它；连不上、返回 5xx 或等太久用存着的；都没有就照旧报错（页面自己显示连不上）
     // 接口（/api/）和模板服务的页慢一点也等它，在线时不拿旧数据充数；手机自己说没网或冷启动（?boot=1）且有存货时直接拿存货，后台刷新
     const kept = caches.match(key);
     const has = !!(await kept);
-    const instant = self.navigator.onLine === false || ((offline || down) && has) || (doubt && has && BOOT_WAIT_MS === 0);
+    const last = async () => { if (!held.has(key)) return kept; await flush(key).catch(() => {}); return caches.match(key); };   // 存货：先把攒着的补进去
+    // 不信任 self.navigator.onLine（安卓 WebView 切网后可能卡在 false），仅以真实心跳同步的 offline、自身探测的 down 与冷启动 doubt 为准
+    const instant = ((offline || down) && has) || (doubt && has && BOOT_WAIT_MS === 0);
     if (instant && has) {
       // 后台仍继续刷新缓存；如果这次不是冷启动而是明确离线/失败，提醒外壳查心跳
       try { e.waitUntil(net.catch(() => null)); } catch { /* 忽略 */ }
       if (!doubt) void hint();
-      return stale(url, await kept);
+      return stale(url, await last());
     }
     const wait = doubt && has ? BOOT_WAIT_MS : /\/api\//.test(url.pathname) ? API_WAIT_MS : WAIT_MS;
     const late = new Promise(r => setTimeout(() => r(null), wait)), answer = net.catch(() => { failed = true; return null; }).finally(() => { settled = true; });
     // 一秒还没回音就去问电脑在不在：真连不上时，等完这一个，后面的不用再等
-    if (has) setTimeout(() => { if (!settled) void reach(); }, DOUBT_MS);
+    // 外壳手上还没有左栏清单时（刚打开，带着 X-Catbox-First），问出来不在就马上给存着的：它只等 15 秒，干等满再问一遍就撞线了。
+    // 手上有清单的照常等新的：网慢时给它旧的只会被丢掉，反而更晚看到
+    const first = url.pathname === '/api/tree' && req.headers.has('x-catbox-first');
+    const mute = has ? new Promise(r => setTimeout(() => { if (!settled) void reach().then(ok => { if (!ok && first) r(null); }); }, DOUBT_MS)) : late;
     // 模板服务的页最多等到什么时候；接口没有上限，旧的会被当成现在的
     const end = has && !/\/api\//.test(url.pathname) ? new Promise(r => setTimeout(() => r(null), PAGE_MAX_MS)) : null, capped = p => (end ? Promise.race([p, end]) : p);
-    let got = await Promise.race([answer, late]);
+    let got = await Promise.race([answer, late, mute]);
     if (got) return got;
-    if (has && /\/api\/|^\/svc\//.test(url.pathname) && (failed || !settled) && await reach()) {
-      got = await capped(failed ? fetch(req).catch(() => null) : answer);
+    // 接口等了这么久、电脑又在：多半是这条连接已经断了（手机睡醒、换了网），等不来回音也等不来报错。原来的留着，另发一次，谁先回用谁的；没存过的也一样
+    const again = () => { const at = Date.now(); return fetch(req).then(r => take(r, at)).catch(() => null); }, either = (x, y) => Promise.race([x, y]).then(r => r || Promise.all([x, y]).then(l => l.find(Boolean) || null));
+    if (!(has && down && first) && (has ? /\/api\/|^\/svc\//.test(url.pathname) && (failed || !settled) : /\/api\//.test(url.pathname) && !settled) && await reach()) {
+      got = await capped(failed ? again() : /\/api\//.test(url.pathname) ? either(answer, again()) : answer);
       if (got) return got;
       if (failed && /\/api\//.test(url.pathname)) return rawNet;   // 电脑在、这个接口就是没读到：照实说
     }
-    if (has) { void hint(); return stale(url, await kept); }
+    if (has) { void hint(); return stale(url, await last()); }
     // 打开页面（含右栏框里的）连不上又没存过：给一张说明页，不露浏览器自己的错误页
     return req.mode === 'navigate' ? rawNet.catch(() => notSaved(url)) : rawNet;
   })());

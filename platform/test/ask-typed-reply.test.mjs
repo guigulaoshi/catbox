@@ -8,9 +8,8 @@ import test from 'node:test';
 import { createClaudeDriver } from '../lib/agent/drivers/claude.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { fakeCommand } from './_fake.mjs';
+import { until } from './_until.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await ok()) return true; await sleep(30); } return false; };
 
 // 假 Claude 命令行：第一句话先问一个选择题；问题挂着时来的话照真命令行那样不理（排着）；收到提问的回应才把回应原样说出来、结束这一轮
 const FAKE = `const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
@@ -29,10 +28,10 @@ test('提问挂着时在输入框打字：当成对这个提问的回答送回�
   try {
     await s.start();
     s.send('帮我改备份');
-    assert.ok(await until(() => s.phase === 'ask'), '先问了一个选择题');
+    await until(() => s.phase === 'ask', '先问了一个选择题');
     s.send('先不改，保持原样');
-    assert.ok(await until(() => now().items.some(x => x.k === 'ai' && /收到：.*先不改，保持原样/.test(x.text))), '这句当回答送到了');
-    assert.ok(await until(() => ['done', 'idle'].includes(s.phase)), '这一轮做完，不停在等你回答');
+    await until(() => now().items.some(x => x.k === 'ai' && /收到：.*先不改，保持原样/.test(x.text)), '这句当回答送到了');
+    await until(() => ['done', 'idle'].includes(s.phase), '这一轮做完，不停在等你回答');
     assert.equal(s.queued().length, 0, '没有另排一条');
   } finally { s.close?.(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 });

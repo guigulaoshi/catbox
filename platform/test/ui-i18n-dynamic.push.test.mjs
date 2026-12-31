@@ -72,6 +72,12 @@ test('英文界面：中栏顶上的对话名（连同上级名字）标了不�
     assert.ok(where.some(t => t.includes('生活')), JSON.stringify(where));
     await page.click('#ask-dir');
     assert.equal(await asked, 'Folder');
+    // 重名：目录那行跟真建出来的一样往后编号
+    await page.selectOption('#ask-in', 'life');
+    await page.fill('#ask-name', 'trip2');
+    assert.match(await page.getAttribute('#ask-dir', 'title'), /trip2$/);
+    await page.fill('#ask-name', 'trip');
+    assert.match(await page.getAttribute('#ask-dir', 'title'), /trip 2$/);
   } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
@@ -199,7 +205,7 @@ test('英文界面：右栏 Tasks 运行卡片的工具动词前缀译为英文�
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
   try {
-    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=en`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=catbox&view=procs&lang=en`);
     await page.waitForSelector('.run-card .run-what', { timeout: 5000 });
     const info = await page.$eval('.run-card .run-now', e => ({
       step: e.querySelector('.run-step')?.textContent.trim() || '',
@@ -244,7 +250,7 @@ test('英文界面：正在回复时换厂商的确认、存储没数成、归�
   const [code, shell, inv] = await Promise.all([read('web/i18n.js'), read('web/shell.js'), read('tabs/inventory/inventory.js')]);
   // 说明从源码里取，改了文案没改词条会在这里拦下
   const said = [...shell.matchAll(/`((?:归档|彻底删除)「\$\{n\.name\}」[^`]+)`/g), ...shell.matchAll(/`(「[^`]*」里有正在录的音[^`]+)`/g)].map(m => m[1].replace(/\$\{[^}]+\}/g, 'Foo'));
-  assert.equal(said.length, 6, JSON.stringify(said));
+  assert.ok(said.length >= 6, JSON.stringify(said));   // 取不出来了要知道，多写几句不算错
   said.push('当前回复结束后，这一段写好交接稿交给 Codex 接着做。', '这一段写好交接稿交给 Codex 接着做。', /'(没数成[^']+)'/.exec(inv)[1]);
   const page = await browser.newPage();
   try {
@@ -412,7 +418,7 @@ test('英文界面：文档 › 简介与规范里的「猫窝」分组译为 Ca
   } finally { await page.close(); server.closeAllConnections?.(); server.close(); }
 });
 
-test('英文界面：存储统计页「By chat」图例猫窝译为 CatBox，扫描中按钮文字透明不与转圈重叠', { skip }, async () => {
+test('英文界面：存储统计页「By chat」图例猫窝译为 CatBox，扫描中按钮在字后面转圈、不叠在字上', { skip }, async () => {
   const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
   const inv = {
     scanning: true,
@@ -447,8 +453,8 @@ test('英文界面：存储统计页「By chat」图例猫窝译为 CatBox，扫
       return {
         names,
         disabled: again.disabled,
-        busy: again.classList.contains('busy'),
-        color: getComputedStyle(again).color,
+        busy: again.getAttribute('aria-busy'),
+        ring: getComputedStyle(again, '::after').width, text: again.textContent, over: again.scrollWidth > again.clientWidth,
       };
     });
     assert.deepEqual(res.names, [
@@ -456,8 +462,8 @@ test('英文界面：存储统计页「By chat」图例猫窝译为 CatBox，扫
       { text: '示例项目', no: true },
     ]);
     assert.equal(res.disabled, true);
-    assert.equal(res.busy, true);
-    assert.equal(res.color, 'rgba(0, 0, 0, 0)', '扫描中按钮文字必须透明，避免与转圈重叠');
+    assert.deepEqual([res.busy, res.ring, res.over], ['true', '13px', false], '扫描中按钮在字后面转圈，不叠在字上、不撑出去');
+    assert.ok(res.text && !/[\u4e00-\u9fff]/.test(res.text), res.text);
   } finally { await page.close(); server.closeAllConnections?.(); server.close(); }
 });
 

@@ -8,9 +8,14 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { until } from './_until.mjs';
 
 const script = path.join(path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url)))), 'skills', 'catbox-export', 'scripts', 'git-mirror.mjs');
 const freePort = () => new Promise(r => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+
+const serving = get => until(() => get().then(r => r || true, () => false), '镜像服务起来');
+// 先等它退出再删目录：Windows 上还开着的删不掉
+const stop = async (child, dir) => { if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(r => child.once('exit', r)); child.kill(); await gone; } await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); };
 
 test('git 镜像：%2e%2e%2f 解开后带 .. 的请求一律 403', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-mirror-'));
@@ -18,13 +23,11 @@ test('git 镜像：%2e%2e%2f 解开后带 .. 的请求一律 403', async () => {
   const port = await freePort();
   const child = spawn(process.execPath, [script, root, '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
   try {
-    let r;
-    for (let i = 0; i < 50; i++) { try { r = await fetch(`http://127.0.0.1:${port}/%2e%2e%2fother/info/refs?service=git-upload-pack`); break; } catch { await new Promise(x => setTimeout(x, 100)); } }
-    assert.equal(r?.status, 403);
+    const r = await serving(() => fetch(`http://127.0.0.1:${port}/%2e%2e%2fother/info/refs?service=git-upload-pack`));
+    assert.equal(r.status, 403);
     assert.equal((await fetch(`http://127.0.0.1:${port}/x/..%2f..%2fother/info/refs`)).status, 403);
   } finally {
-    child.kill();
-    await rm(top, { recursive: true, force: true });
+    await stop(child, top);
   }
 });
 
@@ -39,14 +42,13 @@ test('git 镜像：标签多的仓库（请求会压缩）能克隆，也能接�
   const port = await freePort();
   const child = spawn(process.execPath, [script, path.join(top, 'repos'), '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/`); break; } catch { await new Promise(x => setTimeout(x, 100)); } }
+    await serving(() => fetch(`http://127.0.0.1:${port}/`));
     await git(top, 'clone', '-q', `http://127.0.0.1:${port}/r`, dst);
     await add(41, 42);
     await git(dst, 'pull', '-q', '--tags');
     assert.equal((await git(dst, 'tag')).trim().split('\n').length, 42);
   } finally {
-    child.kill();
-    await rm(top, { recursive: true, force: true });
+    await stop(child, top);
   }
 });
 
@@ -56,14 +58,13 @@ test('git 镜像：// 开头、带 NUL 的请求不让服务退出；编码过�
   const child = spawn(process.execPath, [script, top, '--port', String(port), '--host', '127.0.0.1'], { stdio: 'ignore' });
   const get = p => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port, path: p }, r => { r.resume(); resolve(r.statusCode); }).on('error', reject));
   try {
-    for (let i = 0; i < 50; i++) { try { await get('/'); break; } catch { await new Promise(x => setTimeout(x, 100)); } }
+    await serving(() => get('/'));
     await get('//');
     assert.equal(await get('/a%00'), 400);
     assert.equal(await get('/r/git%2Dreceive%2Dpack'), 403);
     assert.equal(await get('/r/info/refs?service=git%2Dreceive%2Dpack'), 403);
     assert.equal(child.exitCode, null, '服务还活着');
   } finally {
-    child.kill();
-    await rm(top, { recursive: true, force: true });
+    await stop(child, top);
   }
 });

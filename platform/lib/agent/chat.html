@@ -7,11 +7,10 @@
 <style>
 /* 样式表还没到（或者没加载成功正在重试）时，只露出一个加载转圈，不露出没样式的白底输入框 */
 html:not(.booted) body > :not(#boot) { visibility: hidden; }
-#boot { position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; background: #fff; }
-:root[data-mode="dark"] #boot { background: #16171c; }
+/* 和平台一样的蜂蜜色转圈（/loading.svg，和外壳垫的、.cb-page 同一点）：样式表还没到，写在这里 */
+#boot { position: fixed; inset: 0; z-index: 2147483647; background: #fff url(/loading.svg) center 30% / 26px no-repeat; }
+:root[data-mode="dark"] #boot { background-color: #16171c; }
 html.booted #boot { display: none; }
-/* 和平台一样的蜂蜜色转圈（/loading.svg）：样式表还没到，写在这里 */
-#boot::before { content: ""; width: 26px; height: 26px; background: url(/loading.svg) center / contain no-repeat; }
 </style>
 <script>
 // 样式表没加载成功就换个地址重取几次；页面脚本没加载成功或者一直没起来，整页重开（一分钟内最多重开一次）
@@ -48,14 +47,14 @@ html.booted #boot { display: none; }
 <div id="boot" role="status" aria-label="正在打开"></div>
 <!-- Agent 对话（platform/agent/host.mjs）：一条一段对话；底下接哪家的命令行由CatBox管，这一页只管说话 -->
 <div id="syncbar" class="syncbar" role="progressbar" aria-label="正在更新" hidden></div>
-<div id="reconnbar" class="reconnbar" role="status" aria-live="polite" hidden><i class="ring cb-loading inline" aria-hidden="true"></i><span>对话服务连接中断，正在重连…</span></div>
-<div id="downbar" class="downbar" role="alert" hidden><i class="ring cb-loading inline" aria-hidden="true" hidden></i><span class="downsay"><b></b><span class="downwhy"></span></span><span class="downacts"></span></div>
+<div id="reconnbar" class="reconnbar" role="status" aria-live="polite" hidden><i class="cb-loading inline" aria-hidden="true"></i><span>对话服务连接中断，正在重连…</span></div>
+<div id="downbar" class="downbar" role="alert" hidden><i class="cb-loading inline" aria-hidden="true" hidden></i><span class="downsay"><b></b><span class="downwhy"></span></span><span class="downacts"></span></div>
 <main id="log" aria-label="对话" aria-live="polite"></main>
 <button id="tobottom" class="tobottom" type="button" aria-label="到底部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
 <form id="say" class="say">
   <div id="saydrag" class="saydrag" role="separator" aria-label="输入框高度" aria-orientation="horizontal"></div>
   <div id="stuck" class="stuck" role="status" hidden><span>好几分钟没动静了</span><button id="halt" type="button">停下</button><button id="again" type="button">重开</button></div>
-  <div class="workrow"><div id="working" class="runbar working" role="button" tabindex="0" aria-label="正在干"><i class="ring cb-loading inline" aria-hidden="true"></i><span class="barlabel">前台</span><span id="workwhat" class="barwhat">思考中…</span><span id="worktime" class="bartime">0:00</span><span class="barmore" aria-hidden="true">›</span></div></div>
+  <div class="workrow"><div id="working" class="runbar working" role="button" tabindex="0" aria-label="正在干"><i class="cb-loading inline" aria-hidden="true"></i><span class="barlabel">正在做</span><span id="workwhat" class="barwhat">思考中…</span><span id="worktime" class="bartime">0:00</span><span class="barmore" aria-hidden="true">›</span></div></div>
   <div id="bgwait" class="runbar bgwait" role="status" hidden></div>
   <div id="switching" class="runbar switching" role="status" hidden></div>
   <div id="startbar" class="startbar" hidden></div>
@@ -82,11 +81,14 @@ html.booted #boot { display: none; }
 <div id="popback" class="popback" hidden></div>
 <div id="viewer" class="viewer" hidden><div class="vbox"><img id="viewer-img" alt=""><button id="viewer-close" class="close" type="button" aria-label="关上"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
 <dialog id="sure" class="sure" aria-labelledby="sure-title"><form method="dialog"><h3 id="sure-title"></h3><p></p><div class="acts"><button id="sure-no" value="no" type="button">取消</button><button id="sure-yes" value="yes" type="submit" class="main">换</button></div></form></dialog>
-<div id="cover" class="cover wait"><div class="cb-loading" aria-hidden="true"></div><p></p><button type="button" hidden></button></div>
+<div id="cover" class="cover wait"><div class="cb-loading cb-page" aria-hidden="true"></div><p></p><button type="button" hidden></button></div>
 <script src="/raw/catbox/lib/agent/model-picker.js"></script>
 <script src="/raw/catbox/web/vendor/marked.umd.js"></script>
 <script src="/raw/catbox/web/tables.js"></script>
+<script src="/raw/catbox/web/math.js"></script>
+<script src="/raw/catbox/web/vendor/marked-katex-extension.umd.js"></script>
 <script src="/raw/catbox/web/headset.js"></script>
+<script src="/raw/catbox/web/enter.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

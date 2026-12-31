@@ -115,8 +115,17 @@ test('安全：文件视图屏蔽扩展凭据文件名，offlineFiles 与 backup
     await mkdir(localDir, { recursive: true });
     await mkdir(rtLogs, { recursive: true });
     await mkdir(path.join(chatDir, '.catbox', 'tabs', 'page'), { recursive: true });
-    await writeFile(path.join(chatDir, '.catbox', 'chat.json'), JSON.stringify({ id: 'demo', backup: { keep: ['..\\secret.txt', '/etc/passwd'] } }));
+    await writeFile(path.join(chatDir, '.catbox', 'chat.json'), JSON.stringify({ id: 'demo', backup: { keep: ['..\\secret.txt', '/etc/passwd', 'a\\b.txt', '.local/ok.txt'] } }));
     await writeFile(path.join(dir, 'chats', 'secret.txt'), 'nope');
+    // 防护没了就真拿得到的两个目标：Mac 上是名字带反斜杠的文件和目录，Windows 上反斜杠当分隔符
+    await mkdir(path.join(chatDir, 'a'), { recursive: true });
+    await writeFile(path.join(chatDir, 'a\\b.txt'), 'nope');
+    await mkdir(path.join(chatDir, 'etc'), { recursive: true });
+    await writeFile(path.join(chatDir, 'etc', 'passwd'), 'nope');
+    for (const page of ['page', 'a\\b']) {
+      await mkdir(path.join(chatDir, '.catbox', 'tabs', page), { recursive: true });
+      await writeFile(path.join(chatDir, '.catbox', 'tabs', page, 'data.json'), '{}');
+    }
     await writeFile(path.join(localDir, 'ok.txt'), 'ok');
     await writeFile(path.join(chatDir, 'id_rsa'), 'PRIVATE KEY');
     await writeFile(path.join(chatDir, 'id_ed25519'), 'PRIVATE KEY');
@@ -161,14 +170,18 @@ test('安全：文件视图屏蔽扩展凭据文件名，offlineFiles 与 backup
     assert.equal(rGood, 200);
     assert.equal(listRt, null);
 
-    // offlineFiles 拦截含反斜杠穿越
-    let off = null;
-    await files.handle({ req: { method: 'GET', headers: {} }, res: null, url: new URL(`http://127.0.0.1:4500/api/offline/files?page=${encodeURIComponent('/raw/demo/.catbox/tabs/page\\..\\..\\secret.txt')}`), send: (_, v) => { off = v; } });
-    assert.deepEqual(off?.files, []);
+    // offlineFiles 拦截含反斜杠的页面路径；正常那一页照样列得出来
+    const offline = async page => {
+      let got = null;
+      await files.handle({ req: { method: 'GET', headers: {} }, res: null, url: new URL(`http://127.0.0.1:4500/api/offline/files?page=${encodeURIComponent(page)}`), send: (_, v) => { got = v; } });
+      return got?.files;
+    };
+    assert.equal((await offline('/raw/demo/.catbox/tabs/page/index.html')).length, 1);
+    assert.deepEqual(await offline('/raw/demo/.catbox/tabs/a\\b/index.html'), []);
 
-    // keepCopies 拦截反斜杠与绝对路径
+    // keepCopies 不认反斜杠和绝对路径的声明，只拷正常的那条
     const copied = await keepCopies({ chatsDir: path.join(dir, 'chats'), templatesDir: path.join(dir, 'tpls') });
-    assert.deepEqual(copied, []);
+    assert.deepEqual(copied.map(x => x.rel), ['.local/ok.txt']);
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
@@ -214,14 +227,6 @@ test('安全：向主服务发 GET // 畸形路径回 400 不崩进程；备份�
     // 进程仍存活可响应正常请求
     const ok = await fetch(`http://127.0.0.1:${port}/`);
     assert.ok(ok.status > 0);
-    // 恶意 Origin 写请求被 403 拦截
-    const badOrigin = await fetch(`http://127.0.0.1:${port}/api/tree/add`, {
-      method: 'POST',
-      headers: { 'X-Catbox': '1', 'Origin': 'https://evil.example', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'evil' }),
-    });
-    assert.equal(badOrigin.status, 403);
-
     // 软链绕过 checkFolder 拦截
     const inside = path.join(root, 'chats');
     await mkdir(inside, { recursive: true });

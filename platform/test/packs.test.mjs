@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { createCards, readCards } from '../lib/cards.mjs';
 import { alive, shellArgv } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 async function pack(dir, id, { card = {}, api = '', ui = true } = {}) {
@@ -138,7 +139,6 @@ test('后台任务：确认了才登记进平台定时；用户改的不覆盖�
   } finally { c.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
-const until = async (ok, what) => { for (let i = 0; i < 400; i++) { const v = await ok(); if (v) return v; await new Promise(r => setTimeout(r, 25)); } assert.fail(`等不到：${what}`); };
 // 假的平台：定时存在内存里；refuse(任务) 返回真的那条存不上
 function fakePlatform(chat, refuse = () => false) {
   const tasks = new Map(), calls = [], say = (o, status = 200) => new Response(JSON.stringify(o), { status });

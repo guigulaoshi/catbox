@@ -6,7 +6,7 @@
 - **手机和电脑多对多**：一台电脑配几台手机（`lib/devices.mjs`），一台手机或桌面外壳也能配几台电脑；配新电脑加进来不覆盖、切过去。电脑名来自 `lib/os.mjs` 的 `computerName`，经配对接口和 `/api/tree` 的 `computer` 报给客户端。
   - 安卓壳按证书指纹各记一台的地址、配对、离线版和名字；顶栏左边显示现在连的电脑名，点开能换、移除、添加（桥 `host.list / host.use / host.remove / host.add`），离线小条和连不上的整屏页也能换。
   - 桌面外壳（`app/hosts.mjs`）在 `userData/hosts.json` 记本机和已配对远端（含局域网自签证书指纹 TOFU），在「设置 › 连接 › 电脑」、菜单栏「电脑」、断线页 `app/remote-fail.html` 与离线小条切换、添加或移除。上次停在远端的下次直接连远端、不起本机服务，切回本机时按需起；退出只收在跑的本机服务、绝不碰远端。连远端时标题标 `CatBox · <电脑名>`，并隔离本机专属能力（选本地目录、加载本机插件、上报网页登录）。
-- **网页版**：固定密码在「设置 › 连接 › 网页版」（`tabs/settings/web-access.js`、`GET/POST /api/devices/web`）开关与重置；浏览器打开外网地址（`web/pair.html`、`GET /api/devices/auth-mode`、`POST /api/devices/login`）输密码登录即发设备凭据并记入设备列表。
+- **网页版**：固定密码在「设置 › 连接 › 网页版」（`tabs/settings/web-access.js`、`GET/POST /api/devices/web`）开关与重置；浏览器打开外网地址（`web/pair.html`、`GET /api/devices/auth-mode`、`POST /api/devices/login`）输密码登录即发设备凭据并记入设备列表。重置密码时，用密码登录的设备（`devices.json` 里 `by: 'pw'`）全部退出、连接当场断开，点重置的那台除外；用配对码连的不受影响，以前连的没记怎么连上的（没有 `by`）不动、告诉用户有几台。
 
 退出、启动、崩溃后拉起见 [lifecycle.md](lifecycle.md)。
 

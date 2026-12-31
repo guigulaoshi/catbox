@@ -93,40 +93,40 @@ test('服务型页面：服务停掉后 SSE 与切走再切回都能切回等待
   }]);
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   page.setDefaultTimeout(15000);
-  let state = { up: true, running: true, asleep: false }, procsAsked = 0;
+  let state = { up: true, running: true, asleep: false };
   await page.route(`http://127.0.0.1:${port}/**`, r => (state.up ? r.continue() : r.abort('connectionrefused')));
   await page.route('**/api/procs/wake', r => r.fulfill({ json: { managed: true, up: state.up, woke: false } }));
-  await page.route('**/api/procs?*', r => { procsAsked++; return r.fulfill({ json: { services: [{ owner: 'aa', name: '小站', port, managed: true, up: state.up, running: state.running, asleep: state.asleep }] } }); });
+  await page.route('**/api/procs?*', r => r.fulfill({ json: { services: [{ owner: 'aa', name: '小站', port, managed: true, up: state.up, running: state.running, asleep: state.asleep }] } }));
   try {
     await page.goto(b.base);
     await page.click('.node[data-id="aa"] .name');
     await page.waitForSelector('iframe[name="cb:aa|ui:页"]');
     const frameUrl = () => page.frames().find(f => f.name() === 'cb:aa|ui:页')?.url() || '';
-    await until('首次进入加载到真页面', () => frameUrl().startsWith(`http://127.0.0.1:${port}/p`));
+    await until(() => frameUrl().startsWith(`http://127.0.0.1:${port}/p`), '首次进入加载到真页面');
 
     // 服务正在启动中（up: false, running: true）：收到 procs 事件不误切回等待页
-    const before = procsAsked;
     state = { up: false, running: true, asleep: false };
+    const answered = page.waitForResponse(r => r.url().includes('/api/procs?'));
     b.box.events.emit('procs', { owner: 'aa', name: '小站' });
-    await until('收到 procs 事件后查过一次状态', () => procsAsked > before);
+    await (await answered).finished();   // 外壳拿到这次的状态了，再过两帧看它切没切
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.ok(frameUrl().startsWith(`http://127.0.0.1:${port}/p`), `启动中不应误切：${frameUrl()}`);
 
     // 服务已停止/休眠（up: false, running: false）：收到 procs SSE 自动切回等待页
     state = { up: false, running: false, asleep: false };
     b.box.events.emit('procs', { owner: 'aa', name: '小站' });
-    await until('收到 procs 事件后切回等待页', () => frameUrl().includes('/raw/catbox/tabs/wait/index.html'));
+    await until(() => frameUrl().includes('/raw/catbox/tabs/wait/index.html'), '收到 procs 事件后切回等待页');
 
     // 服务重新起来：等待页收到 procs 后自动换回真页面
     state = { up: true, running: true, asleep: false };
     b.box.events.emit('procs', { owner: 'aa', name: '小站' });
-    await until('服务起来后等待页换回真页面', () => frameUrl().startsWith(`http://127.0.0.1:${port}/p`));
+    await until(() => frameUrl().startsWith(`http://127.0.0.1:${port}/p`), '服务起来后等待页换回真页面');
 
     // 切走到设置页，服务再停掉，切回服务型页面：wakeFrame 收到 up: false 时切回等待页
     await page.click('#tabs [data-tkey="settings"]');
     state = { up: false, running: false, asleep: false };
     await page.click('#tabs [data-tkey="ui:页"]');
-    await until('切走再切回且服务已停时切回等待页', () => frameUrl().includes('/raw/catbox/tabs/wait/index.html'));
+    await until(() => frameUrl().includes('/raw/catbox/tabs/wait/index.html'), '切走再切回且服务已停时切回等待页');
   } finally {
     await page.close();
     svc.closeAllConnections(); svc.close();
@@ -147,7 +147,7 @@ test('手机上存过的服务页，服务停了再打开：停在等待页，�
     await page.goto(b.base);
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await page.goto(b.base + target); await page.waitForSelector('#ok');
-    await until('服务页存下来', kept);
+    await until(kept, '服务页存下来');
     svc.closeAllConnections(); await new Promise(ok => svc.close(ok));
     const wait = `${b.base}/raw/catbox/tabs/wait/index.html?id=aa&lang=zh&url=${encodeURIComponent(target)}`;
     await page.goto(wait);

@@ -45,11 +45,12 @@ test('离线连点两下发送：只存一条', { skip: SKIP }, async () => {
   try {
     await page.evaluate(() => {
       window.saved = []; window.catboxOutbox = { ready: Promise.resolve(), messages: () => [] };
-      window.catboxSay = m => new Promise(r => setTimeout(() => { saved.push(m.text); r(); }, 30));
+      window.catboxSay = m => new Promise(r => { window.stored = () => { saved.push(m.text); r(); }; });   // 存得慢：第二下来时第一下还没存完
       setChatOffline(true);
     });
     await page.fill('#text', '回来再说');
     await page.evaluate(() => { submit(); submit(); });
+    await page.waitForFunction(() => window.stored); await page.evaluate(() => window.stored());
     await page.waitForFunction(() => document.getElementById('text').value === '');
     assert.deepEqual(await page.evaluate(() => saved), ['回来再说']);
   } finally { await close(); }

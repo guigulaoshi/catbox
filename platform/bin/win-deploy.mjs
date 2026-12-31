@@ -5,6 +5,7 @@
 // 只换那台已经装了的（没装的跳过，不替它新装）；有本地改动的先另存成补丁（catbox-wincheck/local-changes/）再换。
 // 换完照 INSTALL 的升级步骤做（装依赖、迁移对话上下文、CupCat 重跑安装），再在那台的桌面会话里重启：
 // 等它的对话都空下来再重启服务；外壳代码（platform/app/）变了就退出外壳、重新打包、再打开。
+import '../lib/help.mjs';
 import path from 'node:path';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

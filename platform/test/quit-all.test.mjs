@@ -145,9 +145,17 @@ test('进程表拿空了（电脑忙、超时）再拿一次、多等一会儿�
   assert.deepEqual(got, [{ pid: 1 }]);
   assert.equal(waits.length, 2);
   assert.ok(waits[1] > waits[0], '第二次多等一会儿');
-  const src = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '../bin/down.mjs'), 'utf8');
-  assert.equal(src.match(/processRows\(\)/g).length, 1, 'down.mjs 只在 rowsNow 里拿进程表');
-  assert.match(src, /killTree\(p, 'SIGKILL'\);\n\s*table = null;/, '收过进程后重拿');
+
+  const { createReaper } = await import('../core/down-plan.mjs');
+  let reads = 0, up = new Set([31, 32]);
+  const reaper = createReaper({ read: async () => { reads++; return [{ pid: 32, ppid: 31 }]; }, alive: p => up.has(p), kill: p => up.delete(p), sleep: async () => {} });
+  await reaper.rows(); await reaper.rows();
+  assert.equal(await reaper.reap([9999]), 0, '没有要收的');
+  await reaper.rows();
+  assert.equal(reads, 1, '一轮共用一份');
+  assert.equal(await reaper.reap([31]), 2, '连下面的子进程');
+  await reaper.rows();
+  assert.equal(reads, 2, '收过进程后重拿');
 });
 
 test('对话最上层那一段：上级找不到、上下级绕成环都停得下来', async () => {
@@ -199,6 +207,6 @@ test('POST /api/procs/restart：按端口安全重启托管服务；busy 时默�
     assert.notEqual(pid3, pid2, 'force=true 时照常重启');
   } finally {
     await procs.stop('demo', '演示服务', { hold: false }).catch(() => {});
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

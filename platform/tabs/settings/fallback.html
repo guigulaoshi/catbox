@@ -31,7 +31,7 @@
 </head>
 <body>
 <div class="fb">
-  <div id="card"><div class="cb-loading"></div></div>
+  <div id="card"><div class="cb-loading cb-page"></div></div>
   <div class="mp-card"><div class="mp-order"><span class="mp-order-label">顺序</span><div id="order" class="mp-chips" translate="no"></div></div></div>
   <div class="mp-foot"><div class="mp-acts"><button id="cancel" type="button" class="mp-btn">取消</button><button id="ok" type="button" class="mp-btn main">确认</button></div></div>
 </div>
@@ -61,7 +61,7 @@ for (;;) {
   if (am && ag) break;
   await new Promise(again => {
     const box = el('div', 'empty load-fail'), b = el('button', 'pickbtn', '重试');
-    b.type = 'button'; b.onclick = () => { $('card').replaceChildren(el('div', 'cb-loading')); again(); };
+    b.type = 'button'; b.onclick = () => { $('card').replaceChildren(el('div', 'cb-loading cb-page')); again(); };
     box.append(el('span', '', '没连上'), ' ', b);
     $('card').replaceChildren(box);
   });

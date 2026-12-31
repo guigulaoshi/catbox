@@ -2,15 +2,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAgentHost, CUT_NOTE } from '../lib/agent/host.mjs';
+import { until } from './_until.mjs';
+import { chatPageServer, openBrowser } from './_browser.mjs';
+
+const browser = await openBrowser();
+test.after(() => browser?.close());
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-test('服务重启保护与断线恢复：shutdown 落盘中断记号、重启后打开时提示一次并自动接着做、代理瞬时 502/503 标记与重启前的忙碌拦截', async () => {
+test('服务重启保护与断线恢复：shutdown 落盘中断记号、重启后打开时提示一次并自动接着做、代理瞬时 502/503 标记', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-restart-'));
   try {
     const sent = [];
@@ -45,9 +52,11 @@ test('服务重启保护与断线恢复：shutdown 落盘中断记号、重启�
     assert.deepEqual(host2.pendingInterrupted(), ['media.demo']);
     sent.length = 0;
     const sReopen = await host2.open('media.demo', { cwd: top, spec: { agent: 'antigravity', resume: 'nat-r1' } });
-    for (let i = 0; i < 50 && !sent.length; i++) await new Promise(r => setTimeout(r, 10));
+    await until(() => sent.length, '重开后自动接着做');
     assert.ok(sReopen.snapshot().items.some(x => x.k === 'note' && x.text === CUT_NOTE), '重启后重开应展示中断提示');
-    assert.deepEqual(sent, ['接着做。'], '重开后自动接着做');
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /可能只做了一半.*别再做一遍/, '先提醒看做到哪了');
+    assert.equal(sent[0].split('【用户这次说的】\n').pop(), '接着做。', '重开后自动接着做');
     assert.deepEqual(host2.pendingInterrupted(), [], '接过了就不再等');
     const sIdleReopen = await host2.open('life.idle', { cwd: top, spec: { agent: 'antigravity', resume: 'nat-r2' } });
     assert.equal(sIdleReopen.snapshot().items.some(x => x.k === 'note' && x.text.includes('中断')), false, '空闲会话不应误报中断');
@@ -90,16 +99,6 @@ test('服务重启保护与断线恢复：shutdown 落盘中断记号、重启�
       } finally { await new Promise(r => srv.close(r)); }
     }
 
-    // 4. chat.js 与 start.mjs 契约检查
-    const [chatJs, startSh] = await Promise.all([
-      readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8'),
-      readFile(path.join(platRoot, 'bin/start.mjs'), 'utf8'),
-    ]);
-    assert.match(chatJs, /if \(j\.proxy \|\| !j\.error\).*scheduleJoin/s, '瞬时代理 502 应自动重连');
-    assert.match(chatJs, /if \(j\.stuck\) return setDown/, '503 仅 stuck 时才停止自动重连');
-    assert.match(chatJs, /phase === 'ask'\) veilSoon\(/, '运行中断线应盖上转圈等重连');
-    assert.match(startSh, /busySessions/, 'start.mjs all 应检查运行中的对话');
-    assert.match(startSh, /--wait/, 'start.mjs all 应支持 --wait 等空闲重启');
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -121,9 +120,94 @@ test('收工先请对话服务自己退：只认运行目录里的口令，它�
     assert.equal(ok, true);
     assert.equal(quit, 1, '收到了退出');
     assert.equal(await askChatQuit({ home: path.join(top, 'nope'), port, isUp: async () => true }), false, '没有 term.json 就不问');
-    assert.match(await readFile(path.join(platRoot, 'chat-server.mjs'), 'utf8'), /onQuit: bye/, '对话服务把退出接到自己的收尾上');
-    assert.match(await readFile(path.join(platRoot, 'bin', 'down.mjs'), 'utf8'), /askChatQuit\(/, '收工先请它自己退');
   } finally { term?.close?.(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); }
+});
+
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+// 只认测试自己那个数据目录和端口的环境：调用方对话带的变量一个不留
+const ownEnv = more => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CATBOX_'))), CATBOX_STAGING: '1', ...more });
+const run = (script, args, env) => new Promise(r => execFile(process.execPath, [path.join(platRoot, script), ...args], { env }, (e, out, err) => r({ code: e?.code ?? 0, text: out + err })));
+
+test('收工：down 先请对话服务自己退，它走完自己的收尾、退出码 0', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-quit-down-'));
+  const env = ownEnv({ CATBOX_HOME: top, CATBOX_DATA: top, CATBOX_CHATS: path.join(top, 'chats'), CATBOX_PORT: String(await freePort()), CATBOX_CHAT_PORT: String(await freePort()) });
+  delete env.CATBOX_STAGING;
+  const chat = spawn(process.execPath, [path.join(platRoot, 'chat-server.mjs')], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  let said = '', gone = null;
+  chat.stdout.setEncoding('utf8'); chat.stdout.on('data', d => { said += d; });
+  chat.on('exit', (code, signal) => { gone = { code, signal }; });
+  try {
+    await until(() => said.includes('对话服务：127.0.0.1:'), '对话服务起来');
+    const down = await run('bin/down.mjs', ['--own'], env);
+    assert.equal(down.code, 0, down.text);
+    assert.match(down.text, /对话服务：自己退了/);
+    await until(() => gone, '对话服务退出');
+    assert.deepEqual(gone, { code: 0, signal: null });
+  } finally {
+    if (!gone) { chat.kill('SIGKILL'); await until(() => gone, '对话服务退出'); }
+    await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
+
+test('start.mjs all：有对话在干活就不重启、退出码 1；加 --wait 说明在等谁、等着', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-all-busy-'));
+  const listen = s => new Promise(r => s.listen(0, '127.0.0.1', () => r(s.address().port)));
+  const reply = j => (q, r) => { r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(j)); };
+  const main = http.createServer(reply({ items: [], chats: [] })), term = http.createServer(reply({ sessions: [{ id: 'busy-one', kind: 'chat', phase: 'run' }] }));
+  const ports = [await listen(main), await listen(term)];
+  await mkdir(path.join(top, 'run'), { recursive: true });
+  await writeFile(path.join(top, 'run', 'term.json'), JSON.stringify({ port: ports[1], token: 't' }));
+  const env = ownEnv({ CATBOX_HOME: top, CATBOX_DATA: top, CATBOX_PORT: String(ports[0]), CATBOX_CHAT_PORT: String(ports[1]) });
+  let waiting = null;
+  try {
+    const no = await run('bin/start.mjs', ['all'], env);
+    assert.equal(no.code, 1, no.text);
+    assert.match(no.text, /busy-one/);
+    waiting = spawn(process.execPath, [path.join(platRoot, 'bin/start.mjs'), 'all', '--wait'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let said = ''; waiting.stderr.setEncoding('utf8'); waiting.stderr.on('data', d => { said += d; });
+    await until(() => said.includes('busy-one'), '--wait 说在等哪段');
+    assert.equal(waiting.exitCode, null, '还在等，没退');
+    assert.ok(main.listening && term.listening);
+  } finally {
+    if (waiting && waiting.exitCode === null) { const gone = new Promise(r => waiting.once('exit', r)); waiting.kill('SIGKILL'); await gone; }
+    for (const s of [main, term]) { s.closeAllConnections(); s.close(); }
+    await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
+
+test('对话页：转发的暂时错误自己接着连，卡住了就停；问着话时断线盖上转圈', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  let opens = 0, mode = 'proxy', drop = null;
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = (code, j) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(j)); };
+    if (p === '/term/api/open') {
+      opens++;
+      if (mode === 'stuck') return json(503, { stuck: true, why: '起不来的原因' });
+      if (mode === 'hang') return new Promise(() => {});
+      return opens < 3 ? json(502, { proxy: true, error: 'raw' }) : json(200, { kind: 'chat' });
+    }
+    if (p === '/term/api/agent/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'ask', now: Date.now() })}\n\n`);
+      drop = () => res.end();
+    }
+  });
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${srv.base}/term/chat?id=demo`);
+    await until(() => drop, '暂时错误之后接上了');
+    assert.equal(opens, 3);
+    await page.waitForFunction(() => document.getElementById('cover').hidden);
+    mode = 'hang';
+    drop();
+    await page.waitForFunction(() => !document.getElementById('cover').hidden && document.querySelector('#cover .cb-loading'));
+    // 卡住了：说明原因，拨多久都不再自己连
+    mode = 'stuck'; opens = 0;
+    await page.clock.install();
+    await page.reload();
+    await page.waitForFunction(() => document.body.innerText.includes('起不来的原因'));
+    await page.clock.runFor(120000);
+    assert.equal(opens, 1);
+  } finally { await page.close(); srv.close(); }
 });
 
 test('在对话里重启：起的服务不带调用方变量；发起重启的那段恢复时说已经重启好、不再「接着做」，别的段照常接着做', async () => {
@@ -152,8 +236,8 @@ test('在对话里重启：起的服务不带调用方变量；发起重启的�
     sent.length = 0;
     await host2.open('a.caller', { cwd: top, spec: { agent: 'antigravity', resume: 'n1' } });
     await host2.open('b.other', { cwd: top, spec: { agent: 'antigravity', resume: 'n2' } });
-    for (let i = 0; i < 50 && sent.length < 2; i++) await new Promise(r => setTimeout(r, 10));
-    assert.deepEqual(Object.fromEntries(sent), { n1: RESTARTED, n2: '接着做。' });
+    await until(() => sent.length >= 2, '两段都接着做');
+    assert.deepEqual(Object.fromEntries(sent.map(([k, t]) => [k, t.split('【用户这次说的】\n').pop()])), { n1: RESTARTED, n2: '接着做。' });
     host2.closeAll();
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
@@ -223,7 +307,7 @@ test('低版本 CLI 提示在同一对话重开或重启后只记 1 条，不重
   try {
     host1 = createAgentHost({ runtimeDir: runDir, archiveDir, drivers: { claude: mk() }, version: async () => '0.0.1' });
     const s1 = await host1.open('demo.ver', { cwd: chatDir, spec: { agent: 'claude', resume: 'nat-v1' } });
-    for (let i = 0; i < 50 && !s1.snapshot().items.some(x => x.k === 'note' && x.text === want); i++) await new Promise(r => setTimeout(r, 10));
+    await until(() => s1.snapshot().items.some(x => x.k === 'note' && x.text === want), '低版本提示');
     assert.equal(s1.snapshot().items.filter(x => x.k === 'note' && x.text === want).length, 1, '首次打开应提示 1 次');
 
     host1.close('demo.ver');
@@ -240,7 +324,7 @@ test('低版本 CLI 提示在同一对话重开或重启后只记 1 条，不重
     let verDone = false;
     host2 = createAgentHost({ runtimeDir: runDir, archiveDir, drivers: { claude: mk() }, version: async () => { verDone = true; return '0.0.1'; } });
     const s3 = await host2.open('demo.ver', { cwd: chatDir, spec: { agent: 'claude', resume: 'nat-v1' } });
-    for (let i = 0; i < 50 && !verDone; i++) await new Promise(r => setTimeout(r, 10));
+    await until(() => verDone, '查过版本');
     for (let i = 0; i < 5; i++) await new Promise(setImmediate);
     assert.equal(s3.snapshot().items.filter(x => x.k === 'note' && x.text === want).length, 1, '重启后重开也不应重复追加');
   } finally {

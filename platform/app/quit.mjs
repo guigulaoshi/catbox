@@ -9,3 +9,10 @@ export function quitLines(j, t = zh => zh) {
     ...chats.filter(x => !x.id || !busyIds.has(x.id)).map(x => t(`「${label(x)}」的 Agent 正在干活`, `The agent in “${label(x)}” is working`)),
   ];
 }
+
+// 现在退不退：本机服务没在跑的直接退；在跑的先问一下。running 收到本机服务在不在跑（退的时候照它决定停不停）
+export async function mayQuit({ up, ask, running = () => {} }) {
+  const local = await up();
+  running(local);
+  return !local || !!(await ask());
+}

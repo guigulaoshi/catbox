@@ -8,9 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRuns, etimeMs, findOrphans } from '../core/runs.mjs';
 import { alive, killTree, shellArgv } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 test('没人认领：Windows 路径（C:\\…、大小写不一、带引号）照样认出工作树没了的和甩到后台的', () => {
   const root = 'C:\\Users\\u\\CatBox', gone = new Set(['C:\\Users\\u\\CatBox\\.worktrees\\old\\platform\\server.mjs']);
@@ -33,6 +33,7 @@ test('没人认领：工作树没了的直接收、无头模拟器单列、平�
   const rows = [
     { pid: 10, ppid: 1, pgid: 10, uid: 5, mb: 50, etime: '1-00:00:00', cmd: 'node /cb/.worktrees/old/bases/x/server.mjs' },
     { pid: 11, ppid: 10, pgid: 10, uid: 5, mb: 20, etime: '1-00:00:00', cmd: 'node child.js' },
+    { pid: 21, ppid: 900, pgid: 21, uid: 5, mb: 1, etime: '10:00', cmd: '/bin/zsh -c node run.mjs -- emulator -avd t -no-window && adb devices' },   // 命令里提到模拟器的 shell 不是模拟器
     { pid: 20, ppid: 1, pgid: 20, uid: 5, mb: 4000, etime: '2-00:00:00', cmd: '/sdk/emulator/qemu/qemu-system-aarch64-headless -avd t -no-window' },
     { pid: 30, ppid: 1, pgid: 30, uid: 5, mb: 3, etime: '10:00', cmd: 'python3 -m http.server 8000' },
     { pid: 40, ppid: 1, pgid: 40, uid: 5, mb: 100, etime: '10:00', cmd: 'node /cb/bases/m/server.mjs' }, // 平台起的服务（登记过）
@@ -85,16 +86,14 @@ test('临时进程：登记在对话名下，对话在忙不收，闲够了、�
     await runs.sweep();
     clock += 4 * 60e3; await runs.sweep();
     assert.deepEqual((await runs.list()).map(r => r.name), ['小站', '外壳']);
-    for (let i = 0; i < 40 && alive(c.pid); i++) await sleep(50);
-    assert.equal(alive(c.pid), false);
+    await until(() => !alive(c.pid), '进程收掉');
     clock += 12 * 60e3; await runs.sweep();
     assert.deepEqual((await runs.list()).map(r => r.name), ['外壳']);
     // 对话没了：不管 idle 都收
     nodes = nodes.filter(n => n.id !== 'life.kid');
     await runs.sweep();
     assert.deepEqual(await runs.list(), []);
-    for (let i = 0; i < 40 && alive(b.pid); i++) await sleep(50);
-    assert.equal(alive(b.pid), false);
+    await until(() => !alive(b.pid), '进程收掉');
 
     // 目录没了：马上收；手动按名字收
     busy = new Set(['life']);
@@ -145,7 +144,7 @@ test('退出猫窝就收工、打开先收再起：外壳调 start.mjs down / bo
   const { readFile } = await import('node:fs/promises');
   const at = p => new URL(`../${p}`, import.meta.url);
   const main = await readFile(at('app/main.mjs'), 'utf8'), start = await readFile(at('bin/start.mjs'), 'utf8'), sh = await readFile(at('scripts/start.sh'), 'utf8'), down = await readFile(at('bin/down.mjs'), 'utf8');
-  assert.match(main, /before-quit[\s\S]{0,400}quitAsk\(\)[\s\S]{0,200}stopServices\(\)/, '退出时先问在忙的事，再收工');
+  assert.match(main, /before-quit[\s\S]*?mayQuit\(\{[^}]*quitAsk[\s\S]*?stopServices\(\)/, '退出时先问在忙的事，再收工');
   assert.match(main, /'boot'/, '打开时先收再起');
   assert.match(main, /services\('down'\)/, '退出时收工');
   assert.match(start, /cmd === 'down' \|\| cmd === 'boot'/, 'down 和 boot 都先全部收掉');
@@ -230,5 +229,20 @@ test('临时进程：系统自带的程序不认领（认了会跟着对话一�
     const runs = createRuns({ home, tree: { nodes: async () => [] }, rootDir: home, rows: async () => [{ pid: process.pid, ppid: 1, pgid: process.pid, cmd: '/System/Library/CoreServices/示例.app/Contents/MacOS/示例' }], cwds: async () => new Map() });
     await assert.rejects(runs.adopt({ pid: process.pid }), /系统自带/);
     assert.deepEqual(await runs.list(), []);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('清扫模拟器：没人认领满三分钟就收；另起的实例不收，那可能是别的那套登记过的', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'catbox-runs-emu-'));
+  try {
+    for (const sweepEmulators of [true, false]) {
+      let clock = 1_000_000;
+      const killed = [];
+      const runs = createRuns({ home, tree: { nodes: async () => [] }, rootDir: home, now: () => clock, sweepEmulators,
+        rows: async () => [{ pid: 77, ppid: 1, pgid: 77, mb: 1, etime: '10:00', cmd: '/Users/some one/sdk/emulator/emulator -avd t -no-window' }],
+        cwds: async () => new Map(), listeners: async () => new Map(), kill: async pids => { killed.push(...pids); } });
+      await runs.sweep(); clock += 4 * 60e3; await runs.sweep();
+      assert.deepEqual(killed, sweepEmulators ? [77] : []);
+    }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

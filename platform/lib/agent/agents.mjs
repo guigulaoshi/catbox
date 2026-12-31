@@ -11,6 +11,8 @@ import { DEFAULT_LOCAL_MODEL, listOllamaModels } from './local.mjs';
 import { ACP_AGENTS, acpAgent, acpModels, hasCommand, onceCommand } from './acp-agents.mjs';
 import { killTree, spawnCommand, withPath } from '../os.mjs';
 import { agentEnv } from './proc.mjs';
+import { splitCommand } from '../portable.mjs';
+export { splitCommand };
 import { agyLoggedIn } from './usage.mjs';
 import { claudeDir, codexDir } from './dirs.mjs';
 
@@ -24,20 +26,6 @@ export const BUILTIN_AGENTS = [
 ];
 // 本机装了没有：没装的内置 Agent 不显示（自己加的总显示）。CATBOX_NO_AGENTS=1：自测时当成一家都没装，跟 GitHub 的机器一样
 export const installed = a => !a?.bin || (process.env.CATBOX_NO_AGENTS !== '1' && hasCommand(a.bin));
-export function splitCommand(text) {
-  const out = []; let cur = '', quote = '', had = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote) { if (c === quote) quote = ''; else if (c === '\\' && quote === '"' && i + 1 < text.length) cur += text[++i]; else cur += c; continue; }
-    if (c === '"' || c === "'") { quote = c; had = true; continue; }
-    if (c === '\\' && i + 1 < text.length) { cur += text[++i]; had = true; continue; }
-    if (/\s/.test(c)) { if (cur || had) out.push(cur); cur = ''; had = false; continue; }
-    cur += c; had = true;
-  }
-  if (quote) throw new Error('命令里的引号没配对');
-  if (cur || had) out.push(cur);
-  return out;
-}
 // 在剪辑页的终端里怎么开这个 Agent（交互模式，见 term/term-server.mjs）：start 是新开一段对话，resume 是接着这个目录里上一次的聊。
 // 自己加的 Agent 没写的话，就用它那条命令的第一个词。
 // 不替 Agent 问权限：终端里开的各家都带上它自己的「全自动」开关
@@ -211,7 +199,7 @@ export function shellOf(agent, tune, base) {
 const MAX_OUTPUT = 2e6;   // Agent 的输出最多收这么多字，再多就不收了（防止失控的命令把内存占满）
 
 // 跑一次：回它的标准输出。超时就杀掉；找不到命令、退出码不是 0 都算失败（带上它标准错误的最后一段）。
-export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpdir(), env: extra = {} } = {}) {
+export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpdir(), env: extra = {}, onStart = null } = {}) {
   return new Promise((resolve, reject) => {
     let argv;
     try { argv = splitCommand(String(command || '').trim()); } catch (e) { return reject(e); }
@@ -223,6 +211,7 @@ export function runAgentCommand(command, prompt, { timeoutMs = 360e3, cwd = tmpd
     let job;
     // 工作目录不在，spawn 会误报成找不到命令
     try { mkdirSync(cwd, { recursive: true }); job = spawnCommand(argv[0], argv.slice(1), { env, cwd, stdio: ['pipe', 'pipe', 'pipe'], group: true }); } catch (e) { return reject(e); }
+    if (job.pid) onStart?.(job.pid);
     let out = '', err = '', settled = false;
     const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
     const timer = setTimeout(() => { killTree(job.pid); finish(reject, new Error(`${Math.round(timeoutMs / 60e3)} 分钟没答`)); }, timeoutMs);
@@ -273,13 +262,13 @@ export const IMAGE_MODELS = {
 const MODELS_MS = 600000, MODELS_RETRY_MS = 60000;
 // workDir：一次性的活在哪个目录跑（用的一方给，默认临时目录）
 // 认得的参数：多写一个不认得的（比如改了名漏改）就报错，不悄悄当没传
-const AGENT_OPTIONS = new Set(['store', 'has', 'workDir', 'runner', 'models', 'onSessionChange']);
+const AGENT_OPTIONS = new Set(['store', 'has', 'workDir', 'runner', 'models', 'onSessionChange', 'onSave', 'localImage']);
 export function createAgents(opts = {}) {
   const unknown = Object.keys(opts).filter(k => !AGENT_OPTIONS.has(k));
   if (unknown.length) throw new TypeError(`createAgents 不认得的参数：${unknown.join('、')}`);
   return makeAgents(opts);
 }
-function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (command, prompt, opts = {}) => runAgentCommand(command, prompt, { cwd: workDir, ...opts }), models = process.env.CATBOX_FIND_MODELS === 'off' ? async () => ({}) : findModels, onSessionChange = () => {} } = {}) {
+function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (command, prompt, opts = {}) => runAgentCommand(command, prompt, { cwd: workDir, ...opts }), models = process.env.CATBOX_FIND_MODELS === 'off' ? async () => ({}) : findModels, onSessionChange = () => {}, onSave = () => {}, localImage = localImageReady } = {}) {
   // 正在查的那一次大家共用，不各查各的
   let finding = null, foundAt = 0, keepMs = 0, lastFound = {};
   const tunes = async () => {
@@ -324,7 +313,7 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
   const builtinIds = new Set(BUILTIN_AGENTS.map(a => a.id));
   const imageIds = cfg => {
     const installed = new Set(listOf(cfg).map(a => a.id));
-    return [...IMAGE_AGENTS.filter(id => !builtinIds.has(id) || installed.has(id)), ...(cfg.custom || []).map(a => a.id)];
+    return [...IMAGE_AGENTS.filter(id => (id === 'local' ? localImage() : !builtinIds.has(id) || installed.has(id))), ...(cfg.custom || []).map(a => a.id)];
   };
   const ownImage = cfg => (imageIds(cfg).includes(cfg.image) ? cfg.image : '');
   const imageOf = (cfg, chat = '') => ownImage(cfg) || (imageIds(cfg).includes(chat) ? chat : (imageIds(cfg)[0] || ''));
@@ -404,6 +393,7 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
       merge(cfg, value || {});
       await store.write(cfg);
       if (baked() !== before) onSessionChange();
+      onSave();   // 别的页面、别的设备上开着的设置跟着换
       return await view(cfg);
     });
     saveQ = next.catch(() => {});
@@ -421,7 +411,7 @@ function makeAgents({ store, has = installed, workDir = tmpdir(), runner = (comm
   }
   // 终端里怎么开：want 是这一段对话用的 Agent（没给或卸了用第一个可用的）；own 是这一段自己选的模型、强度（{ Agent 编号: { model, effort } }）
   const tuneFor = (cfg, id, own) => { const base = { window: okWindow(cfg.window), askBeforeAct: !!cfg.askBeforeAct }, mine = own?.[id]; if (!mine) return base; const t = splitLevel(id, mine); return { ...base, model: safe(t.model), effort: TUNES[id]?.efforts.includes(t.effort) ? t.effort : '' }; };
-  const shell = async (want, own) => { const cfg = await read(), list = listOf(cfg), a = list.find(x => x.id === want) || list[0]; if (!a) throw new Error('没有可用的 Agent'); return { ...shellOf(a, tuneFor(cfg, a.id, own)), tune: tuneFor(cfg, a.id, own) }; };
+  const shell = async (want, own) => { const cfg = await read(), list = listOf(cfg), a = list.find(x => x.id === want) || list[0]; if (!a) throw Object.assign(new Error('没有可用的 Agent'), { code: 'NO_AGENT' }); return { ...shellOf(a, tuneFor(cfg, a.id, own)), tune: tuneFor(cfg, a.id, own) }; };
   // 以前存过的全局当前 Agent 和各家模型强度，只给老对话补记录用（core/chats.mjs 的 migrate）；原样留在文件里不删
   const legacy = async () => {
     const cfg = await readToWrite();

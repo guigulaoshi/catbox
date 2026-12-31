@@ -22,14 +22,16 @@ const name = path.basename(path.dirname(tree)) === '.worktrees' ? path.basename(
 const base = path.join(process.env.CATBOX_STAGING_DIR || path.join(homedir(), '.catbox-staging', 'instances'), name);
 const home = path.join(base, 'home'), chats = path.join(base, 'chats'), card = path.join(base, 'instance.json');
 const argv = process.argv.slice(2), has = f => argv.includes(f), after = f => (argv.includes(f) ? argv[argv.indexOf(f) + 1] || '' : '');
-const cmd = argv[0] && !argv[0].startsWith('--') ? argv[0] : 'start';
+const FLAGS = ['--copy', '--real-agent', '--keep'];
+// 不认识的开关（--help 这类）只打用法，不当成要起一套
+const cmd = argv.some(f => f.startsWith('-') && !FLAGS.includes(f)) ? 'help' : argv[0] && !argv[0].startsWith('--') ? argv[0] : 'start';
 const info = () => { try { return JSON.parse(readFileSync(card, 'utf8')); } catch { return null; } };
 const free = port => new Promise(r => { const s = net.createServer(); s.once('error', () => r(false)); s.listen(port, '127.0.0.1', () => s.close(() => r(true))); });
 const API = process.env.CATBOX_PROD_API || 'http://127.0.0.1:4500';
 
 function env(ports, { real = false } = {}) {
   const e = { ...process.env };
-  for (const k of Object.keys(e)) if (/^CATBOX_/.test(k) && k !== 'CATBOX_PROCS') delete e[k];   // CATBOX_PROCS=1：按需服务也跑
+  for (const k of Object.keys(e)) if (/^CATBOX_/.test(k) && !['CATBOX_PROCS', 'CATBOX_SITE'].includes(k)) delete e[k];   // CATBOX_PROCS=1：按需服务也跑；CATBOX_SITE=1：外面的口也开（测网页版、配对）
   return { ...e, ...NO_PRINTER, CATBOX_STAGING: '1', CATBOX_HOME: home, CATBOX_DATA: home, CATBOX_CHATS: chats, CATBOX_PORT: String(ports.port), CATBOX_CHAT_PORT: String(ports.chatPort), CATBOX_SITE_PORT: String(ports.sitePort), ...(real ? {} : { CATBOX_FAKE_BIN: path.join(plat, 'bin', 'fake-agent') }) };
 }
 const service = (what, e) => spawnSync(process.execPath, [path.join(plat, 'bin', 'start.mjs'), ...what], { env: e, encoding: 'utf8', windowsHide: true });
@@ -96,7 +98,7 @@ async function start() {
     const LOGS = ['main.log', 'main.err.log', 'chat.log', 'chat.err.log'];
     const portClash = res => {
       // 端口没抢到有三种说法：起之前查出被占着、对话服务发现那儿已经有一个、真去听时报 EADDRINUSE；日志里也会写
-      const lost = /占着|已经有对话服务在跑|EADDRINUSE/;
+      const lost = /占着|is taken by|已经有对话服务在跑|EADDRINUSE/;
       if (lost.test(`${res.stderr}${res.stdout}`)) return true;
       for (const f of LOGS) try { if (lost.test(readFileSync(path.join(home, 'logs', f), 'utf8'))) return true; } catch { /* 还没写日志 */ }
       return false;

@@ -28,6 +28,8 @@ test('按 PATH 找命令：有的找得到，没有的找不到', async () => {
     await fakeCommand(dir, 'fakeagent');
     assert.equal(hasCommand('fakeagent', { env: { PATH: dir }, now: 1 }), true);
     assert.equal(hasCommand('nosuchagent-x', { env: { PATH: dir }, now: 1 }), false);
+    // 刚装好就认得，不等一分钟
+    await writeFile(path.join(dir, 'nosuchagent-x'), '#!/bin/sh\n', { mode: 0o755 }); if (process.platform !== 'win32') assert.equal(hasCommand('nosuchagent-x', { env: { PATH: dir }, now: 3001 }), true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -39,14 +41,17 @@ test('没装的内置 Agent 不显示，自己加的照显示', async () => {
 });
 
 test('只装 Codex 时：生图列表不泄露未装的 antigravity，不报全局默认 Agent', async () => {
-  let cfg = {}, r = null;
+  let cfg = {}, r = null, local = true;
   const store = { read: async () => cfg, write: async v => { cfg = v; } };
-  const agents = createAgents({ store, has: a => a.bin === 'codex', models: async () => ({}) });
-  await agents.handle({ req: { method: 'GET' }, url: new URL('http://127.0.0.1/api/agents'), send: (_, v) => { r = v; } });
+  const agents = createAgents({ store, has: a => a.bin === 'codex', models: async () => ({}), localImage: () => local });
+  const get = () => agents.handle({ req: { method: 'GET' }, url: new URL('http://127.0.0.1/api/agents'), send: (_, v) => { r = v; } });
+  await get();
   assert.equal(r.current, undefined);
   assert.equal((await agents.first()).id, 'codex');
   assert.ok(!r.imageAgents.includes('antigravity'), '未装 antigravity 不出现在生图列表');
   assert.ok(r.imageAgents.includes('codex') && r.imageAgents.includes('local'));
+  local = false; await get();
+  assert.ok(!r.imageAgents.includes('local'), '没装本地生图工具就不列');
 });
 
 test('云端 Agent 还没登录时，默认不落到装着的本地 Agent 上', async () => {

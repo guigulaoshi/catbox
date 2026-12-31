@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { aliasOf, createPhoneNotify, digest, STEP_MS } from '../core/phone-notify.mjs';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { methodOf } from './_java.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = p => readFile(path.join(plat, p), 'utf8');
@@ -101,25 +102,26 @@ test('安卓 App：服务和权限声明齐；改设置的入口要钥匙；划�
   assert.match(main, /@JavascriptInterface public String capabilities\(\)/, '安卓通用桥暴露 capabilities');
   assert.match(main, /@JavascriptInterface public String callSync\(/, '安卓通用桥暴露 callSync');
   assert.match(main, /@JavascriptInterface public void call\(/, '安卓通用桥暴露异步 call');
-  assert.match(svc, /onTaskRemoved\(Intent root\) \{ stopSelf\(\); \}/);
-  assert.doesNotMatch(svc.slice(svc.indexOf('void onDestroy()'), svc.indexOf('private void poke()')), /JobScheduler|cancel\(JOB\)|clearEvents/, '常驻服务停了不动系统定时任务');
-  assert.match(svc, /if \(on\) schedule\(c, 30000\);/, '常驻模式也排着系统定时任务');
+  assert.match(methodOf(svc, /void onTaskRemoved\(/), /stopSelf\(\)/);
+  assert.match(methodOf(svc, /void onDestroy\(\)/), /\S/);
+  assert.doesNotMatch(methodOf(svc, /void onDestroy\(\)/), /JobScheduler|cancel\(JOB\)|clearEvents/, '常驻服务停了不动系统定时任务');
+  assert.match(svc, /if \(on\) schedule\(c, \w+\);/, '常驻模式也排着系统定时任务');
   assert.match(manifest, /<activity-alias android:name="\.Pair" android:targetActivity="local\.catbox\.workbench\.MainActivity" android:exported="true" android:permission="android\.permission\.DUMP"/, '配对入口别的 App 进不来');
   assert.match(main, /endsWith\("\.Pair"\)\) return false;\s*String direct/, '配对和本机地址只认那个入口');
   for (const m of [/borrowDev\(String to\) \{\s*if \(!ours\(to\)\)/, /spreadDev\(String from\) \{\s*if \(!ours\(from\)\)/, /giveKey\([^)]*\) \{\s*if \(!ours\(loaded\)\)/, /!loaded\.contains\("\/p\/"\) && ours\(loaded\)/, /isForMainFrame\(\) \|\| ours\(/]) assert.match(main, m, '凭据、钥匙只给配过的电脑，外链不在主页面开');
   assert.doesNotMatch(main, /setCur\("offline"/, '认不出是哪台的离线地址不记');
-  assert.match(main, /onRenderProcessGone/); assert.match(main, /void onDestroy\(\)[\s\S]{0,200}dropWeb\(\)/);
+  assert.match(main, /onRenderProcessGone/); assert.match(methodOf(main, /void onDestroy\(\)/), /dropWeb\(\)/);
   for (const [n, src] of [['MainActivity', main], ['Notify', svc]]) assert.deepEqual(src.split('\n').filter(l => /"[^"]*[\u4e00-\u9fa5][^"]*"/.test(l.replace(/\/\/.*$/, '')) && !/Saver\.t\(|Log\./.test(l)), [], `${n} 的中文都要配英文`);
   for (const f of ['scripts/build-android.sh', 'bin/phone.mjs']) assert.match(await read(f), /Pair/, `${f} 从配对入口带进去`);
   assert.match(svc, /if \(visible \|\| known == null \|\| known\.contains/);
-  assert.match(main, /void onStart\(\)[\s\S]{0,200}Notify\.tidy\(this, 0\)/); assert.match(main, /void onPause\(\)[\s\S]{0,300}Notify\.tidy\(this, 1500\)/, '打开、离开时看过的当场撤');
+  assert.match(methodOf(main, /void onStart\(\)/), /Notify\.tidy\(this, /); assert.match(methodOf(main, /void onPause\(\)/), /Notify\.tidy\(this, /, '打开、离开时看过的当场撤');
   assert.match(svc, /Saver\.pinned\(/, '自签证书只认配对时的指纹');
   assert.doesNotMatch(svc, /IMPORTANCE_DEFAULT|IMPORTANCE_HIGH/, '安卓通知通道全部静音无震动（IMPORTANCE_LOW）');
   assert.match(svc, /deleteNotificationChannel\(CH_EVENTS_OLD\)/, '升级时删掉旧的响铃震动通道');
   assert.match(svc, /enableVibration\(false\)/, '显式关闭震动');
   assert.match(svc, /setSound\(null, null\)/, '显式静音');
   assert.match(svc, /optBoolean\("onlyAlertOnce", true\)/, '默认仅提醒一次且可由 WebView 配置');
-  assert.match(svc, /nm\.notify\(id, ID_EVENT,[\s\S]{0,400}setOnlyAlertOnce\(once\)/, '更新内容不重复提醒');
+  assert.match(svc, /nm\.notify\(id, ID_EVENT,[^;]*setOnlyAlertOnce\(once\)/, '更新内容不重复提醒');
 });
 
 test('设置 › 通用：安卓 App 里能三选一、系统没允许时给去允许；别处不显示；英文不折行不残留中文', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {

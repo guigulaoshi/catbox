@@ -8,6 +8,7 @@
 // 万一通知丢了，每 10 分钟再对一遍。
 import { readFile } from 'node:fs/promises';
 import { writeText } from '../lib/agent/jsonfile.mjs';
+import { LIMIT_BACK, LIMIT_TRY, limitMoved } from '../lib/agent/go-on.mjs';
 const MISS_MS = 60e3, MISS_MAX = 30 * 60e3;
 const RETRY_MS = 30 * 60e3;   // 不知道几点恢复：先等半小时试一次
 const RETRY_MAX = 8 * 3600e3; // 一直没恢复：间隔翻倍，最长这么久
@@ -98,7 +99,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
       if (s && (!s.limit || s.limit.at !== at || s.phase === 'run')) { await mark(uid, at, 0, { id, poked: now() }); return; }
       log(`额度：${id} 到点了，接着做`);
       // 不知道几点恢复的只是去试一下，不说「恢复了」；发出去了才算完，没发出去的隔一阵再来
-      const sent = await say(uid, had.text || (known ? '额度应该恢复了，接着刚才没做完的事继续做。' : '试一下额度恢复了没有：恢复了就接着刚才没做完的事继续做。'));
+      const sent = await say(uid, had.text || (known ? LIMIT_BACK : LIMIT_TRY));
       if (!still(uid, at)) return;
       if (sent) await mark(uid, at, 0, { id, poked: now(), miss: 0, text: '' });
       else await again(uid, id, at);
@@ -110,7 +111,8 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
   async function again(uid, id, at, text = handled.get(uid)?.text || '') {
     const miss = (handled.get(uid)?.miss || 0) + 1, due = now() + Math.min(MISS_MAX, MISS_MS * 2 ** (miss - 1));
     await mark(uid, at, due, { id, miss, text });
-    if (miss === 3) await alerts?.report({ key: `limit:${id}:${at}`, to: id, title: '额度恢复了但没接上', text: `⚠️ 额度到点了，但「${id}」一直打不开或发不进去（可能正开在 Claude 应用里），刚才没做完的事还停着。平台会接着试；也可以自己打开那段对话说一声「接着做」。` }).catch(() => {});
+    if (miss === 3) await alerts?.report({ key: `limit:${id}:${at}`, to: id, title: '额度恢复了但没接上', text: `⚠️ 额度到点了，但「${id}」一直打不开或发不进去（可能正开在 Claude 应用里），刚才没做完的事还停着。平台会接着试；也可以自己打开那段对话说一声「接着做」。`,
+      en: { title: 'Usage is back, but the work did not resume', text: `⚠️ The usage limit has reset, but "${id}" could not be opened or messaged (it may be open in the Claude app), so its unfinished work is still paused. CatBox will keep trying; you can also open that chat and say "continue".` } }).catch(() => {});
     arm(uid, at, due);
   }
   // prev：这段对话上一次停下的记号（处理新的一次之前取）
@@ -134,7 +136,7 @@ export function createLimits({ chat, agents, switcher, store, file = '', every =
       if (!entry || !(await hasQuota(entry.agent, entry.model))) continue;
       const from = list.find(m => `${m.agent}:${m.model}` === curKey);
       const label = `${entry.group} ${entry.name}`;
-      const text = `${from ? `${from.group} ${from.name}` : '刚才的模型'}额度用完了，换成 ${label} 接着做刚才没做完的事。`;
+      const text = limitMoved(from ? `${from.group} ${from.name}` : '', label);
       log(`额度：${id} 换给 ${key}`);
       try {
         const effort = entry.efforts?.includes(want) ? want : '';

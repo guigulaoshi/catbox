@@ -149,3 +149,20 @@ test('左栏那份一直不回（网络半断）：到点放掉再取，别处�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('一打开就没取到左栏：说一声、能重试，不点也过一会儿自己再取；一直取不到的越隔越久', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const { shellBox } = await import('./_shell.mjs'), b = await shellBox([{ id: 'work', name: '工作' }]);
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  try {
+    let cut = true, asked = 0;
+    await page.clock.install();
+    await page.route(u => u.pathname === '/api/tree', r => { asked++; return cut ? r.abort('connectionrefused') : r.continue(); });
+    await page.goto(b.base);
+    await page.waitForSelector('.treefail-again');
+    const after = async ms => { const n = asked; await page.clock.runFor(ms); for (let i = 0; i < 50 && asked === n; i++) await page.evaluate(() => 0); return asked - n; };
+    assert.equal(await after(4000), 0, '五秒没到'); assert.equal(await after(1500), 1, '五秒后自己再取');
+    await page.waitForSelector('.treefail-again:not([disabled])');
+    assert.equal(await after(5500), 0, '又没取到：隔得久一点'); cut = false; assert.ok(await after(5000) >= 1);
+    await page.waitForSelector('.node[data-id="work"]');
+  } finally { await page.close(); await b.close(); }
+});

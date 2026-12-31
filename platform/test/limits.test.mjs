@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { onLimitOf } from '../lib/agent/agents.mjs';
 import { createLimits } from '../core/limits.mjs';
+import { until } from './_until.mjs';
 
 test('额度用完时的设置：默认等恢复，备用模型只收 Agent:模型 且去重', () => {
   assert.deepEqual(onLimitOf({}), { mode: 'wait', fallbacks: [] });
@@ -105,10 +106,10 @@ test('额度用完：主服务重启后照落盘的时间接着做，同一次�
     // 重启了，时间已经过了：起来马上接着做，而且不当成新的一次停下再定一回
     const b = mk(t0 + 10 * 60e3);
     await b.limits.resume();
-    for (let i = 0; i < 40 && !b.sent.length; i++) await new Promise(r => setTimeout(r, 25));
+    await until(() => b.sent.length, '重启后接着做');
     assert.deepEqual(b.sent.map(x => x[0]), ['p1']);
     assert.match(b.sent[0][1], /额度应该恢复了/);
-    for (let i = 0; i < 40 && JSON.parse(await readFile(file, 'utf8')).p1.due !== 0; i++) await new Promise(r => setTimeout(r, 25));
+    await until(async () => JSON.parse(await readFile(file, 'utf8')).p1.due === 0, '做过了清掉到点时间');
     assert.equal(JSON.parse(await readFile(file, 'utf8')).p1.due, 0, '做过了就不再等');
     // 再对一遍：当成新的一次停下才会重新定时（落盘 due 不再是 0）；check 返回前就已经落盘了
     await b.limits.check();

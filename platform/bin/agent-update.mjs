@@ -1,4 +1,5 @@
 // 沿当前安装渠道升级已安装的命令行，不创建新的同名安装。
+import '../lib/help.mjs';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { findCommand, killTree, spawnCommand, withPath } from '../lib/os.mjs';

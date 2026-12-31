@@ -217,8 +217,13 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .sched[data-state="run"] .lamp { background: var(--honey); animation: schedpulse 1.2s ease-in-out infinite; }
 .sched[data-state="bad"] .lamp { background: #d9480f; }
 @keyframes schedpulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .sched[data-state="run"] .lamp { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sched[data-state="run"] .lamp, .pulse-dot, .tier .bar.running { animation: none; } }
 .sched .what b { font-weight: 600; overflow-wrap: anywhere; }
+/* 哪段对话的：标题前的小标签，写全层级；跟标题接着排，标签比一整行还长才截断 */
+.sched .what { display: block; }
+.sched .tag.owner { display: inline-block; max-width: 100%; box-sizing: border-box; margin-right: 7px; font-weight: 500; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.sched .what b { white-space: normal; overflow: visible; }
+.sched.gone .tag.owner { flex: 0 1 auto; min-width: 0; margin-right: 0; }
 /* 刚删的：一窄行，灰字，名字划掉，右边「撤销」 */
 .sched.gone { display: flex; align-items: center; gap: 8px; padding: 4px 14px; color: var(--mute); font-size: 12px; }
 .sched.gone b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; text-decoration: line-through; }
@@ -238,14 +243,15 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .schedmenu button[aria-busy="true"] { background: var(--wash); color: var(--honey); opacity: .85; cursor: progress; }
 .schedmenu button.bad { color: var(--bad); }
 .schedmenu button.sure { background: color-mix(in oklab, #d9480f 14%, transparent); font-weight: 600; }
-.schedlog { grid-column: 1 / -1; display: grid; gap: 6px; }
-.schedlog select { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; }
+.schedlog { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.schedlog select { min-width: 0; max-width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 12px; }
 .schedpre { margin: 0; max-height: 320px; overflow: auto; padding: 10px; border-radius: 8px; background: var(--wash); font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* 「每晚」「每小时」并排，放不下上下排；「其他时间」占整行 */
-.schedcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
-.schedcol { min-width: 0; border-top: 1px solid var(--line); }
-.schedcol[data-kind="other"] { grid-column: 1 / -1; }
-.schedcol + .schedcol:not([data-kind="other"]) { box-shadow: -1px 0 0 var(--line); }
+/* 「一次性提醒」置顶占整行；周期栏（「每晚」「每小时」「每月」）并排，放不下上下排；「其他时间」垫底占整行 */
+.schedcols { display: flex; flex-wrap: wrap; }
+.schedcol { flex: 1 1 300px; min-width: 0; border-top: 1px solid var(--line); }
+.schedcol[data-kind="once"], .schedcol[data-kind="other"] { flex-basis: 100%; }
+.schedcol:not([data-kind="once"]):not([data-kind="other"]) + .schedcol:not([data-kind="once"]):not([data-kind="other"]) { box-shadow: -1px 0 0 var(--line); }
+@media (max-width: 660px) { .schedcol:not([data-kind="once"]):not([data-kind="other"]) + .schedcol:not([data-kind="once"]):not([data-kind="other"]) { box-shadow: none; } }
 .schedkind { display: flex; align-items: center; gap: 7px; margin: 0; padding: 9px 14px; font-size: 16px; font-weight: 700; white-space: nowrap; background: color-mix(in oklab, var(--honey) 18%, var(--paper)); }
 .schedkind svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .schedcol[data-kind="other"] .schedkind { padding: 8px 14px; background: none; color: var(--mute); font-size: 13px; font-weight: 600; }
@@ -402,6 +408,8 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 
 /* 进行中：按对话一张卡——哪段对话、哪家 Agent、跑了多久；在做哪件事；第几步在干什么；后台的测试和命令 */
 .live-runs:empty { display: none; }
+/* 整组什么都没有（待办页只剩知会时）：连框线一起不画 */
+.group:not(:has(> :not(.live-runs:empty, [hidden]))) { display: none; }
 /* 框里一行一段对话，不在圆角框里再套圆角卡：行间细线，左边一道竖线标在跑（停了的灰） */
 .run-card { margin: 0; padding: 10px 14px 10px 11px; border: 0; border-top: 1px solid var(--line); border-left: 3px solid var(--honey); border-radius: 0; background: color-mix(in oklab, var(--honey) 5%, transparent); display: flex; flex-direction: column; gap: 6px; }
 .run-card.stale { border-left-color: var(--mute); background: none; }

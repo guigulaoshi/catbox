@@ -13,8 +13,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .again { flex: none; height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); white-space: nowrap; }
 .again:hover { border-color: var(--honey); }
 .again:disabled { color: var(--mute); cursor: default; border-color: var(--line); }
-.again.busy, .again.busy:disabled { position: relative; color: transparent; }
-.again.busy .cb-loading { position: absolute; inset: 0; margin: auto; justify-content: center; }
 .owner { margin: 26px 0 10px; display: flex; align-items: baseline; gap: 10px; font-size: 17px; font-weight: 700; }
 .owner:first-child { margin-top: 0; }
 .part { margin: 34px 0 14px; padding-bottom: 6px; border-bottom: 2px solid var(--line); display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 19px; font-weight: 700; }

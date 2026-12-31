@@ -8,9 +8,8 @@ import test from 'node:test';
 import { createClaudeDriver } from '../lib/agent/drivers/claude.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { fakeCommand } from './_fake.mjs';
+import { until } from './_until.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await ok()) return true; await sleep(30); } return false; };
 
 // 假 Claude 命令行：第一句话先问一个选择题；问题挂着时照真命令行那样不理打断；收到带 interrupt 的拒绝就结束这一轮
 const FAKE = `const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
@@ -29,9 +28,9 @@ test('提问挂着时按停止：当场停下，不等 15 秒把进程收掉', a
   try {
     await s.start();
     s.send('帮我改备份');
-    assert.ok(await until(() => s.phase === 'ask'), '先问了一个选择题');
+    await until(() => s.phase === 'ask', '先问了一个选择题');
     s.interrupt();
-    assert.ok(await until(() => ['done', 'idle'].includes(s.phase), 3000), `当场停下（现在 ${s.phase}）`);
+    await until(() => ['done', 'idle'].includes(s.phase), '按了停止当场停下');
     assert.equal(s.snapshot().items.find(x => x.k === 'ask').skipped, true, '没答就停下的提问不记成已回答');
   } finally { s.close?.(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 });

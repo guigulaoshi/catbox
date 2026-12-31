@@ -6,9 +6,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import net from 'node:net';
 import { alive, portPids } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const start = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/start.mjs');
+
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 test('start.mjs stop 把登记过的按需服务和临时进程也收掉', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'start-stop-'));
@@ -18,12 +22,11 @@ test('start.mjs stop 把登记过的按需服务和临时进程也收掉', async
     const at = Date.now();
     await writeFile(path.join(home, 'procs.json'), JSON.stringify({ media: { pid: svc.pid, at } }));
     await writeFile(path.join(home, 'runs.json'), JSON.stringify({ dev: { pid: run.pid, at } }));
-    const env = { ...process.env, CATBOX_HOME: home, CATBOX_PORT: '4697', CATBOX_CHAT_PORT: '4698', CATBOX_TEMPLATES: home };
+    const env = { ...process.env, CATBOX_HOME: home, CATBOX_PORT: String(await freePort()), CATBOX_CHAT_PORT: String(await freePort()), CATBOX_TEMPLATES: home };
     const r = await new Promise(res => execFile(process.execPath, [start, 'stop'], { env }, (err, out) => res({ code: err?.code ?? 0, out })));
     assert.equal(r.code, 0);
-    for (let i = 0; i < 30 && (alive(svc.pid) || alive(run.pid)); i++) await new Promise(x => setTimeout(x, 100));
-    assert.equal(alive(svc.pid), false, '按需服务收了');
-    assert.equal(alive(run.pid), false, '临时进程收了');
+    await until(() => !alive(svc.pid), '按需服务收了');
+    await until(() => !alive(run.pid), '临时进程收了');
   } finally { svc.kill('SIGKILL'); run.kill('SIGKILL'); await rm(home, { recursive: true, force: true }); }
 });
 
@@ -36,8 +39,8 @@ test('另一套（数据目录不是默认的）stop 不收模板声明的端口
   try {
     await mkdir(tpl, { recursive: true });
     await writeFile(path.join(tpl, 'template.json'), JSON.stringify({ name: 'demo', services: [{ name: 'x', port, command: 'true' }] }));
-    for (let i = 0; i < 30 && !(await portPids(port)).length; i++) await new Promise(x => setTimeout(x, 100));
-    const env = { ...process.env, CATBOX_HOME: home, CATBOX_PORT: '4697', CATBOX_CHAT_PORT: '4698', CATBOX_TEMPLATES: path.join(home, 'tpl') };
+    await until(async () => (await portPids(port)).length, '模板服务占上端口');
+    const env = { ...process.env, CATBOX_HOME: home, CATBOX_PORT: String(await freePort()), CATBOX_CHAT_PORT: String(await freePort()), CATBOX_TEMPLATES: path.join(home, 'tpl') };
     const r = await new Promise(res => execFile(process.execPath, [start, 'stop'], { env }, (err, out) => res({ code: err?.code ?? 0, out })));
     assert.equal(r.code, 0);
     assert.equal(alive(svc.pid), true, '别人起的模板服务没被收');

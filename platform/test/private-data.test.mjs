@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
@@ -33,19 +34,32 @@ test('Git 跟踪的代码里没有私人词（白名单里的除外）', { skip:
 // 钥匙类文件：令牌、私钥、签名钥匙、推流码、.env
 const KEY = /(^|[-_.])(access-)?token(s)?(\.json)?$|(^|[-_])key$|\.(keystore|jks|p12|pem|key)$|^id_(rsa|ed25519|ecdsa)$|^\.env(\..+)?$|^browser-extension-token$/i;
 const SKIP = new Set(['node_modules', '.git', '.venv', 'venv', 'site-packages', 'deps', '__pycache__', '.worktrees', 'runtime', 'tools', 'build', 'dist']);
-function* walk(dir, depth = 0) {
+// 对话目录里的 Keynote 演示稿也叫 .key：它是 zip 包，不是私钥
+const isZip = p => { try { const fd = openSync(p, 'r'), head = Buffer.alloc(4); try { readSync(fd, head, 0, 4, 0); } finally { closeSync(fd); } return head.equals(Buffer.from([0x50, 0x4b, 3, 4])); } catch { return false; } };
+function* walk(dir, chats, depth = 0) {
   if (depth > 12) return;
   let list; try { list = readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of list) {
     if (e.isSymbolicLink()) continue;
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) { if (!SKIP.has(e.name)) yield* walk(p, depth + 1); } else if (KEY.test(e.name)) yield path.relative(home, p);
+    if (e.isDirectory()) { if (!SKIP.has(e.name)) yield* walk(p, chats, depth + 1); } else if (KEY.test(e.name) && !(chats && /\.key$/i.test(e.name) && isZip(p))) yield path.relative(home, p);
   }
 }
 
 test('钥匙只在 runtime/：代码、模板、技能和对话目录里都没有钥匙类文件', () => {
-  const found = [...['platform', 'templates', 'skills'].map(d => path.join(root, d)), path.join(home, 'chats')].flatMap(d => [...walk(d)]).filter(f => !f.includes(`${path.sep}test${path.sep}`) && !f.includes(`${path.sep}fixtures${path.sep}`));
+  const found = [...['platform', 'templates', 'skills'].flatMap(d => [...walk(path.join(root, d), false)]), ...walk(path.join(home, 'chats'), true)].filter(f => !f.includes(`${path.sep}test${path.sep}`) && !f.includes(`${path.sep}fixtures${path.sep}`));
   assert.deepEqual(found, [], '钥匙搬进 ~/CatBox/runtime/（不进 Git、不进快照、不导出），程序从那里读');
+});
+
+test('对话目录里的 .key：演示稿（zip）放过，私钥照样认出来；代码目录里一律认', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'catbox-key-'));
+  try {
+    writeFileSync(path.join(dir, '演示.key'), Buffer.from([0x50, 0x4b, 3, 4, 0, 0]));
+    writeFileSync(path.join(dir, 'server.key'), '-----BEGIN ' + 'PRIVATE KEY-----\n');
+    const names = chats => [...walk(dir, chats)].map(f => path.basename(f)).sort();
+    assert.deepEqual(names(true), ['server.key']);
+    assert.deepEqual(names(false), ['server.key', '演示.key']);
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
 test('数据库、视频原片、大模型不进 Git：仓库里没有，.gitignore 兜底拦着', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {

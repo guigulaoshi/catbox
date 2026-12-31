@@ -25,7 +25,7 @@ export const hashOf = text => createHash('sha256').update(String(text)).digest('
 const lf = text => text.replace(/\r\n/g, '\n');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
-export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, computer = '', emit = () => {}, askAgent = async () => false, now = Date.now }) {
+export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, computer = '', emit = () => {}, askAgent = async () => false, quietMs = 10e3, now = Date.now }) {
   const inbox = path.join(dataDir, 'sync', 'inbox');
   let line = Promise.resolve();
   const inLine = fn => (...a) => { const run = line.catch(() => {}).then(() => fn(...a)); line = run; return run; };
@@ -64,7 +64,7 @@ export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, co
     const out = [];
     for (const id of await readdir(path.join(node.dir, '.catbox', 'sync')).catch(() => [])) {
       const m = ID.test(id) ? await metaOf(node, id) : null;
-      if (m && !m.done) out.push({ ...m, id, chat: node.id, chatName: node.name });
+      if (m && !m.done) { out.push({ ...m, id, chat: node.id, chatName: node.name }); catchUp(out.at(-1)); }
     }
     return out.sort((a, b) => a.at - b.at);
   }
@@ -110,7 +110,8 @@ export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, co
   }
 
   // 出合并稿。state：open 还没出（没能交给 Agent）、merging Agent 在合、asking 等用户拍板、review 等用户看
-  async function merge(node, id) {
+  // hurry：用户自己点的重新合，马上派
+  async function merge(node, id, { hurry = false } = {}) {
     const dir = dirOf(node, id), meta = await metaOf(node, id), doc = await docOf(node, meta.path);
     const [base, client, server] = await Promise.all([read(path.join(dir, 'base.txt')), read(path.join(dir, 'client.txt')), read(doc.file)]);
     await writeText(path.join(dir, 'server.txt'), server, { mode: 0o644 });
@@ -121,10 +122,29 @@ export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, co
       return saveMeta(node, id, { state: 'review', by: 'platform', notes: [], mergedFor });
     }
     await rm(path.join(dir, 'merged.txt'), { force: true });
-    await saveMeta(node, id, { state: 'merging', by: 'agent', notes: [], mergedFor, askedAt: now() });
-    // 派给 Agent 要等它起来，不占着这一队
-    void askAgent(node, prompt(node, id, dir, meta)).catch(() => false).then(ok => (ok ? null : inLine(async () => { if ((await metaOf(node, id))?.state === 'merging') { await saveMeta(node, id, { state: 'open' }); emit(); } })()));
+    await saveMeta(node, id, { state: 'merging', by: 'agent', notes: [], mergedFor, askedAt: now(), due: hurry ? 0 : now() + quietMs });
+    if (hurry) ask(node, id, dir, meta); else askLater(node.id, id, quietMs);
     return metaOf(node, id);
+  }
+  // 还在接着改：每存一次就交一次。等停笔 quietMs 才派，中间的只算最后那份，不一条条都派出去（每条都花一轮额度，版本还对不上）
+  const waits = new Map();
+  function askLater(chat, id, ms) {
+    clearTimeout(waits.get(id));
+    const t = setTimeout(() => { waits.delete(id); void inLine(async () => {
+      const node = (await tree.nodes()).find(n => n.id === chat && !n.missing), meta = node && await metaOf(node, id);
+      if (!meta || meta.done || meta.state !== 'merging' || !meta.due) return;
+      await saveMeta(node, id, { due: 0, askedAt: now() });
+      ask(node, id, dirOf(node, id), meta);
+    })().catch(e => console.error(`离线合稿没派出去：${e.message}`)); }, ms);
+    t.unref?.();
+    waits.set(id, t);
+  }
+  // 主服务重启过、还没来得及派的：看到了就补上
+  const catchUp = m => { if (m.state === 'merging' && m.due && !waits.has(m.id)) askLater(m.chat, m.id, Math.max(0, Math.min(quietMs, m.due - now()))); };
+  function ask(node, id, dir, meta) {
+    // 派给 Agent 要等它起来，不占着这一队
+    void askAgent(node, prompt(node, id, dir, meta)).catch(() => false).then(ok => (ok ? null : inLine(async () => { if ((await metaOf(node, id))?.state === 'merging') { await saveMeta(node, id, { state: 'open' }); emit(); } })()))
+      .catch(e => console.error(`离线合稿的状态没改回去：${e.message}`));   // 对话这时删了、挪走了，盘写不进去：没人等着它，不接住会把主服务带崩
   }
   const prompt = (node, id, dir, meta) => [
     `【平台 · 合并文稿】「${meta.name}」（${meta.path}）离线时在另一台设备上改过，电脑上也改过，有的地方两边都动了，要你合成一份。`,
@@ -148,7 +168,7 @@ export function createSync({ dataDir, tree, docsFor, create, say, itemsAfter, co
   const remerge = inLine(async ({ chat, id }) => {
     const d = await detail(String(chat || ''), String(id || ''));
     if (d.done) throw fail('这一条已经处理过了', 409);
-    await merge(await tree.find(d.chat), d.id);
+    await merge(await tree.find(d.chat), d.id, { hurry: true });
     emit();
     return {};
   });

@@ -158,7 +158,7 @@ public class Run {
     if (a.length > 0 && "--progress".equals(a[0])) {
       for (int i = 1; i < a.length; i++) {
         java.util.List<String> events = new java.util.ArrayList<>();
-        Saver.Saved s = Saver.save(c, a[i], "", "", false, "", (done, total) -> events.add(done + "/" + total), new Saver.Stop());
+        Saver.Saved s = Saver.save(c, a[i], "", "", false, "", (done, total) -> { events.add(done + "/" + total); out.println("@" + done + "/" + total); out.flush(); }, new Saver.Stop());
         out.println((s.existed ? "已有 " : "存了 ") + s.name + " | " + String.join(",", events));
       }
       return;

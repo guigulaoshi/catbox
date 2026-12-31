@@ -3,6 +3,7 @@
 //   node platform/bin/self-update.mjs apply    换代码：猫窝和装过的官方模板、技能一起。先全部查一遍，有本地改动或合不上的就一个都不动
 //   node platform/bin/self-update.mjs back <提交>   手动退回更新前那个提交：停服务，退代码，把那版读得懂的数据放回去，再起来
 //   node platform/bin/self-update.mjs finish   apply 之后做：等对话空下来重启服务、模板服务换新、外壳代码变了重新打包（由主服务脱开自己起，这时跑的已经是新代码）
+import '../lib/help.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { contains, git, latestTag, OFFICIAL, officialRemote, runFile } from '../core/self-update.mjs';
 import { agentsBackup, putAgentsBack } from '../core/agents-move.mjs';
 import { sameProc } from '../core/proc-id.mjs';
+import { hasPrivate, putPrivateBack } from '../core/private-back.mjs';
 import { oldBooksDir, putOldBack } from '../core/uid-book.mjs';
 import { AGENTS } from '../core/personal.mjs';
 import { instanceEnv, lookOf, putBack, readState, restore, round, setState } from '../core/upgrade.mjs';
@@ -212,11 +214,12 @@ async function agentHands(home, { runner } = {}) {
 }
 
 // 退到的那版读不了新的存法：把换之前留的那份放回去（服务先停好）。has(文件)：那版有没有这个平台文件
-const oldData = (home, has) => ({ books: !has('uid-book.mjs') && existsSync(oldBooksDir(home)), agents: !has('chat-agents.mjs') && existsSync(agentsBackup(home)) });
+const oldData = (home, has) => ({ books: !has('uid-book.mjs') && existsSync(oldBooksDir(home)), agents: !has('chat-agents.mjs') && existsSync(agentsBackup(home)), secret: !has('private-list.mjs') && hasPrivate(home) });
 // 放不回去的一句话说清，不抛：服务这会儿停着，出了错也得接着起
-async function dataBack(home, { books, agents }) {
+async function dataBack(home, { books, agents, secret }, root) {
   const bad = [];
   if (books) try { putOldBack(home, personalDir()); } catch (e) { console.error(e.message); bad.push(`对话记录、设置没全放回去（${e.message}），旧的在 ${oldBooksDir(home)}`); }
+  if (secret) try { await putPrivateBack({ home, dataDir: personalDir(), root }); } catch (e) { console.error(e.message); bad.push(`无痕对话没全放回左栏（${e.message}），内容都还在，换回新版就看得到`); }
   if (agents && !await putAgentsBack(home).catch(() => false)) bad.push(`有的对话长期上下文没放回去，原件在 ${agentsBackup(home)}`);
   return bad.join('；');
 }
@@ -231,7 +234,7 @@ export async function back({ root, home, to = '', start = args => node([path.joi
   if (await git(root, ['branch', kept, now]) == null) throw new Error('现在这版没留成，没动手');
   await start(['stop']);
   if (await git(root, ['reset', '--quiet', '--keep', sha]) == null) { await start(['restart']); throw new Error('没退成，还是现在这版'); }
-  const bad = await dataBack(home, data);
+  const bad = await dataBack(home, data, root);
   await start(['restart']);
   say(`退回到 ${sha.slice(0, 9)}，退掉的留在分支 ${kept}${data.books ? `；退之前的对话记录、设置留在 ${path.join(home, 'before-back')}` : ''}${bad ? `。${bad}` : ''}`);
   return kept;
@@ -267,7 +270,7 @@ export async function finish({ root, home, runner, start = args => node([path.jo
         // 退到的那版读不了新的存法：停好服务，把换之前的那份放回去
         const data = oldData(home, f => existsSync(path.join(root, 'platform', 'core', f)));
         let bad = '';
-        if (data.books || data.agents) { await start(['stop']); bad = await dataBack(home, data); }
+        if (data.books || data.agents || data.secret) { await start(['stop']); bad = await dataBack(home, data, root); }
         await start(['restart']);
         const still = await check(api);
         throw new Error(still ? `新版没跑起来（${why}），退回原来的版本后还是不行（${still}）` : `新版在这台电脑上没跑起来（${why}），已经自动退回原来的版本，${back.lost?.length ? `有几个文件没放回去：${back.lost.slice(0, 5).join('、')}` : bad || '对话和设置都没动'}`);

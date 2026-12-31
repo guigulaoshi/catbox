@@ -51,9 +51,12 @@ test('对话页：文件拖到头上、空白处拦下；拖到记录区照样�
     await page.goto(`http://127.0.0.1:${srv.server.address().port}/term/chat?id=demo`);
     await page.waitForSelector('#log');
     assert.deepEqual(await dropOn(page, 'body'), [true, true], '空白处');
+    // 要传的话这时已经发出来了：问一个别的接口、等它回来，前面的一定先到
+    await page.evaluate(async () => { await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); await fetch('/api/after').catch(() => {}); });
+    assert.equal(uploads, 0, '空白处的不传');
     assert.deepEqual(await dropOn(page, '#log'), [true, true], '记录区');
     for (let i = 0; i < 40 && !uploads; i++) await page.waitForTimeout(50);
-    assert.equal(uploads, 1, '拖到记录区的当附件传上去（空白处的不传）');
+    assert.equal(uploads, 1, '拖到记录区的当附件传上去');
   } finally {
     await page.close();
     srv.server.closeAllConnections?.(); srv.server.close();

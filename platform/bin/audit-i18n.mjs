@@ -3,6 +3,7 @@
 // 用法：node platform/bin/audit-i18n.mjs [--widths 1280,560,390] [--allow-zh] <url1> [url2 ...]
 // 检查三项：1) 除 translate="no" 用户内容外是否有残留中文；2) 按钮/页签/徽章是否异常折行；3) 元素裁切与页面横向溢出。
 // 浏览器和界面测试用同一套：tools/ 里的 Playwright 加这个系统的 chrome-headless-shell（Mac、Windows、Linux 都认）
+import '../lib/help.mjs';
 import { openBrowser } from '../test/_browser.mjs';
 
 const args = process.argv.slice(2);

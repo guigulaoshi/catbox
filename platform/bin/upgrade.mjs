@@ -2,13 +2,14 @@
 // 由 Agent 更新猫窝（core/upgrade.mjs），「设置 › 通用」点「更新」时由主服务脱开起，自己不在猫窝服务里，重启断不了它：
 //   node platform/bin/upgrade.mjs run    摸清事实、留原样，Agent 查现状、写方案、换代码；平台核对过了，再由新版的 self-update.mjs finish 等空闲、重启、换外壳
 // 谁来做写在 <home>/upgrade/state.json 的 hands：[{ id, tune }]，第一家做不成（没登录、额度用完）换下一家。
+import '../lib/help.mjs';
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameProc } from '../core/proc-id.mjs';
 import { contains, git, latestTag, localVersion, officialRemote, runFile } from '../core/self-update.mjs';
-import { guideOf, HANDS, instanceEnv, inTheWay, keep, LIVE, lookOf, putBack, readState, restore, round, setState, snap, workDir } from '../core/upgrade.mjs';
+import { dropHand, guideOf, HANDS, instanceEnv, inTheWay, keep, LIVE, lookOf, putBack, readState, restore, round, setState, snap, workDir } from '../core/upgrade.mjs';
 import { renameRetry, writeJson } from '../lib/agent/jsonfile.mjs';
 import { homeDir } from '../lib/home.mjs';
 import { alive, spawnAway, startedAt } from '../lib/os.mjs';
@@ -61,6 +62,7 @@ export async function run({ root, home, runner, next = null, lang = '' }) {
   const say = lang || before.lang || 'zh', me = { pid: process.pid, pidAt: Date.now() };
   // 两处差不多同时点的：已经有人在做就让开
   if (before.pid !== process.pid && LIVE.includes(before.phase) && sameProc({ pid: before.pid, at: before.pidAt }, { alive, startedAt })) return 'busy';
+  await dropHand(home);
   await setState(home, { ...me, phase: 'look', hand: hands[0], summary: '', error: '' });
   const stop = async (error, extra = {}) => { await setState(home, { phase: extra.ask ? 'ask' : 'failed', error, ...extra }); await writeJson(runFile(home), { phase: 'failed', at: Date.now(), error, repos: [], ...(extra.ask ? { ask: true } : {}) }); await tell(); };
   let kept = null;

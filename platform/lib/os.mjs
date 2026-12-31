@@ -2,36 +2,15 @@
 // 只收各系统真不一样的几件事：跑一行 shell 命令用谁、找命令、补 PATH、收一整棵进程、谁在听某个端口、看某个进程的命令行、系统通知、软链目录、不让电脑睡、数目录多大。
 // Windows 上跑 shell 命令用 Git 带的 bash（装 Claude Code / Codex 本来就要 Git），这样 catbox.json、定时任务里写的命令两边一样。
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, symlinkSync, writeFileSync, writeSync, renameSync } from 'node:fs';
 import { lstat, readdir, stat, statfs, symlink as fsSymlink } from 'node:fs/promises';
 import { homedir, hostname, tmpdir, release, type as osType, version as osVersion } from 'node:os';
 import path from 'node:path';
 import { isolate, isolated } from './agent-isolate.mjs';
 
-// 是不是 Windows、PATH 叫什么、找命令、起 .cmd 命令、起 Python：跟模板共用的那一份在 portable.mjs（模板和技能拷一份走）
-import { IS_WIN, IS_MAC, pathKey, which, command, python, venvPython, psArgs, ps1File, strayNetPath } from './portable.mjs';
-export { IS_WIN, IS_MAC, pathKey, command, python, venvPython, psArgs, ps1File, strayNetPath };
-
-export const pathOf = (env = process.env) => String(env[pathKey(env)] || '');
-
-// 常见的命令安装位置：从图形程序或计划任务里起来时 PATH 往往不全
-export function binDirs({ home = homedir(), env = process.env } = {}) {
-  if (!IS_WIN) return { front: [path.join(home, '.local/bin'), '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'], back: ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] };
-  const pf = env.ProgramFiles || 'C:\\Program Files', local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), roaming = env.APPDATA || path.join(home, 'AppData', 'Roaming');
-  return {
-    front: [path.join(home, '.local', 'bin'), path.join(roaming, 'npm'), path.join(pf, 'nodejs'), path.join(pf, 'Git', 'cmd')],
-    back: [path.join(pf, 'Git', 'usr', 'bin'), path.join(local, 'Microsoft', 'WindowsApps'), path.join(local, 'Microsoft', 'WinGet', 'Links')],
-  };
-}
-
-// 补好 PATH 的环境（不改传进来的那份）：常见位置在前、系统目录在后，去重
-export function withPath(env = process.env, { home = homedir(), first = [] } = {}) {
-  const key = pathKey(env), { front, back } = binDirs({ home, env });
-  const out = { ...env };
-  if (IS_WIN) for (const k of Object.keys(out)) if (k !== key && k.toUpperCase() === 'PATH') delete out[k];
-  out[key] = [...new Set([...first, ...front, ...pathOf(env).split(path.delimiter), ...back].filter(Boolean))].join(path.delimiter);
-  return out;
-}
+// 是不是 Windows、PATH 叫什么、补 PATH、找命令、起 .cmd 命令、起 Python：跟模板共用的那一份在 portable.mjs（模板和技能拷一份走）
+import { IS_WIN, IS_MAC, pathKey, pathOf, binDirs, withPath, which, shimTarget, command, python, venvPython, psArgs, ps1File, strayNetPath } from './portable.mjs';
+export { IS_WIN, IS_MAC, pathKey, pathOf, binDirs, withPath, command, python, venvPython, psArgs, ps1File, strayNetPath };
 
 // 命令里写着 node，这台电脑却没装 Node（自包含的桌面版用自带的那份跑服务）：在 dir 里放一个 node 转给正在跑的这份，接在 PATH 最前面
 export function withNode(env, dir, { found = !!which('node', env), exec = process.execPath, electron = !!process.versions.electron } = {}) {
@@ -90,21 +69,6 @@ export function shellArgv({ login = true, env = process.env } = {}) {
 // 交互用的 shell（终端方式）
 export function interactiveShell() { return IS_WIN ? [gitBash() || 'cmd.exe'] : [existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/bash', '-l']; }
 
-// npm 装的命令是个 .cmd，只转一道手：从里面认出真正的程序（自带的 exe，或 node 加一个 js），直接起它。认不出回 null
-// 兼容老版 cmd-shim 的 IF EXIST "%~dp0\node.exe" (...) ELSE (node ... %*) 双分支：按行遍历所有非注释匹配，取首个真正存在的目标
-const shimTarget = (file, env) => {
-  const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
-  const dir = path.dirname(file) + path.sep, own = path.join(dir, 'node.exe'), node = existsSync(own) ? own : 'node';
-  for (const line of raw.split(/\r?\n/)) {
-    if (/^\s*(?:@?REM\b|::)/i.test(line)) continue;
-    const m = /(?:^|[\s@(])(?:"([^"\r\n]+)"|node)(?:[ \t]+"([^"\r\n]+)")?[ \t]+%\*[ \t)]*$/i.exec(line);
-    if (!m) continue;
-    const [prog, ...pre] = [m[1] || node, m[2]].filter(Boolean).map(s => s.replace(/(?:%~dp0|%dp0%)\\?/gi, () => dir).replace(/%_prog%/gi, () => node));
-    const exe = findCommand(prog, env);
-    if (/\.exe$/i.test(exe) && pre.every(f => existsSync(f))) return [exe, ...pre];
-  }
-  return null;
-};
 // cmd.exe 的参数转义（认不出真正程序的 .cmd 只能经 cmd 起）
 const cmdQuote = s => {
   s = String(s);
@@ -132,9 +96,26 @@ export function spawnCommand(bin, args = [], opts = {}) {
   }
   return spawn(full, args, o);
 }
+// 日志太大就只留最后一截：一直打印的服务不把硬盘写满。回剪没剪。
+// 子进程开着的日志，Mac 和 Linux 上是追加着写的，随时能剪；Windows 上按位置写，剪了它照样从老位置写、前面补零，只在重新起（opening）时剪
+export const LOG_MAX = 50 * 1024 ** 2, LOG_KEEP = 1024 ** 2;
+export function trimLog(file, { max = LOG_MAX, keep = LOG_KEEP, opening = false } = {}) {
+  if (IS_WIN && !opening) return false;
+  let size = 0;
+  try { size = statSync(file).size; } catch { return false; }
+  if (size <= max) return false;
+  const buf = Buffer.alloc(keep), fd = openSync(file, 'r+');
+  try {
+    const got = readSync(fd, buf, 0, keep, size - keep), cut = buf.indexOf(10) + 1;   // 从整行开始留
+    ftruncateSync(fd, 0);
+    writeSync(fd, buf, cut, got - cut, 0);
+  } finally { closeSync(fd); }
+  return true;
+}
 // 子进程的输出接在日志文件后面用的文件句柄。Windows 上不能用追加方式打开：Git 带的 bash 拿到只能追加的句柄，一写就退出（退出码 1、什么也不写），
 // 服务、定时任务、临时进程全起不来；改用读写方式打开、读到末尾，句柄位置停在最后，子进程接着往后写
 export function openLog(file) {
+  try { trimLog(file, { opening: true }); } catch { /* 剪不了照样接着写 */ }
   if (!IS_WIN) return openSync(file, 'a');
   const fd = openSync(file, existsSync(file) ? 'r+' : 'w+');
   const buf = Buffer.alloc(1 << 20);
@@ -143,7 +124,7 @@ export function openLog(file) {
 }
 // 用 node 起一个跟本进程完全脱开的脚本（要重启服务的、自己就是服务的）：本进程连同子进程整棵被收掉时它还在。输出记进 log。
 // Windows 上 taskkill /T 按父子关系收，detached 起的也逃不掉，而且没有控制台、它再起的命令行程序都会弹黑窗口；
-// 经 PowerShell 的 Start-Process -WindowStyle Hidden 起：不在本进程的树里，带一个看不见的控制台，下面的进程都继承它；错误输出另记在 <名>.err.log
+// 先经 WMI 出了本进程的树和作业，再由 PowerShell 的 Start-Process -WindowStyle Hidden 起：带一个看不见的控制台，下面的进程都继承它；错误输出另记在 <名>.err.log
 // 旧日志挪成 <名>.1.log：刚退的进程可能还没放开它，最多等一秒；没有这个文件、一直占着就算了
 export function keepLast(f, { rename = renameSync, tries = 20 } = {}) {
   try { if (!statSync(f).size) return false; } catch { return false; }
@@ -157,11 +138,20 @@ export function spawnAway(args, { cwd, env = process.env, log }) {
   if (IS_WIN) {
     // Start-Process 会把日志从头盖掉：上一份先挪成 <名>.1.log，重启前报的错还查得到
     for (const f of [log, log.replace(/\.log$/, '.err.log')]) keepLast(f);
+    const stale = existsSync(log);   // 旧日志挪不走（还被占着）：下面就没法拿它认起没起来
     const q = v => `'${String(v).replace(/'/g, "''")}'`;
     const quoteArg = v => `"${String(v).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
     const line = args.map(quoteArg).join(' ');
     const ps = `Start-Process -WindowStyle Hidden -FilePath ${q(process.execPath)} -ArgumentList ${q(line)} -WorkingDirectory ${q(cwd)} -RedirectStandardOutput ${q(log)} -RedirectStandardError ${q(log.replace(/\.log$/, '.err.log'))}`;
-    execFileSync('powershell.exe', psArgs(ps), { env, stdio: 'ignore', windowsHide: true });
+    // 经 WMI 起：直接起的还在调用方所在的作业（Job Object）里，Agent 命令行把自己的作业一关，刚起的服务跟着没了。环境变量原样带过去
+    const inner = `powershell.exe ${psArgs(ps).join(' ')}`;
+    const outer = `$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; EnvironmentVariables = [string[]]([Environment]::GetEnvironmentVariables().GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) }; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${q(inner)}; CurrentDirectory = ${q(cwd)}; ProcessStartupInformation = $si }; if ($r.ReturnValue -ne 0) { exit 1 }`;
+    try { execFileSync('powershell.exe', psArgs(outer), { env, stdio: 'ignore', windowsHide: true, timeout: 30000 }); }
+    catch (e) {
+      // WMI 用不了的机器照旧直接起；只是太慢的可能已经起了，不再起一份：看新日志出没出来，没有就照实说没起来
+      if (e.code !== 'ETIMEDOUT') execFileSync('powershell.exe', psArgs(ps), { env, stdio: 'ignore', windowsHide: true });
+      else if (!stale) { for (let i = 0; i < 100 && !existsSync(log); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); if (!existsSync(log)) throw new Error('Windows 太久没回应，没起来'); }
+    }
     return;
   }
   const fd = openLog(log);
@@ -170,20 +160,25 @@ export function spawnAway(args, { cwd, env = process.env, log }) {
 // 跑一行 shell 命令（服务、定时任务、测试命令）
 export function spawnShell(command, opts = {}) {
   const [file, ...pre] = shellArgv({ env: opts.env });
-  return spawnCommand(file, [...pre, command], opts);
+  return spawnCommand(file, [...pre, utf8Shell([file], command)], opts);
 }
 // 跑一行 shell 命令拿输出（execFile 的样子）
 export function execShell(command, opts, cb) {
   const [file, ...pre] = shellArgv({ env: opts?.env });
-  return execFile(file, [...pre, command], { windowsHide: true, ...opts }, cb);
+  return execFile(file, [...pre, utf8Shell([file], command)], { windowsHide: true, ...opts }, cb);
 }
 
 // 系统自带的服务程序（macOS 的 /System、/usr/libexec、/usr/sbin…，Windows 的 C:\Windows）：工作目录碰巧在临时目录也不是我们起的；/bin、/usr/bin 的 shell 不算（我们甩到后台的命令也从那起）
 export const systemProgram = bin => /^\/(?:System|usr\/(?:libexec|sbin)|Library\/Apple|sbin)\//.test(String(bin || '')) || /^[A-Za-z]:\\Windows\\/i.test(String(bin || ''));
 // 跑一行命令，跑完把退出码写进文件（经环境变量 CATBOX_CODE 给路径），退出码照原样往外带：平台中途重启了也知道它怎么退的
+// Windows 的隐藏控制台沿用系统的老编码，PowerShell、cmd 往日志里写的中文会变成问号：先换成 UTF-8。认得出是 Windows 的 shell 才加
+export function utf8Shell(shell, command) {
+  const name = path.win32.basename(shell[0] || '').toLowerCase();
+  return name === 'bash.exe' || name === 'sh.exe' ? `chcp.com 65001 >/dev/null 2>&1; ${command}` : name === 'cmd' || name === 'cmd.exe' ? `chcp 65001>nul & ${command}` : command;
+}
 export function withExitCode(shell, command) {
-  if (/^cmd(\.exe)?$/i.test(path.basename(shell[0] || ''))) return ['/v:on', ...shell.slice(1), `(${String(command || '').replace(/\r?\n/g, ' & ')}) & set CATBOX_RC=!ERRORLEVEL!& (echo !CATBOX_RC!) > "%CATBOX_CODE%" & exit !CATBOX_RC!`];
-  return [...shell.slice(1), `( ${command}\n) ; rc=$? ; echo $rc > "$CATBOX_CODE" ; exit $rc`];
+  if (/^cmd(\.exe)?$/i.test(path.basename(shell[0] || ''))) return ['/v:on', ...shell.slice(1), `chcp 65001>nul & (${String(command || '').replace(/\r?\n/g, ' & ')}) & set CATBOX_RC=!ERRORLEVEL!& (echo !CATBOX_RC!) > "%CATBOX_CODE%" & exit !CATBOX_RC!`];
+  return [...shell.slice(1), `( ${utf8Shell(shell, command)}\n) ; rc=$? ; echo $rc > "$CATBOX_CODE" ; exit $rc`];
 }
 // 这个退出码是出了错，还是被人叫停的（128 + 1 / 2 / 9 / 15：关终端、Ctrl+C、收工时收的）
 export const badExit = code => Number.isInteger(code) && code !== 0 && ![129, 130, 137, 143].includes(code);
@@ -228,6 +223,14 @@ export async function endTreeWin(pid, { rows = processRows, taskkill = (pids, tr
     todo = [...new Set(left.flatMap(p => [p, ...descendants(table, p)]))].filter(p => mine(p) && !others.has(p));
   }
   return [...ended];
+}
+
+// 不按组起的一整棵也强停得掉（底下的死循环、不理「请退出」的都算）：照进程表从下往上收
+export async function endTree(pid) {
+  if (IS_WIN) return endTreeWin(pid);
+  const pids = [Number(pid), ...descendants(await processRows(), Number(pid))].filter(p => p > 1 && p !== process.pid).reverse();
+  for (const p of pids) try { process.kill(p, 'SIGKILL'); } catch { /* 已经没了 */ }
+  return pids;
 }
 
 // 在这个端口上听的进程号
@@ -322,6 +325,23 @@ export function descendants(rows, pid) {
     if (!kids.has(r.ppid)) kids.set(r.ppid, []); kids.get(r.ppid).push(r.pid);
   }
   for (const todo = [pid]; todo.length;) for (const k of kids.get(todo.pop()) || []) if (!seen.has(k)) { seen.add(k); out.push(k); todo.push(k); }
+  return out;
+}
+// 这几个进程底下、另开了进程组的那些组（Agent 跑命令多半给每条单独一组，killTree 收不到）：进程号 → [组号…]。收之前当场问（同步）：上级一退，它们就改挂到 1 号下面，认不出来了
+export function sideGroups(pids) {
+  const out = new Map(pids.map(p => [Number(p), []]));
+  if (IS_WIN || !out.size) return out;
+  let rows = [];
+  try {
+    rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid=,etime='], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 5000 }).split('\n')
+      .map(l => l.trim().split(/\s+/)).filter(f => f.length === 4).map(f => ({ pid: +f[0], ppid: +f[1], pgid: +f[2], etime: f[3] }));
+  } catch { return out; }
+  const by = new Map(rows.map(r => [r.pid, r])), own = by.get(process.pid)?.pgid;
+  for (const pid of out.keys()) {
+    const kids = new Set(descendants(rows, pid));
+    // 组长也在它底下（或已经退了）的才算它的组
+    out.set(pid, [...new Set([...kids].map(k => by.get(k).pgid))].filter(g => g > 1 && g !== pid && g !== own && (kids.has(g) || !by.has(g))));
+  }
   return out;
 }
 // 本机 TCP 上在听的：Map<端口, [进程号…]>

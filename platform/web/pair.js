@@ -3,6 +3,8 @@
   const EN = {
     '连接猫窝': 'Connect to CatBox', '连接': 'Connect', '密码': 'Password', '配对码': 'Pairing code',
     '输入访问密码': 'Enter password', '显示密码': 'Show password', '隐藏密码': 'Hide password',
+    '在电脑上打开猫窝的「设置 › 连接 › 设备」，点「连一台新的」就有 6 位配对码。': 'On the computer, open CatBox Settings › Connections › Devices and click “Pair a new one” to get a 6-digit code.',
+    '密码在电脑上猫窝的「设置 › 连接 › 网页版」里。': 'Find the password on the computer, in CatBox Settings › Connections › Web access.',
     '换电脑': 'Switch computer', '回到本机': 'Back to this computer', '配对码不对或过期了': 'Wrong or expired code', '密码不对': 'Wrong password',
     '配对码错太多次，请稍后再试': 'Too many wrong codes, try again later', '密码错太多次，请稍后再试': 'Too many attempts, try again later', '连不上猫窝': "Can't reach CatBox",
   };
@@ -69,6 +71,7 @@
     pwWrap.hidden = mode !== 'pw';
     pin.hidden = mode !== 'pin';
     err.textContent = '';
+    document.getElementById('how').textContent = t(mode === 'pw' ? '密码在电脑上猫窝的「设置 › 连接 › 网页版」里。' : '在电脑上打开猫窝的「设置 › 连接 › 设备」，点「连一台新的」就有 6 位配对码。');
     syncGo();
     (mode === 'pw' ? pw : pin).focus();
   };
@@ -108,13 +111,14 @@
       pw.value = ''; pw.focus(); syncGo();
       return;
     }
-    if (pin.value.length !== 6) return;
+    if (pin.value.length !== 6 || lockUntil > Date.now()) return;
     go.disabled = true;
     try {
       const r = await fetch('/api/devices/pin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ pin: pin.value }) });
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.ok) { location.replace(j.to || '/'); return; }
-      err.textContent = t(r.status === 429 ? '配对码错太多次，请稍后再试' : '配对码不对或过期了');
+      if (r.status === 429) { startLock(j.retryAfter); pin.value = ''; return; }
+      err.textContent = t('配对码不对或过期了');
     } catch { err.textContent = t('连不上猫窝'); }
     pin.value = ''; pin.focus(); syncGo();
   });

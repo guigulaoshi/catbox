@@ -10,18 +10,22 @@ const walk = d => readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDire
 
 test('系统页的请求函数连不上时换成「没连上」', () => {
   const bad = [];
+  let seen = 0;
   for (const f of walk(path.join(plat, 'tabs')).filter(f => /\.(js|html)$/.test(f))) {
     const text = readFileSync(f, 'utf8');
     const lines = text.split('\n');
     lines.forEach((line, i) => {
-      const m = /^const (post|api) = /.exec(line);
-      if (!m) return;
+      // 叫 post、api 的，和别的名字但一上来就是 fetch 的写请求函数
+      const m = /^const (\w+) = /.exec(line);
+      if (!m || !(/^(post|api)$/.test(m[1]) || /=> fetch\(.*method: '/.test(line))) return;
       let body = line;
       for (let j = i + 1; j < lines.length && /^(\s|[).}])/.test(lines[j]); j++) body += `\n${lines[j]}`;
       if (!/fetch\(/.test(body)) return;
+      seen++;
       if (!/TypeError|\(\) => \(\{ error/.test(body) || /HTTP \$\{|\|\| r\.status\)/.test(body)) bad.push(`${path.relative(plat, f)} ${m[1]}`);
     });
   }
+  assert.ok(seen >= 10, `只认出 ${seen} 个请求函数：写法换了，这条测试跟着改`);
   assert.deepEqual(bad, []);
 });
 

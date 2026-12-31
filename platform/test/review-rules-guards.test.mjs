@@ -14,7 +14,9 @@ import { createCatbox } from '../server.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
 import { createRuns } from '../core/runs.mjs';
 import { commitStamp, codeStamp } from '../core/dev.mjs';
+import { IS_WIN } from '../lib/os.mjs';
 import { openBrowser, phonePage } from './_browser.mjs';
+import { templatePages, tplFiles } from './_templates.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repoRoot = path.dirname(plat);
@@ -224,10 +226,7 @@ test('2/9 服务端接口守卫：Origin: null 403、/api/talk/* 旧名兼容与
 
 // 4. worktree-done 停试用版 / 收进程 / 删分支 / 冲突不合
 test('4. worktree-done：冲突不合不删、正常合回并收工作树进程与删分支、含停试用版守卫', async () => {
-  // 源码守卫：停的是这份工作树自己的试用版（端口各套不同，问它自己），不按写死的端口找
   const wdSrc = await readFile(path.join(plat, 'bin', 'worktree-done.mjs'), 'utf8');
-  assert.match(wdSrc, /\[staging, 'info'\][\s\S]{0,400}staging\.sh[\s\S]{0,60}'stop'/);
-  assert.doesNotMatch(wdSrc, /451[01]/);
 
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-wt-guard-'));
   const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -275,6 +274,11 @@ test('4. worktree-done：冲突不合不删、正常合回并收工作树进程�
     writeFileSync(path.join(wtOk, 'ok.txt'), 'done\n');
     git(wtOk, 'add', 'ok.txt');
     git(wtOk, 'commit', '-m', 'add ok');
+    // 工作树里放一份假的试用版脚本：收工要叫它自己停（端口各套不同，不按端口找）
+    const stopped = path.join(top, 'staging-stopped');
+    mkdirSync(path.join(wtOk, 'platform', 'bin'), { recursive: true }); mkdirSync(path.join(wtOk, 'platform', 'scripts'), { recursive: true });
+    writeFileSync(path.join(wtOk, 'platform', 'bin', 'staging.mjs'), `import { writeFileSync } from 'node:fs';\nif (process.argv[2] === 'stop') writeFileSync(${JSON.stringify(stopped)}, '');\n`);
+    writeFileSync(path.join(wtOk, 'platform', 'scripts', 'staging.sh'), `[ "$1" = stop ] && touch '${stopped}'\n`);
     // Windows 读不到别的进程的当前目录，只能凭命令行里的路径认：那边让它的命令行带上工作树路径（开发服务起的时候本来就带）
     // 写成短名（RUNNER~1 这种，盘上关了短名就还是全名）：也要认得出
     const seen = process.platform === 'win32' ? execFileSync('cmd.exe', ['/d', '/c', `for %I in ("${wtOk}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).trim() : '';
@@ -286,6 +290,7 @@ test('4. worktree-done：冲突不合不删、正常合回并收工作树进程�
     await execFileAsync(process.execPath, [wtScript, 'wt-ok', '--no-test']);
     assert.equal(existsSync(path.join(top, 'ok.txt')), true, '改动应已合回 main');
     assert.equal(existsSync(wtOk), false, '正常合回后应删掉工作树');
+    assert.equal(existsSync(stopped), true, '这份工作树的试用版停了');
     assert.equal(git(top, 'branch', '--list', 'wt-ok'), '', '正常合回后应删掉分支');
     const reaped = await Promise.race([strayExited, new Promise(r => setTimeout(() => r(false), 1000))]);
     assert.equal(reaped, true, `工作树里的残留进程 ${strayPid} 应已被收掉`);
@@ -299,14 +304,15 @@ test('4. worktree-done：冲突不合不删、正常合回并收工作树进程�
 // 5. 中断恢复排着的几句与一天以上不接
 test('5. 中断恢复：shutdown 保留排着的几句进 interrupted.json，超过 24 小时不再续接', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-int-guard-'));
-  const prompts = [];
+  const prompts = [], sent = [];
   const fakeDrivers = {
     fake: (opts, emit) => ({
       id: () => 'nat-fake',
       start: async () => {
         if (opts.prompt) prompts.push(opts.prompt);
       },
-      send: async () => {
+      send: async t => {
+        sent.push(t.split('【用户这次说的】\n').pop());
         // 保持在 run 状态（不发 turn idle），让后续消息进队列
         emit({ t: 'turn', phase: 'run' });
       },
@@ -326,7 +332,8 @@ test('5. 中断恢复：shutdown 保留排着的几句进 interrupted.json，超
 
     const saved = JSON.parse(readFileSync(path.join(top, 'interrupted.json'), 'utf8'));
     assert.ok(saved.c1, 'interrupted.json 应记录被打断的会话');
-    assert.equal(saved.c1.go, '排着的第二句\n\n排着的第三句', '应按原顺序保留排着没发的几句');
+    assert.equal(saved.c1.go, '接着做。', '手头那件接着做');
+    assert.deepEqual(saved.c1.rest.map(x => x.text), ['排着的第二句', '排着的第三句'], '应按原顺序保留排着没发的几句');
 
     // 再写入一条超过 24 小时的过期中断记录
     saved.stale = { text: '昨天的中断', at: Date.now() - 25 * 3600e3, go: '过期不该续接的话' };
@@ -335,13 +342,14 @@ test('5. 中断恢复：shutdown 保留排着的几句进 interrupted.json，超
     const host2 = createAgentHost({ runtimeDir: top, drivers: fakeDrivers });
     assert.deepEqual(host2.pendingInterrupted(), ['c1'], 'pendingInterrupted 应只返回 24 小时内的中断，过滤过期记录');
 
+    sent.length = 0;
     // 打开过期会话：不应把过期的 go 当作 prompt 续接
     await host2.open('stale', { cwd: top, spec: { agent: 'fake' } });
-    assert.deepEqual(prompts, [], '超过 24 小时的中断打开时绝不自动续接');
+    assert.deepEqual([prompts, sent], [[], []], '超过 24 小时的中断打开时绝不自动续接');
 
-    // 打开未过期会话：应把排着的几句作为 prompt 续接
+    // 打开未过期会话：接着做，排着的几句跟着一起
     await host2.open('c1', { cwd: top, spec: { agent: 'fake' } });
-    assert.deepEqual(prompts, ['排着的第二句\n\n排着的第三句'], '24 小时内的中断打开时应自动续接排着的几句');
+    assert.deepEqual(sent, ['接着做。\n\n排着的第二句\n\n排着的第三句'], '24 小时内的中断打开时应自动续接排着的几句');
     host2.closeAll();
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -471,15 +479,16 @@ test('12. pre-push 钩子与放行判断：整档全过且代码指纹一致时�
   if (!existsSync(path.join(repoRoot, '.githooks'))) { t.skip('导出的仓库不带私有总仓库的推送钩子'); return; }
   assert.ok(existsSync(hookFile), '.githooks/pre-push 必须存在');
   const mode = statSync(hookFile).mode;
-  assert.ok((mode & 0o111) !== 0, '.githooks/pre-push 必须有可执行权限');
+  // Windows 文件系统不维护 POSIX 可执行权限位
+  if (!IS_WIN) assert.ok((mode & 0o111) !== 0, '.githooks/pre-push 必须有可执行权限');
   const hookSrc = await readFile(hookFile, 'utf8');
   assert.match(hookSrc, /push-test\.mjs\s+--hook/, 'pre-push 钩子必须调用 push-test.mjs --hook');
 
   // 核对 push-test.mjs 放行条件必须同时校验非 partial、ok、平台指纹与模板指纹
   const pushSrc = await readFile(path.join(plat, 'bin', 'push-test.mjs'), 'utf8');
   assert.match(pushSrc, /!r\.partial/, 'partial 局部运行不能放行 pre-push');
-  assert.match(pushSrc, /done\.stamp === pushed\(plat\)/, '必须核对要推的提交里的平台代码指纹');
-  assert.match(pushSrc, /\(done\.tplStamp \|\| ''\) === pushed\(/, '必须核对要推的提交里的模板代码指纹');
+  assert.match(pushSrc, /done\.stamp === commitStamp\(plat, sha\)/, '必须核对要推的提交里的平台代码指纹');
+  assert.match(pushSrc, /\(done\.tplStamp \|\| ''\) === commitStamp\([^\n]*'templates'\), sha\)/, '必须核对要推的提交里的模板代码指纹');
 
   // 实测：写入与当前代码指纹完全匹配的整档通过记录，--hook 应秒级退出 0 并打印放行
   const fakeHome = await mkdtemp(path.join(tmpdir(), 'catbox-prepush-guard-'));
@@ -501,38 +510,19 @@ test('12. pre-push 钩子与放行判断：整档全过且代码指纹一致时�
 });
 
 // 13. 模板页守卫：页面从 template.json 和目录里自己找，每一页连同它引的脚本、样式一起逐页查
-// 源码里的页面和脚本（构建产物、第三方库、测试不算）
-const tplFiles = () => execFileSync('git', ['ls-files', '-z', '-co', '--exclude-standard', '--', 'templates'], { cwd: repoRoot, encoding: 'utf8' }).split('\0')
-  .filter(f => /\.(html|css|js|ts|tsx|mjs)$/.test(f) && !/\/(dist|vendor|test|node_modules)\//.test(f) && existsSync(path.join(repoRoot, f)));
 // 不是给人在 CatBox 里看的页面
 const NOT_PAGES = {
   'templates/media/media/app/mic.html': '应用里看不见的一页，只收麦克风',
   'templates/media/media/web/wall.html': '投在直播画面上给观众看的，字是主播写的',
   'templates/media/skills/code-publish/': '发到游戏平台上的页面和片段',
   'templates/vibecut/engine/tools/preview-bench/page.html': '命令行测速用的页面',
+  'templates/media/media/server.mjs': '告诉主播平板打开哪个地址的说明页，在电脑上看',
+  'templates/media/media/common/instagram-api.mjs': '哈基杯独立运行时在浏览器里开的贴钥匙页',
 };
-function templatePages() {
-  const files = tplFiles(), read = f => readFileSync(path.join(repoRoot, f), 'utf8');
-  const find = (from, ref) => {
-    const clean = ref.replace(/[?#].*$/, ''), near = path.posix.join(path.posix.dirname(from), clean.replace(/^\//, ''));
-    for (const ext of ['', '.ts', '.tsx', '.js']) if (files.includes(near + ext)) return near + ext;
-    // 服务里另起了网址的：按文件名先在自己的模板里找，再到别的模板里找
-    const same = files.filter(f => path.posix.basename(f) === path.posix.basename(clean)), own = from.split('/').slice(0, 2).join('/') + '/';
-    return same.find(f => f.startsWith(own)) || (clean.startsWith('/') ? same[0] : '');
-  };
-  return files.filter(f => f.endsWith('.html') && !Object.keys(NOT_PAGES).some(x => f.startsWith(x))).map(page => {
-    const parts = new Map([[page, read(page)]]);
-    for (const [f, text] of parts) {
-      const refs = f.endsWith('.html') ? [...text.matchAll(/<script[^>]*\ssrc="([^"]+)"/g), ...text.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)] : [...text.matchAll(/(?:\bfrom|^\s*import)\s*['"](\.[^'"]+)['"]/gm)];
-      for (const [, ref] of refs) { const hit = find(f, ref); if (hit && !parts.has(hit)) parts.set(hit, read(hit)); }
-    }
-    return { page, parts, text: [...parts.values()].join('\n') };
-  });
-}
-
 test('13. 模板页守卫：每一页都认 ?lang= 和外壳换语言，读数据时有加载动画，不轮询 4500/api/theme', t => {
   if (!existsSync(path.join(repoRoot, 'templates', 'media'))) { t.skip('独立导出的 platform 仓库不含 templates/'); return; }
-  const pages = templatePages(), names = pages.map(p => p.page), bad = [];
+  const all = templatePages().filter(p => !Object.keys(NOT_PAGES).some(x => p.page.startsWith(x)));
+  const pages = all.filter(p => !p.built), names = pages.map(p => p.page), bad = [];
   // 不用转圈的页面
   const NO_WAIT = {
     'templates/life/health/empty.html': '默认空白页，没有要读的',
@@ -552,11 +542,13 @@ test('13. 模板页守卫：每一页都认 ?lang= 和外壳换语言，读数�
   }
   for (const { page, text } of pages) {
     if (!/\.get\(['"]lang['"]\)/.test(text)) bad.push(`${page} 没读 ?lang=`);
-    if (!/catbox\s*===\s*['"]lang['"]/.test(text)) bad.push(`${page} 没听外壳换语言的 { catbox: 'lang' }`);
     // 蜂蜜色转圈：共用那份 loading.css 的 .cb-loading，或盖住整页的 .cover.wait（图用 loading.svg）
     if (!NO_WAIT[page] && !(/cb-loading/.test(text) && /\.cb-loading::?before|LOADING_CSS/.test(text)) && !(/loading\.svg/.test(text) && /\.cover\.wait/.test(text))) bad.push(`${page} 没有加载动画`);
-    if (/4500\/api\/theme/.test(text)) bad.push(`${page} 写死轮询 4500/api/theme`);
   }
+  // 换语言的消息：脚本里拼的整页也要听
+  for (const { page, text } of all) if (!/catbox\s*===\s*['"]lang['"]/.test(text)) bad.push(`${page} 没听外壳换语言的 { catbox: 'lang' }`);
+  // 语言和深浅色由外壳下发，页面和模板里的服务都不去问 4500
+  for (const f of tplFiles()) readFileSync(path.join(repoRoot, f), 'utf8').split('\n').forEach((line, i) => { if (!/^\s*(\/\/|\*)/.test(line) && /4500\/api\/theme/.test(line)) bad.push(`${f}:${i + 1} 写死轮询 4500/api/theme`); });
   assert.deepEqual(bad, []);
 });
 
@@ -572,7 +564,7 @@ test('13b. 模板页守卫：自己画的弹层、抽屉接上外壳的返回（
   // 原生 dialog、popover 归 lang.js、tone.js 统一报，外壳同源的直接关，这里只找拿别的元素画的
   const DRAWN = /aria-modal|role=["'](?:alert)?dialog["']|['"]?role['"]?\s*[,:]\s*['"](?:alert)?dialog['"]|class(?:Name)?=["'][^"']*\b(?:drawer|modal|sheet)\b/;
   const found = new Set(), bad = [];
-  for (const { page, parts, text } of templatePages()) for (const [f, src] of parts) {
+  for (const { page, parts, text } of templatePages().filter(p => !p.built && !Object.keys(NOT_PAGES).some(x => p.page.startsWith(x)))) for (const [f, src] of parts) {
     if (!/\.(html|js|ts|tsx|mjs)$/.test(f) || !DRAWN.test(src.replace(/<dialog\b[^>]*>/g, ''))) continue;
     found.add(f);
     // 写了 data-overlay 的，由 lang.js、tone.js 那段统一报、统一关

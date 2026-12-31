@@ -124,7 +124,7 @@
       }
       const left = Math.max(0, Math.min(100, Math.round(Number(w.left) || 0)));
       const item = el('span', 'mp-qitem');
-      item.append(el('b', '', w.label), document.createTextNode(` ${left}%`));
+      item.append(el('b', '', w.label), document.createTextNode(en() ? ` ${left}% left` : ` 剩 ${left}%`));
       if (w.resetAt) {
         const t = new Date(w.resetAt);
         const when = key === 'five' || key === 'image' ? clock(t) : `${weekday(t)} ${clock(t)}`;

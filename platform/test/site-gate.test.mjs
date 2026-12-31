@@ -12,7 +12,7 @@ import { createSiteGate } from '../lib/site-gate.mjs';
 const listening = port => new Promise(r => { const s = net.connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); r(true); }); s.once('error', () => r(false)); });
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-test('外面的口：没设备不开；有配对码、网页版、配过的设备就开；都没了就关', async () => {
+test('外面的口：没设备不开；有配对码、网页版、配过的设备就开；都没了，留一会就关', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'catbox-sitegate-'));
   let t = 1e12;
   const server = http.createServer((q, r) => r.end('ok'));
@@ -34,7 +34,9 @@ test('外面的口：没设备不开；有配对码、网页版、配过的设�
     assert.equal(await gate.sync(), true, '配过对的设备在就开着');
     const [d] = await devices.list();
     await devices.remove(d.id);
-    assert.equal(await gate.sync(), false, '最后一台移除就关');
+    assert.equal(await gate.sync(), true, '刚移除最后一台：先留着，让那台看到要重新配对');
+    t += 11 * 60e3;
+    assert.equal(await gate.sync(), false, '过一会没有新的就关');
     await devices.setWeb({ enabled: true });
     assert.equal(await gate.sync(), true, '开网页版就开');
     await devices.setWeb({ enabled: false });

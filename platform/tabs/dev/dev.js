@@ -1,4 +1,4 @@
-// 「开发」页面：代码、后台（在跑的 Agent、服务和临时进程）、数据库、日志、依赖（工具 + 技能）；view=todo 时是「系统 › 待办」（要用户处理的），从上到下：待议（停下来等回答的对话、要拍板的；没有就不显示）、待办（挂着待办却停了的对话排在前面，等别人处理、已完成收在下面）；view=run 时是「系统 › 任务」（已经在做的）：进行中、定时（sched.js）。
+// 「开发」页面：代码、进行中（在干活的对话、Agent 和临时进程）、数据库、日志、依赖（工具 + 技能）；view=todo 时是「系统 › 待办」（要用户处理的），从上到下：待议（停下来等回答的对话、要拍板的；没有就不显示）、待办（挂着待办却停了的对话排在前面，等别人处理、已完成收在下面）；view=run 时是「系统 › 任务」：定时（sched.js）。
 import { mountSched } from './sched.js';
 import { createDeps } from './deps.js';
 import { parseTriage } from './triage.js';
@@ -47,15 +47,18 @@ window.addEventListener('error', e => reportDevError('开发页面脚本', e.err
 window.addEventListener('unhandledrejection', e => reportDevError('开发页面异步脚本', e.reason));
 const isPlatform = scopeId === 'catbox';
 const isIncognito = params.get('hidden') === '1';
-// 「系统 › 待办」（view=todo）、「系统 › 任务」（view=run）各自单独一页；「开发」里放代码、后台（在跑的 Agent、临时进程）、资源（独享的设备谁占着谁在等、共用的服务）、数据库、日志、依赖。
-// 旧地址 view=procs 打开「开发」停在「后台」
+// 「系统 › 待办」（view=todo）、「系统 › 任务」（view=run）各自单独一页；「开发」里放代码、进行中（在干活的对话、Agent、临时进程）、资源（独享的设备谁占着谁在等、共用的服务）、数据库、日志、依赖。
+// 旧地址 view=procs 打开「开发」停在「进行中」；待办页那行「进行中 N」点过来的也停在它（见 GO_KEY）
 const view = ['todo', 'run'].includes(params.get('view')) ? params.get('view') : '';
 const single = !!view;
 const allowedTabs = view ? [view] : ['tests', 'procs', 'res', 'dbs', 'logs', 'deps'];
 const tabKey = isPlatform ? 'catbox-dev-tab' : `catbox-proj-dev-tab:${scopeId}`;
 if (isIncognito) { try { localStorage.removeItem(tabKey); } catch { /* 忽略 */ } }
 
-const hashTab = params.get('view') === 'procs' ? 'procs' : location.hash.slice(1);
+// 别的页叫这一页打开哪个子页：{ id, tab }，用过就删；这一页开着时经 storage 事件当场切
+const GO_KEY = 'catbox-dev-go';
+const takeGo = () => { try { const go = JSON.parse(sessionStorage.getItem(GO_KEY) || 'null'); if (single || go?.id !== scopeId || !allowedTabs.includes(go.tab)) return ''; sessionStorage.removeItem(GO_KEY); return go.tab; } catch { return ''; } };
+const hashTab = params.get('view') === 'procs' ? 'procs' : takeGo() || location.hash.slice(1);
 let activeTab = view || (allowedTabs.includes(hashTab) ? hashTab : (isIncognito ? 'tests' : (() => { try { return localStorage.getItem(tabKey) || 'tests'; } catch { return 'tests'; } })()));
 if (!allowedTabs.includes(activeTab)) activeTab = allowedTabs[0];
 // 切走了就不往 body 里画（读得慢时别盖掉别的子页）
@@ -65,13 +68,13 @@ let bodyTab = '';
 function waitBody(tab) {
   if (bodyTab === tab) return;
   bodyTab = tab;
-  $('body').replaceChildren(el('div', 'cb-loading'));
+  $('body').replaceChildren(el('div', 'cb-loading cb-page'));
 }
 // 读不到（连不上、服务在重启）：说没连上、能重试，不画成「没有」
 function offline(retry) {
   const box = el('div', 'empty offline');
   const again = el('button', 'btn sm', '重试'); again.type = 'button';
-  again.onclick = () => { box.replaceWith(el('div', 'cb-loading')); retry(); };
+  again.onclick = () => { box.replaceWith(el('div', 'cb-loading cb-page')); retry(); };
   box.append(el('span', '', '没连上，稍后再试'), ' ', again);
   return box;
 }
@@ -406,6 +409,8 @@ const chatLabelOf = (cid, it) => {
   const p = Array.isArray(it?.ownerPath) && it.ownerPath.length ? it.ownerPath.join(' › ') : '';
   return p || it?.ownerName || (cid === 'catbox' ? '猫窝' : cid);
 };
+// 正点开着挑的那个下拉框（见 drawTodo 前面「先不重画」）
+let picking = null;
 // 每条待办可选在哪个对话里执行/思考：点开下拉列表切换，不触发行的勾选
 const targetPicker = (it, disabled = false) => {
   const cur = targetOf(it);
@@ -415,20 +420,29 @@ const targetPicker = (it, disabled = false) => {
   sel.translate = false;
   sel.disabled = disabled;
   const choices = chatChoicesOf();
-  const list = choices.some(c => c.id === cur) ? choices : [{ id: cur, label: chatLabelOf(cur, it) }, ...choices];
-  for (const c of list) {
-    const lbl = dispRoot(c.label || c.name || c.id);
-    const opt = el('option', '', lbl);
-    opt.value = c.id;
-    if (c.id === cur) opt.selected = true;
-    sel.append(opt);
-  }
+  const option = c => { const opt = el('option', '', dispRoot(c.label || c.name || c.id)); opt.value = c.id; if (c.id === cur) opt.selected = true; return opt; };
+  const mine = choices.find(c => c.id === cur) || { id: cur, label: chatLabelOf(cur, it) };
+  sel.append(option(mine));
+  // 全部对话等要选时再填：对话、待办都多的时候，每行各建一遍要好几万个选项，勾一下就卡一秒
+  let full = false;
+  const fill = () => {
+    picking = sel;
+    if (full) return;
+    full = true;
+    const at = choices.findIndex(c => c.id === cur);
+    sel.prepend(...choices.slice(0, Math.max(0, at)).map(option));
+    sel.append(...choices.slice(at + 1).map(option));
+  };
+  sel.addEventListener('focus', fill);
+  sel.addEventListener('pointerdown', fill);
+  sel.addEventListener('blur', () => { if (picking === sel) { picking = null; redrawLater(); } });
   const stop = e => e.stopPropagation();
   sel.addEventListener('click', stop);
   sel.addEventListener('mousedown', stop);
   sel.addEventListener('pointerdown', stop);
   sel.onchange = async e => {
     e.stopPropagation();
+    picking = null;
     sel.disabled = true;
     await todoPost({ id: ownerOf(it), action: 'target', itemId: it.id, target: sel.value });
     await refreshDevPartial('todos');
@@ -513,21 +527,20 @@ async function submitTriageReply(it, payload) {
   if (triageBusy.has(key)) return;
   triageBusy.add(key);
   triageErr.delete(key);
-  // 选了选项：立刻乐观转入「待办」，只有接口失败时才退回「待议」并显示报错
-  const live = payload.pick ? (lastData?.todos || []).find(x => todoKey(x) === key) : null;
+  // 无论选选项还是输入自定义决定，都立刻乐观转入「待办」，接口失败时才退回「待议」并显示报错
+  const live = (payload.pick || payload.text) ? (lastData?.todos || []).find(x => todoKey(x) === key) : null;
   const snap = live ? { kind: live.kind, text: live.text, options: live.options, thread: live.thread, status: live.status, done: live.done, doneAt: live.doneAt } : null;
   if (live) {
     const parsed = parseTriage(live);
     const isEn = document.documentElement.lang === 'en';
-    const decLine = `${payload.pick} ${payload.pickLabel || ''}`.trim();
+    const decLine = payload.pick ? `${payload.pick} ${payload.pickLabel || ''}`.trim() : String(payload.text || '').trim();
+    const userLine = payload.pick ? (isEn ? `Pick ${payload.pick}: ${payload.pickLabel || ''}` : `选 ${payload.pick}：${payload.pickLabel || ''}`) : String(payload.text || '').trim();
     delete live.kind;
     delete live.options;
-    if (parsed.options.find(o => o.key === payload.pick)?.done) Object.assign(live, { status: 'done', done: true, doneAt: Date.now() });
+    if (payload.pick && parsed.options.find(o => o.key === payload.pick)?.done) Object.assign(live, { status: 'done', done: true, doneAt: Date.now() });
     live.text = parsed.body ? `${parsed.body}\n${isEn ? 'Decided: ' : '已定：'}${decLine}` : `${isEn ? 'Decided: ' : '已定：'}${decLine}`;
-    live.thread = [...(live.thread || []), { role: 'user', text: isEn ? `Pick ${payload.pick}: ${payload.pickLabel || ''}` : `选 ${payload.pick}：${payload.pickLabel || ''}`, at: Date.now() }];
-  } else if (payload.text) {
-    triageDrafts.delete(key);
-    triagePending.set(key, payload.text);
+    live.thread = [...(live.thread || []), { role: 'user', text: userLine, at: Date.now() }];
+    if (payload.text) triageDrafts.delete(key);
   }
   drawTodo(lastData);
   let failed = false, pending = false;
@@ -565,7 +578,7 @@ window.catboxPageBack = () => {
 
 // —— 进行中：哪段对话在跑、在做哪件事、到第几步、跑了多久、后台的测试还要多久 ——
 // 列出在跑或有执行中待办的对话，页面可见时定期刷新运行概况。
-// 「待议」（待办页）、「进行中」（任务页）各一栏，只建一次，重画时原样挂回去。needRuns：停下来等回答的对话卡，跟着实时刷新；needAsks：待议卡，跟着待办重画；staleRuns：挂着待办却停了的对话，排在「待办」最前面
+// 「待议」（待办页）、「在干活的对话」（开发 › 进行中）各一栏，只建一次，重画时原样挂回去。needRuns：停下来等回答的对话卡，跟着实时刷新；needAsks：待议卡，跟着待办重画；staleRuns：挂着待办却停了的对话，排在「待办」最前面
 const needGrp = el('section', 'group need-sec'), needHead = el('div', 'gname'), needRuns = el('div', 'live-runs'), needAsks = el('div', 'need-asks'), staleRuns = el('div', 'live-runs'), needWhy = el('p', 'gwhy', '等你拍板或回答，定了才接着做');
 needGrp.append(needHead, needWhy, needRuns, needAsks);
 let needCount = 0;   // 待议几条
@@ -576,8 +589,10 @@ const clockOf = ms => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); ret
 const minsOf = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分钟` : `${m} 分钟`; };
 const BG_KIND = { test: '测试', job: '后台命令', agent: '子 Agent', wake: '定时回来', monitor: '后台命令' };
 const runChatOf = it => it.runBy || targetOf(it);
+const justSent = it => it.startedAt > 0 && Date.now() - it.startedAt < 15000;
+const hasLive = () => activeTab === 'todo' || activeTab === 'procs';
 async function tickLive() {
-  if (!single) { clearInterval(liveTimer); liveTimer = 0; return; }
+  if (!hasLive()) { clearInterval(liveTimer); liveTimer = 0; return; }
   if (document.hidden || liveBusy) return;
   liveBusy = true;
   try {
@@ -595,14 +610,16 @@ async function tickLive() {
   } finally { liveBusy = false; }
 }
 function startLive() { if (!liveTimer) { liveTimer = setInterval(() => void tickLive(), 2000); void tickLive(); } }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && single) void tickLive(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && hasLive()) void tickLive(); });
 function drawLive() {
   // 自己这段排最上面，下级按层级往下排（同一层照原来的顺序）
   const depth = id => (id === scopeId ? -1 : id.split('.').length);
-  const ids = [...new Set([...liveTalks.keys(), ...liveDoing.map(runChatOf)])].filter(id => !isHid(id)).map((id, i) => [id, i]).sort((a, b) => depth(a[0]) - depth(b[0]) || a[1] - b[1]).map(x => x[0]);
+  // 只挂着待办、还没问到它在不在跑的（待办比忙闲晚到）：先不列，问到了再说，不把早停了的闪成「准备中」；刚派出去的照列
+  const asked = id => liveTalks.has(id) || liveDetail.has(id) || liveDoing.some(it => runChatOf(it) === id && justSent(it));
+  const ids = [...new Set([...liveTalks.keys(), ...liveDoing.map(runChatOf)])].filter(id => !isHid(id) && asked(id)).map((id, i) => [id, i]).sort((a, b) => depth(a[0]) - depth(b[0]) || a[1] - b[1]).map(x => x[0]);
   const cards = ids.map(runCard), need = cards.filter(c => c.matches('.asking')), stale = cards.filter(c => c.matches('.stale')), live = cards.filter(c => !c.matches('.asking, .stale'));
   const left = el('span', 'gname-left');
-  left.append(el('span', '', '进行中'));
+  left.append(el('span', '', '在干活的对话'));
   if (live.length) { const db = el('span', 'doing-badge'); db.append(el('span', 'pulse-dot'), el('span', '', String(live.length))); left.append(db); }
   liveHead.replaceChildren(left);
   liveBox.replaceChildren(...live);
@@ -617,7 +634,7 @@ function drawLive() {
   if (!n && liveOff) needRuns.append(el('div', 'empty', '没连上，稍后再试'));
   needGrp.hidden = !n && !needAsks.childElementCount && !liveOff;   // 刚删的待议那行「撤销」也在这一栏
   staleRuns.replaceChildren(...stale);
-  // 只数「任务」页看得到的：停了的、停下来问的就在这一页，不算
+  // 只数「进行中」里看得到的：停了的、停下来问的就在这一页，不算
   const to = document.querySelector('.todo-doing'), inRun = new Set(live.map(c => c.dataset.chat)), going = liveDoing.filter(it => inRun.has(runChatOf(it))).length;
   if (to) { to.hidden = !going; if (to.textContent !== T0(`进行中 ${going}`)) to.textContent = T0(`进行中 ${going}`); }
   const none = document.querySelector('.todo-empty');
@@ -637,7 +654,7 @@ function runCard(id) {
   const node = liveTalks.get(id), items = liveDetail.get(id) || [], todos = liveDoing.filter(it => runChatOf(it) === id);
   const fg = items.find(x => x.kind === 'fg'), bg = items.filter(x => x.kind !== 'fg');
   const known = liveDetail.has(id), running = !!node || !!fg || bg.length > 0;
-  const starting = !known || (!running && todos.some(t => t.startedAt > 0 && Date.now() - t.startedAt < 15000));
+  const starting = !known || (!running && todos.some(justSent));
   const stale = !running && !starting;
   const asking = node?.busy === 'ask';
   const card = el('div', `run-card${stale ? ' stale' : asking ? ' asking' : ''}`);
@@ -810,7 +827,7 @@ function drawTodoPanel(body, items) {
     (it.kind === 'triage' ? needAsks : grp).append(r);
   }
 
-  // 停下来等回答的、停了的：对话按段一张卡，实时画（见 drawLive）；派出去的在「任务」页，这里只留一行去那边
+  // 停下来等回答的、停了的：对话按段一张卡，实时画（见 drawLive）；派出去的在「开发 › 进行中」，这里只留一行去那边
   liveDoing = doing;
   needCount = triage.length;
   body.append(needGrp);
@@ -829,7 +846,7 @@ function drawTodoPanel(body, items) {
   grp.append(staleRuns);
   if (doing.length) {
     const to = el('button', 'todo-doing'); to.type = 'button';   // 几条由 drawLive 照卡片数
-    to.onclick = () => { if (window.parent !== window) window.parent.postMessage({ catbox: 'go', id: scopeId, tab: 'run' }, '*'); };
+    to.onclick = () => { if (window.parent === window) return; try { sessionStorage.setItem(GO_KEY, JSON.stringify({ id: scopeId, tab: 'procs' })); } catch { /* 存不了就停在上次那个子页 */ } window.parent.postMessage({ catbox: 'go', id: scopeId, tab: 'dev' }, '*'); };
     grp.append(to);
   }
   // 待办文件读不懂的对话：说清是哪一段，别让人以为待办没了
@@ -975,7 +992,7 @@ function drawTodoPanel(body, items) {
     inp.type = 'text';
     inp.enterKeyHint = 'send';
     inp.dataset.triageInput = key;
-    inp.placeholder = '输入决定直接转待办，或追问继续讨论…';
+    inp.placeholder = '输入自定义决定，直接转待办…';
     inp.value = triageDrafts.get(key) || '';
     inp.disabled = busy;
     let composing = false;
@@ -1140,14 +1157,15 @@ function appendCommitsSection(body, j) {
   body.append(cg);
 }
 
-// 输入法正在拼字时不重画（输入框换了新的，拼到一半的字就没了）：拼完、离开输入框再补画
+// 先不重画的两种时候：输入法正在拼字（输入框换了新的，拼到一半的字就没了）、正点开着下拉框挑（一重画就被收掉）。拼完、挑完、离开了再补画
 let spelling = false, drawLater = false;
-const spelled = () => { spelling = false; if (drawLater) { drawLater = false; if (activeTab === 'todo' && lastData) drawTodo(lastData); } };
+const redrawLater = () => { if (drawLater) { drawLater = false; if (activeTab === 'todo' && lastData) drawTodo(lastData); } };
+const spelled = () => { spelling = false; redrawLater(); };
 $('body').addEventListener('compositionstart', () => { spelling = true; });
 $('body').addEventListener('compositionend', spelled);
 $('body').addEventListener('focusout', () => { if (spelling) queueMicrotask(spelled); });
 function drawTodo(j) {
-  if (spelling) { drawLater = true; return; }
+  if (spelling || picking?.isConnected) { drawLater = true; return; }
   const actEl = document.activeElement;
   const focusKey = actEl?.dataset?.triageInput || '';
   const selStart = focusKey ? actEl.selectionStart : null;
@@ -1172,16 +1190,27 @@ function drawTodo(j) {
     }
   }
 }
-// 「任务」页：进行中跟着实时刷新，定时只建一次、自己取数据；待办变了只换派出去的那几条
+// 「任务」页：定时，只建一次、自己取数据，不等开发数据
 let redrawSched = null, runGrp = null;
-function drawRun(j) {
+async function drawRun() {
   $('cards').hidden = true;
-  liveDoing = (Array.isArray(j.todos) ? j.todos : []).filter(x => !isHid(ownerOf(x)) && todoStatus(x) === 'doing');
+  await hiddenReady;
   if (!runGrp) { runGrp = el('section', 'group sched-sec'); redrawSched = mountSched(runGrp, scopeId, isHid); }
-  if (runGrp.parentElement !== $('body')) $('body').replaceChildren(liveGrp, runGrp);
+  if (runGrp.parentElement !== $('body')) $('body').replaceChildren(runGrp);
+}
+// 「开发 › 进行中」最上面：在干活的对话（前台、后台、派出去的待办，按对话一张卡），跟着实时刷新；待办变了只换派出去的那几条
+function drawDoing() {
+  liveDoing = (Array.isArray(lastData?.todos) ? lastData.todos : []).filter(x => !isHid(ownerOf(x)) && todoStatus(x) === 'doing');
   drawLive();
   startLive();
+  if (liveDoing.some(it => !liveDetail.has(runChatOf(it)))) void tickLive();   // 有还没问过的：马上问，不等下一圈
 }
+// 派出去的待办和对话名在开发数据里：这个子页不等它就画，读到了再补上
+let askingDev = null;
+const fillDoing = () => (askingDev ||= (async () => {
+  const no = ++askNo, j = await fetch(`/api/dev?id=${encodeURIComponent(scopeId)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (j && takeWhole(no, j) && activeTab === 'procs') drawDoing();
+})().finally(() => { askingDev = null; }));
 
 const fmtBytes = n => {
   n = Number(n || 0);
@@ -1433,7 +1462,7 @@ function runRow({ title, parts, up, acts, log }) {
   const box = el('div', 'acts');
   for (const [text, job, cls = ''] of acts) {
     const btn = el('button', `btn sm ${cls}`, text); btn.type = 'button';
-    btn.onclick = async () => { btn.disabled = true; try { await job(); } catch (e) { alert(e.message); } await drawProcs(); };
+    btn.onclick = async () => { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); try { await job(); } catch (e) { alert(e.message); } finally { btn.removeAttribute('aria-busy'); btn.disabled = false; } await drawProcs(); };
     box.append(btn);
   }
   row.append(el('span', 'lamp'), what, box);
@@ -1453,7 +1482,7 @@ function drawRuns(box, j) {
       g.append(runRow({
         title: r.name, up: r.up,
         parts: [[r.fromName, r.from !== 'catbox' || r.fromName !== '猫窝'], r.port ? [`端口 ${r.port}`] : null, [r.up ? '在跑' : '已退']],
-        acts: [['停止', () => ask('/api/runs/stop', { id: r.id })], [openLogs.has(key) ? '收起日志' : '日志', async () => { if (openLogs.has(key)) openLogs.delete(key); else openLogs.add(key); }]],
+        acts: [[r.up ? '停止' : '移除', () => ask('/api/runs/stop', { id: r.id })], [openLogs.has(key) ? '收起日志' : '日志', async () => { if (openLogs.has(key)) openLogs.delete(key); else openLogs.add(key); }]],
         log: openLogs.has(key) ? `/api/runs/log?id=${encodeURIComponent(r.id)}` : '',
       }));
     }
@@ -1496,7 +1525,8 @@ async function drawProcsOnce() {
   const body = $('body');
   if (!j && !r) { if (!body.querySelector('.svc, .cluster')) body.replaceChildren(offline(() => void drawProcs())); return; }
   body.textContent = '';
-  body.append(clusterBox);
+  body.append(liveGrp, clusterBox);
+  drawDoing(); if (!lastData) void fillDoing();
   void tickCluster();
   const runsBox = el('div');
   body.append(runsBox);
@@ -1505,7 +1535,7 @@ async function drawProcsOnce() {
 
 
 // 资源：上面一组是一次只能一段对话用的（Windows 实机、USB 手机、模拟器，core/locks.mjs 管锁），写谁占着、在干什么、多久、谁在排队，能强制放开；
-// 下面是各对话共用的服务（按项目分组，原来在「后台」）
+// 下面是各对话共用的服务（按项目分组，原来在「进行中」）
 let drawingRes = null, resAgain = false;
 function drawRes() {
   if (drawingRes) { resAgain = true; return drawingRes; }
@@ -1517,6 +1547,13 @@ const since = at => {
   if (m < 1) return T0('刚刚');
   return m < 60 ? (en ? `${m} min` : `${m} 分钟`) : (en ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.floor(m / 60)} 小时 ${m % 60} 分钟`);
 };
+// 点了启动：等它真起来（或起来就退了）再重画，最多半分钟
+async function cameUp({ owner, name }) {
+  for (const end = Date.now() + 30000; Date.now() < end; await new Promise(r => setTimeout(r, 300))) {
+    const j = await fetch(`/api/procs?id=${encodeURIComponent(scopeId)}`).then(x => (x.ok ? x.json() : null)).catch(() => null), now = j?.services?.find(x => x.owner === owner && x.name === name);
+    if (now && (now.up || !now.running)) return;
+  }
+}
 async function drawResOnce() {
   const cards = $('cards'); cards.textContent = ''; cards.hidden = true;
   waitBody('res');
@@ -1564,7 +1601,7 @@ async function drawResOnce() {
       const b = el('button', 'btn sm', T0('强制放开')); b.type = 'button';
       b.onclick = async () => {
         if (!confirm(T0('还被占着，强制放开后排队的会马上接着用，占着的那头可能正在半路。确定？'))) return;
-        b.disabled = true;
+        b.disabled = true; b.setAttribute('aria-busy', 'true');
         try { await postOk('/api/locks/give', { name: r.name, force: true }); } catch (e) { alert(T0(e.message)); }
         await drawRes();
       };
@@ -1609,8 +1646,9 @@ function paintMaintenance(box, data) {
     if (task.running) bits.push(T0('执行中'));
     if (task.error) bits.push(T0('维护失败'));
     if (task.result?.stale) bits.push(T0('部分版本来源暂不可用'));
-    if (task.finishedAt) bits.push(`${T0('上次运行')} ${new Date(task.finishedAt).toLocaleString()}`);
-    if (task.nextAt) bits.push(`${T0('下次运行')} ${new Date(task.nextAt).toLocaleString()}`);
+    const loc = document.documentElement.lang === 'en' ? 'en-US' : 'zh-CN';
+    if (task.finishedAt) bits.push(`${T0('上次运行')} ${new Date(task.finishedAt).toLocaleString(loc, { hour12: false })}`);
+    if (task.nextAt) bits.push(`${T0('下次运行')} ${new Date(task.nextAt).toLocaleString(loc, { hour12: false })}`);
     const detail = el('small', '', bits.join(' · ') || T0('尚未运行'));
     if (task.error) detail.title = task.error;
     detail.translate = false;
@@ -1641,7 +1679,7 @@ function drawServices(body, j) {
         const b = el('button', `btn sm ${cls}`, text);
         b.type = 'button';
         b.onclick = async () => {
-          b.disabled = true;
+          b.disabled = true; b.setAttribute('aria-busy', 'true');
           try { await job(); } catch (e) { alert(T0(e.message)); }
           await drawRes();
         };
@@ -1649,7 +1687,7 @@ function drawServices(body, j) {
       };
       if (s.managed) {
         if (s.running) act('停止', () => postOk('/api/procs/stop', { owner: s.owner, name: s.name }));
-        else if (!s.up) act('启动', async () => { await postOk('/api/procs/start', { owner: s.owner, name: s.name }); await new Promise(r => setTimeout(r, 1200)); }, 'main');
+        else if (!s.up) act('启动', async () => { await postOk('/api/procs/start', { owner: s.owner, name: s.name }); await cameUp(s); }, 'main');
         act(openLogs.has(key) ? '收起日志' : '日志', async () => { if (openLogs.has(key)) openLogs.delete(key); else openLogs.add(key); });
       }
       row.append(el('span', 'lamp'), what, acts);
@@ -1771,14 +1809,14 @@ async function refreshDevPartial(kind) {
       if (no < todosNo) return;
       todosNo = no;
       lastData = { ...lastData, todos: t.todos, todosBroken: t.todosBroken };
-      if (activeTab === 'todo') drawTodo(lastData); else if (activeTab === 'run') drawRun(lastData);
+      if (activeTab === 'todo') drawTodo(lastData); else if (activeTab === 'procs') drawDoing();
       return;
     }
   }
   const j = await fetch(`/api/dev?id=${encodeURIComponent(scopeId)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (j ? !takeWhole(no, j) : !lastData) return;
   if (kind === 'todos' && activeTab === 'todo') drawTodo(lastData);
-  else if (kind === 'todos' && activeTab === 'run') drawRun(lastData);
+  else if (kind === 'todos' && activeTab === 'procs') drawDoing();
   else if ((kind === 'tests' || kind === 'commits') && activeTab === 'tests') drawTests(lastData);
 }
 
@@ -1786,7 +1824,8 @@ async function refreshDevPartial(kind) {
 async function chatsChanged() {
   dbList = null;
   await syncHidden();
-  redrawSched?.({ chats: true });
+  // 「任务」页只有定时，不读开发数据
+  if (activeTab === 'run') return void redrawSched?.({ chats: true });
   await load();
 }
 
@@ -1805,7 +1844,7 @@ const onDevEvent = (topic, d) => {
     const was = [...hiddenIds].sort().join('\n');
     void syncHidden().then(() => {
       if (was === [...hiddenIds].sort().join('\n')) return;
-      if (activeTab === 'todo' && lastData) drawTodo(lastData); else if (activeTab === 'run' && lastData) { drawRun(lastData); redrawSched?.(); } else if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes();
+      if (activeTab === 'todo' && lastData) drawTodo(lastData); else if (activeTab === 'run') redrawSched?.(); else if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes();
     });
   }
   else if ((topic === 'tools' || topic === 'skills') && activeTab === 'deps') void deps.render();
@@ -1830,7 +1869,7 @@ function draw(j) {
 
   $('cards').hidden = activeTab !== 'tests';
   if (activeTab === 'todo') { drawTodo(j); bodyTab = 'todo'; }
-  else if (activeTab === 'run') { drawRun(j); bodyTab = 'run'; }
+  else if (activeTab === 'run') { void drawRun(); bodyTab = 'run'; }
   else if (activeTab === 'procs') void drawProcs();
   else if (activeTab === 'res') void drawRes();
   else if (activeTab === 'dbs') void drawDbs();
@@ -1841,22 +1880,29 @@ function draw(j) {
 
 async function load() {
   const no = ++askNo, url = `/api/dev?id=${encodeURIComponent(scopeId)}`;
+  // 待办另取一份：别处只重取待办（refreshDevPartial），离线打开时整页那份是旧的，待办这份才是最后看到的样子。不等它：先画，后到的不一样再补
+  const more = fetch(`/api/dev/todos?id=${encodeURIComponent(scopeId)}&scope=1`).then(r => (r.ok ? r.json() : null)).catch(() => null);
   const j = await fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
   // 读不到：画过的留着；还什么都没画就说没连上、能重试，不留白
-  if (!j) { if (!lastData) $('body').replaceChildren(offline(() => void load())); return; }
+  if (!j) { if (!lastData && !$('body').querySelector(':scope > :not(.cb-loading, .offline)')) $('body').replaceChildren(offline(() => void load())); return; }
   await hiddenReady;
   if (takeWhole(no, j)) draw(lastData);
+  const t = await more;
+  if (!Array.isArray(t?.todos) || no < todosNo || JSON.stringify(t.todos) === JSON.stringify(lastData?.todos)) return;
+  lastData = { ...lastData, todos: t.todos, todosBroken: t.todosBroken };
+  if (activeTab === 'todo') drawTodo(lastData);
 }
 
-$('subtabs').addEventListener('click', e => {
-  const b = e.target.closest('button[data-tab]');
-  if (!b || b.hidden || b.dataset.tab === activeTab) return;
-  activeTab = b.dataset.tab;
+function goTab(tab) {
+  if (tab === activeTab) return;
+  activeTab = tab;
   if (!isIncognito) try { localStorage.setItem(tabKey, activeTab); } catch { /* 忽略 */ }
-  // 一打开停在「后台」「资源」的没读过开发数据：别的页签照样要切得过去
+  // 一打开停在「进行中」「资源」的没读过开发数据：别的页签照样要切得过去
   if (lastData) draw(lastData);
   else { syncTabs(); if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes(); else load(); }
-});
+}
+$('subtabs').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b && !b.hidden) goTab(b.dataset.tab); });
+addEventListener('storage', e => { if (e.key !== GO_KEY || !e.newValue) return; const tab = takeGo(); if (tab) goTab(tab); });
 // 读完之前转着、再点不重读
 $('refresh').onclick = () => void runBusy($('refresh'), '', () => {
   if (activeTab === 'procs') return drawProcs();
@@ -1867,5 +1913,5 @@ $('refresh').onclick = () => void runBusy($('refresh'), '', () => {
   return load();
 });
 syncTabs();
-// 「后台」「资源」不用等开发数据（测试、提交那些），直接画
-if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'res') void drawRes(); else load();
+// 「进行中」「资源」「任务」不用等开发数据（测试、提交那些），直接画
+if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'run') void drawRun(); else if (activeTab === 'res') void drawRes(); else load();

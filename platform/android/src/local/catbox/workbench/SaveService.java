@@ -21,7 +21,7 @@ import java.util.Map;
 // 「存到手机」正在存的几份，和存的时候顶着的前台服务：锁屏、切到别的 App 照样存完，通知栏画进度、能取消。存完自己停。
 public final class SaveService extends Service {
   private static final String CH = "saves";
-  private static final int ID = 33, ID_END = 34;
+  private static final int ID = 33, ID_END = 34, ID_BAD = 36;
 
   static final class Task {
     final int id; final String url; final Saver.Stop stop = new Saver.Stop();
@@ -62,9 +62,12 @@ public final class SaveService extends Service {
     if (s != null) { if (last) s.finish(); else s.redraw(); }
     if (said.isEmpty() || Notify.visible) return;
     channel(c);
-    c.getSystemService(NotificationManager.class).notify(ID_END, new Notification.Builder(c, CH).setSmallIcon(R.drawable.ic_notify).setColor(0xFFF5B92E)
+    c.getSystemService(NotificationManager.class).notify(said.equals(t.said) ? ID_END : ID_BAD, new Notification.Builder(c, CH).setSmallIcon(R.drawable.ic_notify).setColor(0xFFF5B92E)
       .setContentTitle(said).setAutoCancel(true).setContentIntent(openApp(c)).build());
   }
+
+  // 回到猫窝：存完那条收掉；没存上的留着，等人看
+  static void seen(Context c) { c.getSystemService(NotificationManager.class).cancel(ID_END); }
 
   private NotificationManager manager() { return getSystemService(NotificationManager.class); }
   private static void channel(Context c) { c.getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CH, Saver.t("存到手机", "Saving to phone"), NotificationManager.IMPORTANCE_LOW)); }

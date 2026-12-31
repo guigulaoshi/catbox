@@ -52,7 +52,7 @@ export async function drawHosts() {
     pinIn.value = draftPin;
     pinIn.oninput = () => { draftPin = pinIn.value.normalize('NFKC').replace(/\D/g, '').slice(0, 6); pinIn.value = draftPin; };
 
-    const go = el('button', 'int-btn main', busy ? '正在连接…' : '连接');
+    const go = el('button', 'int-btn main', busy ? '正在连接…' : '连接电脑');
     go.type = 'submit';
     go.disabled = busy;
     row2.append(pinIn, go);
@@ -75,7 +75,7 @@ export async function drawHosts() {
         err.textContent = errMsg;
         err.hidden = false;
         go.disabled = false;
-        go.textContent = '连接';
+        go.textContent = '连接电脑';
         return;
       }
       draftUrl = ''; draftPin = ''; formOpen = false;
@@ -101,12 +101,12 @@ export async function drawHosts() {
     if (!isCur) {
       const sw = el('button', 'int-btn main', '切换'); sw.type = 'button'; sw.dataset.act = 'use';
       sw.onclick = async () => {
-        sw.disabled = true;
+        sw.disabled = true; sw.setAttribute('aria-busy', 'true');
         try {
           const r = await api.use(h.id);
           if (r && r.ok === false) throw new Error(r.error || '切换失败');
         } catch (e) {
-          sw.disabled = false;
+          sw.disabled = false; sw.removeAttribute('aria-busy');
           alert(e?.message || '没连上，稍后再试');
         }
       };
@@ -121,7 +121,7 @@ export async function drawHosts() {
           setTimeout(() => { if (rm.isConnected) { rm.classList.remove('sure'); rm.textContent = '移除'; } }, 4000);
           return;
         }
-        rm.disabled = true;
+        rm.disabled = true; rm.setAttribute('aria-busy', 'true');
         await api.remove(h.id).catch(() => {});
         await drawHosts();
       };

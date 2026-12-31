@@ -1,7 +1,8 @@
 // ACP 驱动（Antigravity、Goose 等走它）：用假的 ACP 进程测新开、接上一段（重放历史）、接不上就新开、发话、自动放行权限、换模型
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,9 +10,9 @@ import { ACP_BG_DEFAULTS, createAcpDriver, parseAcpReset } from '../lib/agent/dr
 import { once } from '../lib/agent/acp-once.mjs';
 import { createCodexDriver } from '../lib/agent/drivers/codex.mjs';
 import { fakeCommand } from './_fake.mjs';
+import { until } from './_until.mjs';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-acp.mjs');
-const until = async (fn, ms = 3000) => { for (let t = 0; t < ms; t += 20) { if (fn()) return; await new Promise(r => setTimeout(r, 20)); } throw new Error('等不到'); };
 
 async function drive(opts) {
   const dir = await mkdtemp(path.join(tmpdir(), 'acp-')), logFile = path.join(dir, 'calls.jsonl'), evs = [];
@@ -50,12 +51,27 @@ test('ACP：接上一段时把历史重放成条目；last 按目录找最近那
 });
 
 test('ACP：要接的那段找不到了：告诉一声、新开一段', async () => {
-  const t = await drive(() => ({ resume: 'gone-1' }));
+  const t = await drive(() => ({ resume: 'gone-1', notes: '【规则说明】' }));
   try {
     await t.d.start();
     assert.ok(t.evs.some(e => e.t === 'fresh' && /gone-1/.test(e.text)));
     assert.equal(t.d.id(), 'new-1');
     assert.deepEqual(await t.d.history(), []);
+    // session/load 失败回退 session/new：新会话首句仍应带平台说明 notes
+    t.d.send('回退后第一句');
+    await until(() => t.evs.some(e => e.t === 'turn' && e.phase === 'done'));
+    assert.equal((await t.calls()).find(c => c.method === 'session/prompt').params.prompt[0].text, '【规则说明】\n\n回退后第一句', '回退 session/new 后首句应带 notes');
+  } finally { await t.done(); }
+});
+
+test('ACP：session/load 成功接回旧会话后不再重复注入平台说明 notes（Issue #29）', async () => {
+  const t = await drive(() => ({ resume: 'old-1', notes: '【平台说明：不要重复注入】' }));
+  try {
+    await t.d.start();
+    assert.equal(t.d.id(), 'old-1');
+    t.d.send('继续干活');
+    await until(() => t.evs.some(e => e.t === 'turn' && e.phase === 'done'));
+    assert.equal((await t.calls()).find(c => c.method === 'session/prompt').params.prompt[0].text, '继续干活', 'session/load 接回旧会话不应重复拼入 notes');
   } finally { await t.done(); }
 });
 
@@ -129,7 +145,7 @@ test('ACP：后台任务完成后自主唤醒（无新 session/prompt）能自�
     // 第一轮（启动后台任务）先正常结束
     await until(() => t.evs.filter(e => e.t === 'turn' && e.phase === 'done').length === 1);
     // 后台任务完成后自主唤醒：应该发出第二轮 run → tool + ai → 第二轮 done
-    await until(() => t.evs.filter(e => e.t === 'turn' && e.phase === 'done').length === 2, 3000);
+    await until(() => t.evs.filter(e => e.t === 'turn' && e.phase === 'done').length === 2, '自主唤醒那一轮也收尾');
     const turns = t.evs.filter(e => e.t === 'turn').map(e => e.phase);
     assert.deepEqual(turns, ['run', 'done', 'run', 'done'], '自主唤醒前后都要正确切到 run 和 done');
     assert.ok(t.evs.some(e => e.t === 'tool' && e.label === '收尾命令'), '自主唤醒期间的工具不能被丢弃');
@@ -140,7 +156,6 @@ test('ACP：后台任务完成后自主唤醒（无新 session/prompt）能自�
 test('Codex：干活期间的推理/命令输出增量通知发出 alive，避免长步骤误判卡住', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'codex-alive-'));
   const fakeBin = path.join(dir, 'fake-codex.mjs');
-  const { writeFile } = await import('node:fs/promises');
   await writeFile(fakeBin, `
     import readline from 'node:readline';
     const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
@@ -188,7 +203,6 @@ test('ACP：要接的旧会话绑定在旧目录（项目搬家/改名）时，�
 test('ACP：挂后台任务后 session/prompt 迟迟不返回时，静默 promptSettleMs 后自动结算 done，后续追发消息畅通不卡死', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'acp-settle-'));
   const fakeBin = path.join(dir, 'fake-acp-hang.mjs');
-  const { writeFile } = await import('node:fs/promises');
   await writeFile(fakeBin, `
     import readline from 'node:readline';
     const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
@@ -231,7 +245,7 @@ test('ACP：挂后台任务后 session/prompt 迟迟不返回时，静默 prompt
   }
 });
 
-test('ACP：静默提前结算以后，原来那一轮迟到的出错、拒绝照样报，迟到的做完不重复报；一次性的活不提前结算', async () => {
+test('ACP：静默提前结算以后，原来那一轮迟到的出错、拒绝照样报，迟到的做完不重复报', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'acp-late-'));
   // 先回半句就不出声；测试写一个文件放行，它才回这一轮的结果
   const js = `
@@ -254,7 +268,6 @@ test('ACP：静默提前结算以后，原来那一轮迟到的出错、拒绝�
         send({ method: 'mark/' + how, params: {} });
       }, 5);
     });`;
-  const { writeFile } = await import('node:fs/promises');
   const bin = await fakeCommand(dir, 'late', js), go = how => writeFile(path.join(dir, `go-${how}`), '');
   try {
     for (const [how, want] of [['limit', 'error:limit'], ['refusal', 'error:'], ['ok', '']]) {
@@ -269,9 +282,36 @@ test('ACP：静默提前结算以后，原来那一轮迟到的出错、拒绝�
         if (how === 'limit') assert.ok(evs.some(e => e.t === 'limit' && e.resetAt > Date.now()), '记下恢复时间');
       } finally { d.close(); }
     }
-    assert.match(await readFile(new URL('../lib/agent/acp-once.mjs', import.meta.url), 'utf8'), /createAcpDriver\(\{[^}]*promptSettleMs: 0/);
-    const job = once({ bin, args: [], cwd: dir, prompt: 'once' });
-    await go('once');
-    assert.equal(await job, '半句，说完了');
   } finally { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+// 一次性的活等它自己说完：先说半句、要个权限再停下不出声，拨过很久也不拿半句当结果
+test('ACP：一次性的活不提前结算', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'acp-once-')), heard = path.join(dir, 'heard'), go = path.join(dir, 'go');
+  // heard：放行权限的回话到了，说明它前面那半句驱动也收到了
+  const bin = await fakeCommand(dir, 'once', `
+    const fs = require('node:fs'), send = m => process.stdout.write(JSON.stringify(m) + '\\n');
+    const say = text => send({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+    let turn;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') return send({ id: m.id, result: {} });
+      if (m.method === 'session/new') return send({ id: m.id, result: { sessionId: 's' } });
+      if (m.method === 'session/prompt') { turn = m.id; say('半句'); return send({ id: 99, method: 'session/request_permission', params: { sessionId: 's', toolCall: { title: 'x' }, options: [{ optionId: 'y', kind: 'allow_once' }] } }); }
+      if (m.id !== 99) return;
+      fs.writeFileSync(${JSON.stringify(heard)}, '');
+      const timer = setInterval(() => { if (!fs.existsSync(${JSON.stringify(go)})) return; clearInterval(timer); say('，说完了'); send({ id: turn, result: { stopReason: 'end_turn' } }); }, 5);
+    });`);
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const job = once({ bin, args: [], cwd: dir, prompt: 'x', timeoutMs: 1e9 });
+    // 定时器换成了假的，这里只能一轮轮让事件循环走
+    for (const end = Date.now() + 20000; !existsSync(heard);) { assert.ok(Date.now() < end, '等不到：假 Agent 收到放行'); await new Promise(r => setImmediate(r)); }
+    t.mock.timers.tick(3600e3);
+    await writeFile(go, '');
+    assert.equal(await job, '半句，说完了');
+  } finally {
+    t.mock.timers.reset();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });

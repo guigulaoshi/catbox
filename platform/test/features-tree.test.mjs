@@ -2,13 +2,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { createSkills } from '../core/skills.mjs';
 import { createTree } from '../core/tree.mjs';
+import { chatPageServer, openBrowser } from './_browser.mjs';
+
+const browser = await openBrowser();
+test.after(() => browser?.close());
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -137,7 +141,7 @@ test('新建对话选模板：写进 .catbox/chat.json 并按对话挂上模板�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
-test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平台目录与越界拦截', async () => {
+test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平台目录与越界拦截', async t => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-files-root-'));
   const bundle = path.join(top, 'CatBox');
   const plat = path.join(bundle, 'platform');
@@ -149,10 +153,18 @@ test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平
   await writeFile(path.join(top, 'outside.txt'), 'secret');
   await writeFile(path.join(bundle, 'AGENTS.md'), '# CatBox Root\n');
   await writeFile(path.join(plat, 'tabs', 'skills', 'index.html'), '<h1>Skills App</h1>');
-  const { symlink } = await import('node:fs/promises');
-  await symlink(path.join(top, 'outside.txt'), path.join(bundle, 'escape.txt')).catch(() => {});
-  await symlink(path.join(bundle, 'nonexistent-target'), path.join(bundle, 'broken.txt')).catch(() => {});
-  await symlink(path.join(bundle, 'AGENTS.md'), path.join(bundle, 'inside-link.md')).catch(() => {});
+  // 目录链接用 junction，Windows 上不要权限；文件链接建不成的，那一组单独跳过
+  await mkdir(path.join(top, 'outdir'));
+  await symlink(path.join(top, 'outdir'), path.join(bundle, 'escdir'), 'junction');
+  let noLink = false;
+  try {
+    await symlink(path.join(top, 'outside.txt'), path.join(bundle, 'escape.txt'));
+    await symlink(path.join(bundle, 'nonexistent-target'), path.join(bundle, 'broken.txt'));
+    await symlink(path.join(bundle, 'AGENTS.md'), path.join(bundle, 'inside-link.md'));
+  } catch (e) {
+    if (process.platform !== 'win32') throw e;
+    noLink = 'Windows 上没开开发者模式，建不了文件链接';
+  }
 
   const box = createCatbox({ home, selfDir: plat, skillsDir: path.join(bundle, 'skills'), agentOptions: { models: async () => ({}) } });
   await new Promise(r => box.server.listen(0, '127.0.0.1', r));
@@ -164,9 +176,7 @@ test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平
     assert.ok(names.includes('platform'), '应列出 platform 目录');
     assert.ok(names.includes('chats'), '应列出 chats 目录');
     assert.ok(names.includes('skills'), '应列出 skills 目录');
-    assert.ok(!names.includes('escape.txt'), '指向根目录外的软链不应出现在文件列表里');
-    assert.ok(!names.includes('broken.txt'), '坏软链不应出现在文件列表里');
-    if (process.platform !== 'win32') assert.ok(names.includes('inside-link.md'), '目录内的合法软链照常列出');
+    assert.ok(!names.includes('escdir'), '指向根目录外的目录链接不应出现在文件列表里');
 
     const rootMd = await fetch(`${base}/raw/catbox/AGENTS.md`);
     assert.equal(rootMd.status, 200);
@@ -180,6 +190,12 @@ test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平
     // 越界路径被拦截
     const escaped = await fetch(`${base}/raw/catbox/..%2Foutside.txt`);
     assert.equal(escaped.status, 404);
+
+    await t.test('指到根目录外的软链、坏链不列出，目录内的照常', { skip: noLink }, () => {
+      assert.ok(!names.includes('escape.txt'));
+      assert.ok(!names.includes('broken.txt'));
+      assert.ok(names.includes('inside-link.md'));
+    });
 
     // /api/file/read：允许读取 CatBox 内文件并解析行号范围，拦截根目录外文件
     const mdRead = await fetch(`${base}/api/file/read?path=${encodeURIComponent(path.join(bundle, 'AGENTS.md') + '#L1-L2')}`).then(r => r.json());
@@ -218,7 +234,7 @@ test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平
     assert.equal(decodeText(Buffer.concat([Buffer.from('日志第一行，一切正常\n'), Buffer.from([0xff]), Buffer.from('\n第三行')])), '日志第一行，一切正常\n\ufffd\n第三行');
     assert.equal(decodeText(Buffer.from('\ufeff标题', 'utf8')), '标题', 'UTF-8 的 BOM 去掉');
 
-    const outsideRead = await fetch(`${base}/api/file/read?path=${encodeURIComponent(path.join(home, 'outside.txt'))}`);
+    const outsideRead = await fetch(`${base}/api/file/read?path=${encodeURIComponent(path.join(top, 'outside.txt'))}`);
     assert.equal(outsideRead.status, 404);
 
     // Claude 后台任务的输出（对话页「后台在等」点开看）能读；同目录下别的文件不行（Claude 只在 Mac / Linux 上放 /tmp/claude-<用户号>）
@@ -250,7 +266,7 @@ test('平台文件浏览整个 CatBox 根目录并/raw/catbox/tabs/ 回退到平
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
-test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展开及前端 UI 契约', async () => {
+test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展开', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-icons-'));
   const home = path.join(top, 'home');
   const skillsDir = path.join(top, 'skills');
@@ -319,60 +335,59 @@ test('图标体系：技能清单 icon 接口、项目继承与覆盖、{up} 展
     assert.equal((await fetch(`${base}/api/templates/icon/travelcat/SKILL.md`)).status, 404, '图层接口只给图片');
     assert.equal((await fetch(`${base}/api/templates/icon/travelcat/%2E%2E%2Fescape.png`)).status, 404, '图层接口不许跳出目录');
 
-    // 前端 UI 契约：对话底栏额度圆环融入选择按钮、折叠圆钮加大、左栏与技能页展示图标
-    const [chatJs, chatCss, shellJs, shellCss, skillsJs] = await Promise.all([
-      readFile(path.join(platRoot, 'lib/agent/chat.js'), 'utf8'),
-      readFile(path.join(platRoot, 'lib/agent/chat.css'), 'utf8'),
-      readFile(path.join(platRoot, 'web/shell.js'), 'utf8'),
-      readFile(path.join(platRoot, 'web/shell.css'), 'utf8'),
-      readFile(path.join(platRoot, 'tabs/context/context.js'), 'utf8'),
-    ]);
-    assert.match(chatJs, /menuFor\(modelBox,\s*useBox\)/, '模型额度圆环应嵌入模型选择按钮');
-    assert.match(chatJs, /mp-card img/, '生图 Agent 应整合进统一三栏模型弹窗');
-    assert.match(chatJs, /function copyBtn\(/, '对话页应提供代码块与消息复制按钮');
-    assert.match(chatJs, /appendLinkedText\(/, '用户发给 AI 的消息中的超链接也应可点击');
-    assert.match(chatJs, /class="codebox"/, '代码块应包裹在带复制按钮的容器里');
-    assert.match(chatJs, /class="codelink"/, '反引号包裹的网址也应可点击');
-    assert.match(chatCss, /\.codebox \.copybtn/, '代码块复制按钮应有样式');
-    assert.match(chatCss, /\.msgacts/, 'AI 与用户消息均应有复制操作栏样式');
-    const appMainJs = await readFile(path.join(platRoot, 'app/main.mjs'), 'utf8');
-    const shellHtml = await readFile(path.join(platRoot, 'web/shell.html'), 'utf8');
-    assert.match(appMainJs, /Google Chrome/, 'Mac 外壳外部超链接应优先在外部 Google Chrome 中打开');
-    assert.match(appMainJs, /will-frame-navigate/, 'Mac 外壳应拦截对话框内的外部超链接跳转');
-    assert.match(chatCss, /\.say \.pick \.ring\s*\{[^}]*width:\s*14px/, '嵌入按钮的额度圆环应缩小至 14px');
+    assert.equal(tr.nodes.find(n => n.id === 'catbox')?.name, '猫窝', '顶部标题应为猫窝');
     const defCat = await fetch(`${base}/cat-default.svg`);
     assert.equal(defCat.status, 200);
     assert.match(defCat.headers.get('content-type') || '', /image\/svg\+xml/);
-    const defSvg = await defCat.text();
-    assert.match(defSvg, /<svg/);
-    assert.equal(/r="58"/.test(defSvg), false, '默认灰猫图标不应带圆形底框');
-    assert.match(shellCss, /\.split \.fold\s*\{[^}]*width:\s*22px;\s*height:\s*44px[^}]*border-right:\s*0;\s*border-radius:\s*22px 0 0 22px/, '分隔线折叠钮展开态应只显示贴左侧半圆，不遮挡右栏');
-    assert.match(shellCss, /\.home\s*\{[^}]*height:\s*40px/, '顶栏猫窝应与一级项目同高（40px）');
-    assert.match(shellCss, /\.node\[data-depth="0"\]\s*\{[^}]*min-height:\s*40px/, '一级项目应与顶栏猫窝同高（40px）');
-    assert.match(shellCss, /\.home \.logo\s*\{[^}]*width:\s*24px;\s*height:\s*24px/, '顶栏猫窝图标应与一级项目同大（24px）');
-    assert.match(shellHtml, /class="logo"[^>]*><img src="\/logo-box\.png"[^>]*><span class="lhead"><img src="\/logo-head\.png"/, '顶栏猫窝图标拆成箱子和猫头两层，悬停时猫头摇');
-    assert.match(shellCss, /@media \(hover: hover\) and \(prefers-reduced-motion: no-preference\)\s*\{[^@]*\.home:not\([^)]*\):hover \.lhead img[^}]*animation: perk/, '悬停时猫抖一下（perk），只在能悬停、没开减少动态效果时');
-    assert.match(shellCss, /@media \(prefers-reduced-motion: no-preference\)\s*\{[^@]*\.home\.picked \.lhead img[^@]*\.node\[data-depth="0"\][^@{]*\.picked \[data-motion="wobble"\][^@]*\[data-motion="bounce"\][^@]*\[data-motion="tilt"\]/, '点中一级那一行才按 iconMotion 动一遍，预设齐全');
-    assert.match(shellJs, /function treeIcon\(n, src\)[\s\S]*?dataset\.motion = [^;]*'wobble'[\s\S]*?'picon layers'/, '左栏图标默认 wobble，分层图标叠成几层');
-    assert.match(shellCss, /\.node \.picon\s*\{[^}]*width:\s*24px;\s*height:\s*24px/, '左栏每一层的图标都和顶栏猫窝同大（24px）');
-    assert.match(shellJs, /\/cat-default\.svg/, '未自定义图标的一级项目应默认显示空纸箱图标');
-    assert.match(appMainJs, /CATBOX_HEADLESS/, 'Mac 外壳应支持 CATBOX_HEADLESS=1 后台静默测试不抢焦点');
-    assert.match(appMainJs, /app\.dock\?\.hide\(\)/, '静默测试模式应隐藏 Dock 图标');
-    const normalShellCss = shellCss.replace(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g, '');
-    assert.equal(/\[data-phase="run"\]\s+\.dot/.test(normalShellCss), false, '常态运行中（run）只扫光，不应显示黄点');
-    assert.match(shellCss, /\[data-phase="done"\]\s+\.dot/, '后台完成后待看（done）应显示黄点');
-    assert.match(shellJs, /seenDone/, '点击查看已完成项目应记录已读并消掉黄点');
-    assert.equal(tr.nodes.find(n => n.id === 'catbox')?.name, '猫窝', '顶部标题应为猫窝');
-    assert.match(shellJs, /el\('img',\s*'picon'\)/, '左栏项目树应渲染项目图标');
-    assert.match(shellJs, /el\('span',\s*'hicon'\)/, '中栏对话顶栏应渲染当前项目图标');
-    assert.match(shellCss, /\.bar h1 \.hicon/, '中栏对话顶栏图标应有尺寸样式');
-    assert.match(skillsJs, /\/api\/skills\/about/, '简介页列出模板、页、下级模板和相关技能');
-    assert.match(skillsJs, /l\.own \|\| id === 'catbox'/, '子项目的技能页只显示本级文档');
+    assert.match(await defCat.text(), /<svg/);
   } finally {
     await new Promise(r => box.server.close(r));
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+test('左栏与对话页：顶栏猫窝跟一级项目同高同大，只有做完没看的亮点；额度圈在模型钮里，每条消息都能复制', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-shell-ui-')), home = path.join(top, 'home'), dir = path.join(top, 'a');
+  await mkdir(path.join(dir, '.catbox'), { recursive: true }); await mkdir(home, { recursive: true });
+  await writeFile(path.join(dir, '.catbox', 'chat.json'), JSON.stringify({ id: 'a', name: '甲' }));
+  await mkdir(path.join(dir, 'b', '.catbox'), { recursive: true });
+  await writeFile(path.join(dir, 'b', '.catbox', 'chat.json'), JSON.stringify({ id: 'b', name: '乙' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'a', dir }]));
+  const box = createCatbox({ home, selfDir: platRoot, catboxDir: path.join(top, 'nest'), templatesDir: path.join(top, 'templates'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const chat = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'me', text: '问', at: 1 }, { k: 'ai', text: '答', at: 2 }], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await page.route('**/term/**', r => r.fulfill({ contentType: 'text/html', body: '<p>话</p>' }));
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
+    await page.waitForSelector('.node[data-id="a"] .picon');
+    await page.waitForSelector('#home .logo img');
+    const size = await page.evaluate(() => { const b = s => document.querySelector(s).getBoundingClientRect(); return { row: [b('.home').height, b('.node[data-id="a"]').height], icon: [b('.home .logo').width, b('.node[data-id="a"] .picon').width] }; });
+    assert.equal(size.row[0], size.row[1], '同高');
+    assert.equal(size.icon[0], size.icon[1], '图标同大');
+    const dot = phase => page.$eval('.node[data-id="a"]', (e, phase) => { e.setAttribute('data-phase', phase); const d = e.querySelector('.dot'); d.getAnimations().forEach(a => a.finish()); const c = getComputedStyle(d); return c.display !== 'none' && c.visibility !== 'hidden' && c.backgroundColor !== 'rgba(0, 0, 0, 0)'; }, phase);
+    assert.equal(await dot('run'), false, '在干活只扫光，不亮点');
+    assert.equal(await dot('done'), true, '做完没看的亮点');
+
+    // 下级对话的简介页只列本级的文档，上级的不重复列
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/context/index.html?id=a.b&view=about&lang=zh`);
+    await page.waitForSelector('#levels .lv-name');
+    assert.deepEqual(await page.locator('#levels .lv-name').allTextContents(), ['乙']);
+
+    await page.unroute('**/term/**');
+    await page.goto(`${chat.base}/term/chat?id=a`);
+    await page.waitForSelector('.row.ai .msgacts button');
+    assert.ok(await page.$('.row.me .msgacts button'), '自己发的也能复制');
+    assert.ok(await page.$('#model-btn #usage'), '额度圈在模型钮里');
+  } finally {
+    await page.close(); chat.close();
+    box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r));
+    await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
+
 test('图标悬停动法规矩：仓库里各模板写的 iconMotion 合法，分层用到的图都在', async (t) => {
   const { normIconMotion } = await import('../core/tree.mjs');
   const repo = path.resolve(platRoot, '..');

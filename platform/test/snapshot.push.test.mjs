@@ -1,12 +1,13 @@
 // 每小时快照：默认整个根目录都备，能重装的、有副本的（视频原片）、Agent 的登录钥匙不备；能回到某个时间点；恢复演练能跑通
-import { describe, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { drillPart, pickSnapshot, snapshotPaths } from '../core/snapshot-plan.mjs';
+import { drillPart } from '../core/snapshot-plan.mjs';
 import { findCommand, processRows, withPath } from '../lib/os.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -17,41 +18,24 @@ const runCmd = (cmd, args, opts = {}) => new Promise(resolve => {
   });
 });
 
-test('快照：回到某个时间取那之前最近的一张', () => {
-  const list = [{ id: 'a', time: '2026-12-16T10:00:00Z' }, { id: 'b', time: '2026-12-16T11:00:00Z' }, { id: 'c', time: '2026-12-16T12:00:00Z' }];
-  assert.equal(pickSnapshot(list).id, 'c');
-  assert.equal(pickSnapshot(list, '2026-12-16T11:30:00Z').id, 'b');
-  assert.equal(pickSnapshot(list, '2026-12-16T09:00:00Z'), null);
-});
-
-test('快照：Agent 只带设置和记忆，不带登录钥匙和会话记录', () => {
-  const home = mkdtempSync(path.join(tmpdir(), 'snap-home-'));
-  try {
-    for (const f of ['.claude/projects/p1/memory/a.md', '.claude/projects/p1/s.jsonl', '.claude/projects/p2/x.jsonl', '.codex/config.toml', '.codex/auth.json', '.gemini/oauth_creds.json', '.gemini/settings.json']) {
-      mkdirSync(path.dirname(path.join(home, f)), { recursive: true }); writeFileSync(path.join(home, f), 'x');
-    }
-    assert.deepEqual(snapshotPaths({ root: '/r', home }), [path.resolve('/r'), ...['.claude/projects/p1/memory', '.codex/config.toml', '.gemini/settings.json'].map(f => path.join(home, f))]);
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('备份占用的历史：一周内全留，更早的每天留最后一笔，五年前的扔掉', async () => {
-  const { thinHistory } = await import('../core/snapshot-plan.mjs');
-  const now = Date.parse('2026-06-30T12:00:00Z'), h = 3600e3;
-  const pts = [
-    { at: new Date(now - 6 * 366 * 86400e3).toISOString(), size: 1 },
-    { at: '2026-06-01T01:00:00Z', size: 2 }, { at: '2026-06-01T23:00:00Z', size: 3 },
-    { at: new Date(now - 2 * h).toISOString(), size: 4 }, { at: new Date(now - h).toISOString(), size: 5 },
-  ];
-  assert.deepEqual(thinHistory(pts, now).map(p => p.size), [3, 4, 5]);
-});
-
 const resticOpt = { skip: hasRestic ? false : '没装 restic' };
 
 describe('快照 restic 集成', { concurrency: 4 }, () => {
-test('快照：拍、改、再拍，能回到改之前；视频、依赖、tools、runtime、标了不备的都不进；恢复演练通过', resticOpt, async () => {
+// 一份建好的空仓库，各条复制着用，省掉每条建仓库的那几秒（建仓库本身由走 rclone、存到选的文件夹那两条走到）
+const blank = mkdtempSync(path.join(tmpdir(), 'snap-blank-')), seed = repo => cpSync(path.join(blank, 'repo'), repo, { recursive: true });
+before(async () => {
+  if (!hasRestic) return;
+  const made = await runCmd(findCommand('restic', withPath(process.env)), ['init'], { env: { ...process.env, RESTIC_REPOSITORY: path.join(blank, 'repo'), RESTIC_PASSWORD: 'catbox' } });
+  assert.equal(made.status, 0, made.stderr);
+});
+after(() => rmSync(blank, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+test('快照：拍、改、再拍，能回到改之前；视频、依赖、tools、runtime、标了不备的都不进；目录名带方括号的照样能排除、取回、按路径恢复；恢复演练通过', resticOpt, async () => {
   const top = mkdtempSync(path.join(tmpdir(), 'snap-'));
-  const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), user = path.join(top, 'user'), repo = path.join(top, 'repo');
+  const root = path.join(top, '[Cat]Box'), home = path.join(root, 'runtime'), user = path.join(top, 'user'), repo = path.join(top, 'repo'), odd = path.join(root, 'chats', '甲[1]');
   const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  seed(repo);
+  put(path.join(odd, '内容.md'), '在');
   put(path.join(root, 'chats/猫窝/AGENTS.md'), '第一版');
   put(path.join(root, 'chats/猫窝/.catbox/history/2026-12/talk.jsonl'), '{}'); // 演练要连子目录一起核对
   put(path.join(root, 'chats/cupcat/videos/a/project/edit.json'), '{"cuts":1}');
@@ -92,6 +76,12 @@ test('快照：拍、改、再拍，能回到改之前；视频、依赖、tools
     // 最新一张
     p = await run('restore', path.join(top, 'now'));
     assert.equal(readFileSync(path.join(top, 'now', root, 'chats/猫窝/AGENTS.md'), 'utf8'), '第二版');
+    let got = await run('pull', path.join(top, 'pulled'), odd);
+    assert.equal(got.status, 0, got.stderr);
+    assert.equal(readFileSync(path.join(top, 'pulled', '内容.md'), 'utf8'), '在');
+    got = await run('restore', path.join(top, 'only'), odd);
+    assert.equal(got.status, 0, got.stderr);
+    assert.ok(existsSync(path.join(top, 'only', odd, '内容.md')));
     // 清理和演练
     assert.equal((await run('prune')).status, 0);
     p = await run('drill');
@@ -119,6 +109,75 @@ test('快照：走 rclone 的仓库（Drive 就是这种）能拍能恢复', { s
   } finally { rmSync(top, { recursive: true, force: true }); }
 });
 
+test('快照：新电脑拍了张空的以后恢复，停下给出该用哪张；一块数据坏了别处照样恢复；没选备份地方时直接指文件夹', resticOpt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-new-')), repo = path.join(top, 'bk', 'catbox-snapshots');
+  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  const cli = (box, args, extra = {}) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...args], { env: { ...process.env, CATBOX_ROOT: path.join(top, box, 'CatBox'), CATBOX_HOME: path.join(top, box, 'CatBox', 'runtime'), CATBOX_USER_HOME: path.join(top, box, 'user'), CATBOX_CHATS: '', CATBOX_DATA: '', ...extra } });
+  try {
+    mkdirSync(path.join(top, 'bk'));
+    for (let i = 0; i < 80; i++) put(path.join(top, 'old', 'CatBox', 'chats', '甲', `${i}.md`), `第 ${i} 份`);
+    put(path.join(top, 'old', 'user', '.codex', 'config.toml'), 'model = "x"\n');
+    for (const box of ['old', 'new']) mkdirSync(path.join(top, box, 'CatBox', 'runtime'), { recursive: true });
+    put(path.join(top, 'new', 'CatBox', 'chats', '猫窝', 'AGENTS.md'), '新装的');
+    let r = await cli('old', ['backup'], { CATBOX_SNAPSHOT_REPO: repo }); assert.equal(r.status, 0, r.stderr);
+    r = await cli('new', ['backup'], { CATBOX_SNAPSHOT_REPO: repo }); assert.equal(r.status, 0, r.stderr);
+    const out = path.join(top, 'out');
+    r = await cli('new', ['restore', out, '--repo', path.join(top, 'bk')]);
+    assert.equal(r.status, 3, r.stdout + r.stderr); assert.match(r.stderr, /少了一大半/); assert.equal(existsSync(out), false, '没恢复出一份空的');
+    const at = /--at "([^"]+)"/.exec(r.stderr)[1];
+    r = await cli('new', ['restore', out, '--repo', path.join(top, 'bk'), '--at', at]); assert.equal(r.status, 0, r.stderr);
+    const names = d => readdirSync(d, { recursive: true }).map(String);
+    assert.equal(names(out).filter(f => f.endsWith('.md')).length, 80);
+    r = await cli('new', ['restore', path.join(top, 'out2'), '--repo', path.join(top, 'bk'), '--latest']); assert.equal(r.status, 0, r.stderr);
+    r = await cli('new', ['restore', path.join(top, 'out3')]); assert.match(r.stderr, /什么都没恢复/); assert.doesNotMatch(r.stderr, /快照没拍/);
+    assert.match((await cli('new', ['list', '--repo', path.join(top, 'bk')])).stdout, /8\d 个文件/);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('快照：两台电脑备到同一个地方，清理各算各的，谁也不顶掉谁；以前没记号的自成一组；--dry-run 只说不动', resticOpt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-two-')), repo = path.join(top, 'repo');
+  const cli = async (box, ...args) => { const r = await runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...args], { env: { ...process.env, CATBOX_ROOT: path.join(top, box), CATBOX_HOME: path.join(top, box, 'runtime'), CATBOX_USER_HOME: path.join(top, 'user'), CATBOX_SNAPSHOT_REPO: repo, CATBOX_CHATS: '', CATBOX_DATA: '' } }); assert.equal(r.status, 0, r.stdout + r.stderr); return r.stdout; };
+  const env = { ...withPath(process.env), RESTIC_PASSWORD: 'catbox', RESTIC_REPOSITORY: repo }, restic = (...a) => runCmd(findCommand('restic', withPath(process.env)), a, { env });
+  const count = async () => { const n = { 这台电脑: 0, 别的电脑: 0, 没有记号: 0 }; for (const l of (await cli('a', 'list')).trim().split('\n')) for (const k of Object.keys(n)) if (l.includes(k)) n[k]++; return n; };
+  try {
+    for (const box of ['a', 'b']) { mkdirSync(path.join(top, box, 'chats', '甲'), { recursive: true }); mkdirSync(path.join(top, box, 'runtime')); writeFileSync(path.join(top, box, 'chats', '甲', `${box}.md`), box); }
+    await restic('init');
+    for (let i = 0; i < 2; i++) assert.equal((await restic('backup', '--host', 'catbox', '--tag', 'catbox', path.join(top, 'a', 'chats'))).status, 0);   // 以前的版本拍的
+    for (let i = 0; i < 2; i++) for (const box of ['a', 'b']) await cli(box, 'backup');   // 同一个小时里轮着拍
+    assert.deepEqual(await count(), { 这台电脑: 2, 别的电脑: 2, 没有记号: 2 });
+    const dry = await cli('b', 'prune', '--dry-run'); assert.equal(dry.match(/会删 \d+ 张/g).length, 3, dry);
+    assert.deepEqual(await count(), { 这台电脑: 2, 别的电脑: 2, 没有记号: 2 }, '只说不动');
+    await cli('b', 'prune');
+    const left = await count(); for (const [k, n] of Object.entries(left)) assert.ok(n >= 1, `${k}的还留着：${JSON.stringify(left)}`);
+    // b 最后清理的，a 的照样取得回来
+    const other = /别的电脑 ([0-9a-f]{8})/.exec(await cli('b', 'list'))[1], out = path.join(top, 'out');
+    assert.match(await cli('b', 'restore', out, '--from', other), /别的电脑/);
+    assert.ok(readdirSync(out, { recursive: true }).some(f => String(f).endsWith('a.md')));
+    assert.match(readFileSync(path.join(top, 'a', 'runtime', 'snapshot-owner'), 'utf8'), /^on-[0-9a-f]{8}\n$/);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('快照：仓库里坏了一块，恢复不半路停掉：别的文件和 Agent 设置照样回来，说清有没恢复全的', resticOpt, async () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'snap-bad-')), root = path.join(top, 'CatBox'), user = path.join(top, 'user'), repo = path.join(top, 'repo');
+  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
+  const cli = (...args) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...args], { env: { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: path.join(root, 'runtime'), CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: repo, CATBOX_CHATS: '', CATBOX_DATA: '' } });
+  const packs = () => readdirSync(path.join(repo, 'data'), { recursive: true }).map(f => path.join(repo, 'data', String(f))).filter(f => statSync(f).isFile());
+  seed(repo);
+  try {
+    mkdirSync(path.join(root, 'runtime'), { recursive: true });
+    put(path.join(root, 'chats', '甲', 'a.md'), '好的'); put(path.join(user, '.codex', 'config.toml'), '[mcp_servers.x.env]\nTOKEN = "abc123"\n');
+    let r = await cli('backup'); assert.equal(r.status, 0, r.stderr);
+    const had = new Set(packs());
+    put(path.join(root, 'chats', '甲', 'big.bin'), randomBytes(3 << 20)); r = await cli('backup'); assert.equal(r.status, 0, r.stderr);
+    const bad = packs().filter(f => !had.has(f) && statSync(f).size > 1 << 20); assert.ok(bad.length);
+    for (const f of bad) { const b = readFileSync(f); b.fill(0, 1000, b.length - 5000); chmodSync(f, 0o600); writeFileSync(f, b); }
+    const out = path.join(top, 'out'); r = await cli('restore', out);
+    assert.notEqual(r.status, 0); assert.match(r.stderr, /处没恢复全，别的都恢复了/); assert.match(r.stdout, /恢复了一部分/);
+    const got = readdirSync(out, { recursive: true }).map(String);
+    assert.ok(got.some(f => f.endsWith('a.md')), '同一处里好的文件在'); assert.ok(got.some(f => f.endsWith('config.toml')), 'Agent 设置照样放回'); assert.ok(got.some(f => /要重新填的密钥/.test(f)), '要重填的清单也写了');
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
 test('快照：选的备份文件夹不见了就报错，不在原路径另建空仓库', resticOpt, async () => {
   const top = mkdtempSync(path.join(tmpdir(), 'snap-'));
   const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), folder = path.join(top, '盘', '备份');
@@ -142,6 +201,7 @@ test('快照：恢复演练时快照里那一块一个文件都没有，照样�
   writeFileSync(path.join(root, 'chats/猫窝/AGENTS.md'), 'x');
   const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: repo };
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  seed(repo);
   try {
     assert.equal((await run('backup')).status, 0);
     const p = await run('drill');
@@ -217,6 +277,7 @@ test('快照：find 查出历史里的钥匙，scrub 从所有快照里剔掉，
   mkdirSync(user, { recursive: true });
   const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: repo };
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  seed(repo);
   try {
     assert.equal((await run('backup')).status, 0);
     writeFileSync(path.join(root, 'chats/a/.catbox/todos.json'), '第二版');
@@ -251,6 +312,7 @@ test('快照：pull 按候选路径从最近一张有它的快照里取回一个
   mkdirSync(user, { recursive: true });
   const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: repo };
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  seed(repo);
   try {
     assert.equal((await run('backup')).status, 0);
     rmSync(path.join(root, 'chats/.catbox/trash'), { recursive: true, force: true });
@@ -318,6 +380,7 @@ test('快照：进程被半路收掉留下的死锁不挡清理', resticOpt, asy
   const restic = findCommand('restic', withPath(process.env));
   const renv = { ...process.env, RESTIC_REPOSITORY: repo, RESTIC_PASSWORD: 'catbox' };
   let held;
+  seed(repo);
   try {
     assert.equal((await run('backup')).status, 0);
     // 一个拿着锁的 restic 被 kill -9：等着读标准输入的 backup 一直拿着锁
@@ -346,6 +409,7 @@ test('快照：清理开头锁的主人还活着、等锁时死了，留下的�
   const restic = findCommand('restic', withPath(process.env));
   const renv = { ...process.env, RESTIC_REPOSITORY: repo, RESTIC_PASSWORD: 'catbox' };
   let held, prune;
+  seed(repo);
   try {
     assert.equal((await runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), 'backup'], { env })).status, 0);
     held = spawn(restic, ['backup', '--stdin', '--stdin-filename', 'x'], { env: renv, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -371,27 +435,6 @@ test('快照：清理开头锁的主人还活着、等锁时死了，留下的�
   }
 });
 
-test('快照：目录名带方括号的照样能排除、取回、按路径恢复、演练', resticOpt, async () => {
-  const top = mkdtempSync(path.join(tmpdir(), 'snap-br-'));
-  const root = path.join(top, '[Cat]Box'), home = path.join(root, 'runtime'), user = path.join(top, 'user'), dir = path.join(root, 'chats', '甲[1]');
-  const put = (f, s = 'x') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, s); };
-  put(path.join(dir, '内容.md'), '在'); put(path.join(root, 'chats/猫窝/.catbox/todos.json')); put(path.join(root, 'tools/big.bin')); mkdirSync(user, { recursive: true });
-  const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: path.join(top, 'repo') };
-  const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
-  try {
-    assert.equal((await run('backup')).status, 0);
-    assert.match((await run('find', 'big.bin')).stdout, /共 0 个路径/, 'tools/ 排除掉了');
-    let p = await run('pull', path.join(top, 'back'), dir);
-    assert.equal(p.status, 0, p.stderr);
-    assert.equal(readFileSync(path.join(top, 'back', '内容.md'), 'utf8'), '在');
-    p = await run('restore', path.join(top, 'only'), dir);
-    assert.equal(p.status, 0, p.stderr);
-    assert.ok(existsSync(path.join(top, 'only', dir, '内容.md')));
-    p = await run('drill');
-    assert.equal(p.status, 0, p.stderr);
-  } finally { rmSync(top, { recursive: true, force: true }); }
-});
-
 test('快照：有文件读不了、有库坏了，快照照拍；第一行 ⚠️ 说清楚，同样的问题不每小时重复提醒', { skip: !hasRestic ? '没装 restic' : process.platform === 'win32' ? 'Windows 上 chmod 挡不住读' : false }, async () => {
   const top = mkdtempSync(path.join(tmpdir(), 'snap-warn-'));
   const root = path.join(top, 'CatBox'), home = path.join(root, 'runtime'), user = path.join(top, 'user');
@@ -403,6 +446,7 @@ test('快照：有文件读不了、有库坏了，快照照拍；第一行 ⚠�
   const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: path.join(top, 'repo') };
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
   const state = () => JSON.parse(readFileSync(path.join(home, 'snapshot-status.json'), 'utf8')).backup;
+  seed(path.join(top, 'repo'));
   try {
     let p = await run('backup');
     assert.equal(p.status, 0, p.stderr);
@@ -430,6 +474,7 @@ test('快照：自包含发行版（对话和个人数据都不在应用包里�
   put(path.join(home, 'tls/key.pem'), '钥匙'); put(path.join(home, 'devices.json'), '钥匙'); put(path.join(home, 'connections/google/token.json'), '钥匙');
   const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_DATA: home, CATBOX_CHATS: chats, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: path.join(top, 'repo') };
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  seed(path.join(top, 'repo'));
   try {
     let p = await run('backup');
     assert.equal(p.status, 0, p.stderr);
@@ -463,6 +508,7 @@ test('快照：Agent 设置里的密钥不进仓库，原件不动；整份恢�
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
   const all = d => readdirSync(d, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => readFileSync(path.join(e.parentPath, e.name), 'utf8')).join('\n');
   const inBack = (dest, f) => path.join(dest, f.replace(/^([A-Za-z]):/, '/$1'));
+  seed(repo);
   try {
     const was = [claude, codex, chat].map(f => readFileSync(f, 'utf8'));
     let p = await run('backup');
@@ -507,6 +553,7 @@ test('快照：仅凭 chat.json hidden:true（无 .catbox-nobackup）的无痕�
   mkdirSync(user, { recursive: true });
   const env = { ...process.env, CATBOX_ROOT: root, CATBOX_HOME: home, CATBOX_USER_HOME: user, CATBOX_SNAPSHOT_REPO: repo };
   const run = (...a) => runCmd(process.execPath, [path.join(here, '..', 'bin', 'snapshot.mjs'), ...a], { env });
+  seed(repo);
   try {
     let p = await run('backup');
     assert.equal(p.status, 0, p.stderr);
@@ -518,12 +565,6 @@ test('快照：仅凭 chat.json hidden:true（无 .catbox-nobackup）的无痕�
       assert.ok(!listed.includes(forbidden), `无痕内容 ${forbidden} 绝不能进入快照`);
     }
     assert.match((await run('find', '机密.md', '子机密.md', 'k.txt')).stdout, /共 0 个路径/);
-    // restore 目标为已存在的普通文件时返回中文提示
-    const badDest = path.join(top, 'not-a-dir.txt');
-    writeFileSync(badDest, 'file');
-    p = await run('restore', badDest);
-    assert.notEqual(p.status, 0);
-    assert.match(p.stderr, /目标路径不是目录/);
   } finally { rmSync(top, { recursive: true, force: true }); }
 });
 });

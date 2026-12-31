@@ -1,4 +1,4 @@
-// 「系统 › 任务」页的定时任务：这段对话和下面各级对话的（猫窝看全部），按下级对话分组可收起；立即运行、暂停 / 恢复、去对话、看记录、删除。数据见 core/schedules.mjs
+// 「系统 › 任务」页的定时任务：这段对话和下面各级对话的（猫窝看全部），哪段对话的写成那一行标题前的小标签，从最上层写起；立即运行、暂停 / 恢复、去对话、看记录、删除。数据见 core/schedules.mjs
 // 删除一点就删，原处留一窄行「已删除 xxx · 撤销」；只记在这一页里，不管它的话下次打开就没了
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const errOf = (r, j, fb = '没成功') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
@@ -8,7 +8,8 @@ const T = s => (window.catboxT ? window.catboxT(s) : s);
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const pad2 = n => String(n).padStart(2, '0');
 export function whenText(w, now = Date.now()) {
-  if (String(w || '').trim().toLowerCase() === 'nightly') return '每天半夜（顺序）';
+  if (String(w || '').trim().toLowerCase() === 'nightly') return '每晚 03:00（顺序）';
+  if (String(w || '').trim().toLowerCase() === 'thrice-daily') return '每天 05:00、11:00、16:00（顺序）';
   let m;
   if ((m = w.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/))) {
     return +m[1] !== new Date(now).getFullYear()
@@ -16,6 +17,10 @@ export function whenText(w, now = Date.now()) {
       : `${+m[2]}月${+m[3]}日 ${m[4]}:${m[5]} 一次`;
   }
   if ((m = w.match(/^(\d+) (\d+) \* \* \*$/))) return `每天 ${pad2(m[2])}:${pad2(m[1])}`;
+  if ((m = w.match(/^(\d+) (\d+(?:,\d+)+) \* \* \*$/))) {
+    const times = [...new Set(m[2].split(',').map(Number).filter(h => h >= 0 && h <= 23))].sort((a, b) => a - b).map(h => `${pad2(h)}:${pad2(m[1])}`);
+    if (times.length) return `每天 ${times.join('、')}`;
+  }
   if ((m = w.match(/^(\d+) (\d+) \* \* ([0-7])$/))) return `每${WEEKDAYS[+m[3] % 7]} ${pad2(m[2])}:${pad2(m[1])}`;
   // 工作日、周末、一周几天、每月几号：用户常定的这几种也写成话，别露 cron
   if ((m = w.match(/^(\d+) (\d+) \* \* 1-5$/))) return `工作日 ${pad2(m[2])}:${pad2(m[1])}`;
@@ -25,22 +30,39 @@ export function whenText(w, now = Date.now()) {
     return `每${days.map(d => WEEKDAYS[d]).join('、')} ${pad2(m[2])}:${pad2(m[1])}`;
   }
   if ((m = w.match(/^(\d+) (\d+) ([1-9]|[12]\d|3[01]) \* \*$/))) return `每月 ${m[3]} 日 ${pad2(m[2])}:${pad2(m[1])}`;
+  if ((m = w.match(/^(\d+) (\d+) ([1-9]|[12]\d|3[01]) ([1-9]|1[0-2]) \*$/))) return `每年${m[4]}月${m[3]}日 ${pad2(m[2])}:${pad2(m[1])}`;
   if ((m = w.match(/^\*\/(\d+) \* \* \* \*$/))) return `每 ${m[1]} 分钟`;
   if ((m = w.match(/^(\d+) \*\/(\d+) \* \* \*$/))) return `每 ${m[2]} 小时`;
   if (/^\d+ \* \* \* \*$/.test(w)) return '每小时';
+  if (w === '* * * * *') return '每分钟';
   return w;
 }
-// 列在哪一栏：nightly 每晚（半夜顺序跑的、每天夜里 22 点到早上 6 点跑一次的），hourly 每小时（或更密），other 别的（一次的、每周、每月、白天每天一次、隔几小时）
+// 设了截止的：写明到哪天
+export function untilText(until, now = Date.now()) {
+  const m = String(until || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  return +m[1] === new Date(now).getFullYear() ? `到${+m[2]}月${+m[3]}日为止` : `到${+m[1]}年${+m[2]}月${+m[3]}日为止`;
+}
+// 列在哪一栏：once 一次性提醒（最上面），hourly 每小时（或更密），thrice 每日三次（共用触发点的，和自己写了三个钟点的），nightly 每晚（别的每天跑的都在这），monthly 每月定时，other 别的（每周、工作日等）
 export function kindOf(w) {
   const s = String(w || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(s)) return 'once';
   if (s.toLowerCase() === 'nightly') return 'nightly';
+  if (s.toLowerCase() === 'thrice-daily' || /^\d+ \d+,\d+,\d+ \* \* \*$/.test(s)) return 'thrice';
   if (/^\S+ \* \* \* \*$/.test(s)) return 'hourly';
-  const m = /^\d+ (\d+) \* \* \*$/.exec(s);
-  return m && (+m[1] >= 22 || +m[1] <= 6) ? 'nightly' : 'other';
+  if (/^\S+ \S+ \* \* \*$/.test(s)) return 'nightly';
+  if (/^\S+ \S+ (?:[1-9]|[12]\d|3[01])(?:,(?:[1-9]|[12]\d|3[01]))* \* \*$/.test(s)) return 'monthly';
+  return 'other';
 }
 const icon = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-const ICONS = { nightly: icon('M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z'), hourly: icon('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4.5V12l3 2') };
-const KINDS = [['nightly', '每晚'], ['hourly', '每小时'], ['other', '其他时间']];
+const ICONS = {
+  once: icon('M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0'),
+  thrice: icon('M4 7h9M4 12h9M4 17h9M18 7h2M18 12h2M18 17h2'),
+  nightly: icon('M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z'),
+  hourly: icon('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4.5V12l3 2'),
+  monthly: icon('M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm0 4h16M8 2v4M16 2v4'),
+};
+const KINDS = [['once', '一次性提醒'], ['hourly', '每小时'], ['thrice', '每日三次'], ['nightly', '每晚'], ['monthly', '每月'], ['other', '其他时间']];
 export function atText(t, now = Date.now()) {
   const d = new Date(t), ref = new Date(now);
   const day = new Date(d).setHours(0, 0, 0, 0), today = new Date(ref).setHours(0, 0, 0, 0), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
@@ -51,7 +73,7 @@ export function atText(t, now = Date.now()) {
     ? `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
     : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
-// 合并有效任务与待撤销行，统一计算顶部总计数与各分组有效计数（均排除 gone 条目）
+// 合并有效任务与刚删、还能撤销的行（gone，插回原来的位置）
 export function summarizeSched(rawTasks, goneEntries = [], { id = '', hides = () => false } = {}) {
   const visible = (Array.isArray(rawTasks) ? rawTasks : []).filter(t => !hides(t.owner));
   const tasks = visible.slice();
@@ -64,16 +86,11 @@ export function summarizeSched(rawTasks, goneEntries = [], { id = '', hides = ()
     if (i === tasks.length) { const last = tasks.map(t => t.owner).lastIndexOf(g.t.owner); i = last < 0 ? tasks.length : last + 1; }
     tasks.splice(i, 0, { ...g.t, gone: true });
   }
-  const activeCount = tasks.filter(t => !t.gone).length;
-  const groupOf = owner => (owner === id ? '' : owner.startsWith(`${id}.`) ? `${id}.${owner.slice(id.length + 1).split('.')[0]}` : owner.split('.')[0]);
-  const groups = new Map([['', []]]);
-  for (const t of tasks) { const g = groupOf(t.owner); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
-  const groupCounts = new Map([...groups].map(([g, list]) => [g, list.filter(t => !t.gone).length]));
-  return { visible, tasks, activeCount, groups, groupCounts, obsoleteGoneKeys };
+  // 正看着的这段的排前面，别的照原来的先后
+  tasks.sort((a, b) => (b.owner === id) - (a.owner === id));
+  return { visible, tasks, obsoleteGoneKeys };
 }
-const foldKey = 'catbox-sched-fold';
-const readFold = () => { try { return JSON.parse(localStorage.getItem(foldKey) || '{}') || {}; } catch { return {}; } };
-const writeFold = f => { try { localStorage.setItem(foldKey, JSON.stringify(f)); } catch { /* 忽略 */ } };
+const BUILT_IN = new Set(['hourly-snapshot', 'daily-snapshot-prune', 'monthly-restore-drill']);   // core/backup-target.mjs 的 SNAPSHOT_TASKS
 const go = id => { try { window.parent.postMessage({ catbox: 'go', id }, '*'); } catch { /* 单独打开时不跳 */ } };
 
 // 往 host 里画定时一节；返回 redraw（数据事件来了调它）
@@ -87,13 +104,12 @@ export function mountSched(host, id, hides = () => false) {
     if (active === busyLabel) button.setAttribute('aria-busy', 'true');
     else button.removeAttribute('aria-busy');
   }
-  let menuOf = '';
+  let menuOf = '', soon = 0, soonTimer = 0;   // soon：刚点了「立即运行」，多看几眼跑完没有，不等平台下一圈
   // 点别处或按 Esc 收起「管理」下拉
   const shut = () => { if (!menuOf) return; menuOf = ''; void draw(); };
   document.addEventListener('click', e => { if (!e.target.closest?.('.schedmenu')) shut(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') shut(); });
-  let names = new Map(), hiddenGroups = new Set(), oops = '', stale = false;
-  const memFold = {};
+  let names = new Map(), oops = '', stale = false;
   // 重画排队：正在画的时候又要画（点了按钮、服务那边说变了），等这一遍画完再画一遍，不同时画两遍叠出两份
   let drawing = null, again = false;
   function draw() {
@@ -106,27 +122,19 @@ export function mountSched(host, id, hides = () => false) {
     stale = false;
     const [j, tree] = await Promise.all([getJson(`/api/schedules?id=${encodeURIComponent(id)}`), renew ? getJson('/api/tree') : null]);
     if (tree?.nodes) {
-      names = new Map(tree.nodes.map(n => [n.id, n.name]));
-      for (const [key, g] of gone) if (!names.has(g.t.owner) && g.t.owner !== id) gone.delete(key);
       const byId = new Map(tree.nodes.map(n => [n.id, n]));
-      const isHid = nid => { for (let c = byId.get(nid), seen = new Set(); c && !seen.has(c.id); c = byId.get(c.parent)) { seen.add(c.id); if (c.hidden) return true; } return false; };
-      hiddenGroups = new Set(tree.nodes.filter(n => isHid(n.id)).map(n => n.id));
-      const f = readFold();
-      let changed = false;
-      for (const k of Object.keys(f)) if (!k.includes('/') || hiddenGroups.has(k.split('/')[1])) { delete f[k]; changed = true; }
-      if (changed) writeFold(f);
+      // 从最上层一级一级写下来：甲 › 乙
+      names = new Map(tree.nodes.map(n => { const up = []; for (let c = n; c && !up.includes(c); c = byId.get(c.parent)) up.unshift(c); return [n.id, up.map(c => c.name).join(' › ')]; }));
+      for (const [key, g] of gone) if (!names.has(g.t.owner) && g.t.owner !== id) gone.delete(key);
     }
     const summary = j ? summarizeSched(j.tasks, gone, { id, hides }) : null;
     if (summary) for (const key of summary.obsoleteGoneKeys) gone.delete(key);
     host.textContent = '';
-    const head = el('div', 'gname');
-    head.append(el('span', '', '定时'));
-    if (summary?.activeCount) head.append(el('small', '', String(summary.activeCount)));
-    host.append(head);
+    // 已有「一次性提醒」「每日三次」「每晚」「每月」等分栏抬头，不再额外叠一层「定时」总抬头
     // 没做成的（比如配对的设备不能写命令）在这一节顶上说一句，不弹系统框
     if (oops) host.append(el('div', 'empty schederr', oops));
     if (!j) { host.append(el('div', 'empty', '读不到定时任务')); return; }
-    const { visible, tasks, groups } = summary;
+    const { visible, tasks } = summary;
     const broken = (j.broken || []).filter(x => !hides(x.id));
     for (const { name } of broken) {
       const line = el('div', 'empty schederr');
@@ -135,34 +143,23 @@ export function mountSched(host, id, hides = () => false) {
       host.append(line);
     }
     if (!tasks.length) { if (!broken.length) host.append(el('div', 'empty', '还没有定时任务')); return; }
-    const folded = readFold(), cols = el('div', 'schedcols');
+    const cols = el('div', 'schedcols');
     host.append(cols);
+    if (soon > 0 && visible.some(t => t.running && !t.prompt)) { soon--; clearTimeout(soonTimer); soonTimer = setTimeout(() => { if (host.isConnected) void draw(); }, 1000); }
     for (const [kind, title] of KINDS) {
-      const mine = [...groups].map(([g, list]) => [g, list.filter(t => kindOf(t.when) === kind)]).filter(([, list]) => list.length), n = mine.reduce((sum, [, list]) => sum + list.filter(t => !t.gone).length, 0);
-      if (kind === 'other' && !mine.length) continue;
+      const mine = tasks.filter(t => kindOf(t.when) === kind), n = mine.filter(t => !t.gone).length;
+      if (!mine.length) continue;
       const col = el('section', 'schedcol'); col.dataset.kind = kind;
       const top = el('h3', 'schedkind'); if (ICONS[kind]) top.innerHTML = ICONS[kind]; top.append(el('span', '', title), ...(n ? [el('small', '', String(n))] : []));
       col.append(top); cols.append(col);
-      if (!mine.length) col.append(el('div', 'empty', '没有'));
-      for (const [g, list] of mine) group(kind, col, g, list, visible, folded);
+      for (const t of mine) (t.gone ? tomb : row)(t, col, visible);
     }
   }
-  function group(kind, host, g, list, visible, folded) {
-    let box = host;
-    const foldAt = `${kind}/${g}`;
-    if (g) {
-      const isHidGroup = hiddenGroups.has(g);
-      const d = el('details', 'sgroup'); d.open = !(isHidGroup ? memFold[foldAt] : folded[foldAt]);
-      const sum = el('summary'), nm = el('b', '', names.get(g) || list[0]?.ownerName || g); nm.translate = false;
-      const cnt = list.filter(t => !t.gone).length;
-      sum.append(nm, ...(cnt ? [el('small', '', String(cnt))] : []));
-      d.ontoggle = () => {
-        if (isHidGroup) { if (d.open) delete memFold[foldAt]; else memFold[foldAt] = 1; return; }
-        const f = readFold(); if (d.open) delete f[foldAt]; else f[foldAt] = 1; writeFold(f);
-      };
-      d.append(sum); host.append(d); box = d;
-    }
-    for (const t of list) (t.gone ? tomb : row)(t, box, g, visible);
+  // 哪段对话的：标题前的小标签，写全层级；就是正看着的这段的不写
+  function ownerTag(t) {
+    if (t.owner === id) return [];
+    const tag = el('span', 'tag owner', names.get(t.owner) || t.ownerName || t.owner); tag.translate = false;
+    return [tag];
   }
   // 刚删的：一窄行「已删除 xxx」和「撤销」
   function tomb(t, box) {
@@ -181,20 +178,18 @@ export function mountSched(host, id, hides = () => false) {
       finally { pending.delete(key); }
       await draw();
     };
-    r.append(el('span', '', '已删除'), nm, back);
+    r.append(el('span', '', '已删除'), ...ownerTag(t), nm, back);
     box.append(r);
   }
-  function row(t, box, g, all = []) {
+  function row(t, box, all = []) {
     const key = `${t.owner}/${t.id}`;
     const r = el('div', 'sched');
     r.dataset.state = t.running ? 'run' : t.off ? 'off' : t.last && !t.last.ok ? 'bad' : 'on';
     const what = el('div', 'what'), b = el('b', '', t.name), meta = el('small');
-    b.translate = false;
-    const owner = t.owner !== id && t.owner !== g ? el('span', '', t.ownerName) : null;
-    if (owner) { owner.translate = false; meta.append(owner); }
-    const bits = [t.ok ? whenText(t.when) : '时间写得不对', t.off ? '暂停了' : '', t.running ? `${t.prompt ? '正在对话里做' : '正在跑'}（${atText(t.runAt)} 开始）` : t.queued ? '排队中' : t.next ? `下次 ${atText(t.next)}` : !t.off ? '不再跑了' : '', t.last && !t.running ? `上次 ${atText(t.last.at)}` : ''];
+    b.translate = BUILT_IN.has(t.id) && t.owner === 'catbox';   // 平台自己建的那几条，名字跟界面语言走
+    const bits = [t.ok ? whenText(t.when) : '时间写得不对', untilText(t.until), t.off ? '暂停了' : '', t.running ? `${t.prompt ? '正在对话里做' : '正在跑'}（${atText(t.runAt)} 开始）` : t.queued ? '排队中' : t.next ? `下次 ${atText(t.next)}` : !t.off ? '不再跑了' : '', t.last && !t.running ? `上次 ${atText(t.last.at)}` : ''];
     for (const x of bits.filter(Boolean)) meta.append(el('span', '', x));
-    what.append(b, meta);
+    what.append(...ownerTag(t), b, meta);
     if (t.last?.summary && !t.running) { const s = el('p', `sum${/^⚠️/.test(t.last.summary) ? ' warn' : ''}`, T(t.last.summary)); s.translate = false; what.append(s); }
     // 操作收进行尾一个「管理」下拉，不占一行
     const acts = el('div', 'acts');
@@ -223,7 +218,7 @@ export function mountSched(host, id, hides = () => false) {
       menu.append(x);
     };
     if (t.running) act('停止', () => post('/api/schedules/stop', { owner: t.owner, id: t.id }), '', '停止中…');
-    else act('立即运行', async () => { await post('/api/schedules/run', { owner: t.owner, id: t.id }); if (!t.prompt) logs.set(key, ''); }, '', '运行中…');
+    else act('立即运行', async () => { await post('/api/schedules/run', { owner: t.owner, id: t.id }); if (!t.prompt) { logs.set(key, ''); soon = 8; } }, '', '运行中…');
     act(t.off ? '恢复' : '暂停', () => post('/api/schedules/toggle', { owner: t.owner, id: t.id, off: !t.off }), '', t.off ? '恢复中…' : '暂停中…');
     if (t.prompt) act('去对话', async () => go(t.owner));
     else act(logs.has(key) ? '收起记录' : '记录', async () => { if (logs.has(key)) logs.delete(key); else logs.set(key, ''); });
@@ -250,14 +245,14 @@ export function mountSched(host, id, hides = () => false) {
           for (const x of runs) { const o = el('option', '', `${T(atText(x.at))} ${x.ok ? '' : '✗ '}${x.summary ? T(x.summary) : ''}`.slice(0, 80)); o.value = x.log; s.append(o); }
           s.value = res.run; s.onchange = () => { logs.set(key, s.value); void draw(); }; wrap.prepend(s);
         }
-        pre.textContent = res.text || (res.running ? '' : T('还没跑过')); pre.scrollTop = pre.scrollHeight;
+        pre.textContent = res.text || T(res.running ? '还没有输出' : res.run ? '没有输出' : '还没跑过'); pre.scrollTop = pre.scrollHeight;
       });
       wrap.append(pre); r.append(wrap);
     }
     box.append(r);
   }
   // 数据回来之前先放转圈
-  host.replaceChildren(el('div', 'cb-loading'));
+  host.replaceChildren(el('div', 'cb-loading cb-page'));
   void draw();
   // opts.chats：对话树变了，名字、分组重取，对话已经没了的「撤销」行收掉
   return opts => { if (opts?.chats) stale = true; void draw(); };

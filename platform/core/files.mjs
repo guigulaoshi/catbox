@@ -1,6 +1,7 @@
 // 项目的文件：右栏「文件」看这个项目目录里有什么（GET /api/files?id=&path=），点开直接看（GET /raw/<项目编号>/<相对路径>）。
 // 项目自带的静态界面（catbox.json 里 ui 的 file）也从 /raw 走。只给项目目录里面的（按真实路径算，软链绕不出去），只读。
-import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { isClaudeTaskOutput, strayNetPath } from '../lib/os.mjs';
 import { tildify } from '../lib/home.mjs';
 import { sendFile } from '../lib/send-file.mjs';
 import { sameTag } from '../lib/slim.mjs';
+import { insideOf } from './template-check.mjs';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
@@ -72,6 +74,14 @@ async function textHead(file) {
     let end = Math.min(bytesRead, MAX_PREVIEW);
     if (truncated) { let i = end; while (i > end - 4 && i > 0 && (buf[i] & 0xc0) === 0x80) i--; end = i; }
     return { text: decodeText(buf.subarray(0, end)), truncated };
+  } finally { await fh.close(); }
+}
+// 没有后缀的不一定是文字：开头有空字节、又不是带 BOM 的 UTF-16，就是二进制
+async function looksBinary(file) {
+  const fh = await open(file, 'r');
+  try {
+    const buf = Buffer.alloc(8192), { bytesRead } = await fh.read(buf, 0, buf.length, 0), b = buf.subarray(0, bytesRead);
+    return b.includes(0) && !(b[0] === 0xff && b[1] === 0xfe) && !(b[0] === 0xfe && b[1] === 0xff);
   } finally { await fh.close(); }
 }
 // Windows 上存的文本常不是 UTF-8：记事本「Unicode」是带 BOM 的 UTF-16，中文 Excel 导出的 CSV、老文档是 GBK。
@@ -158,9 +168,12 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     const cleanPath = hashIdx >= 0 && !asIs ? whole.slice(0, hashIdx) : whole;
     const hash = hashIdx >= 0 && !asIs ? whole.slice(hashIdx + 1) : '';
     const mLine = /^L(\d+)(?:-L?(\d+))?$/i.exec(hash);
-    const lines = mLine ? [Number(mLine[1]), Number(mLine[2] || mLine[1])] : null;
+    let lines = mLine ? [Number(mLine[1]), Number(mLine[2] || mLine[1])] : null;
     if (!path.isAbsolute(cleanPath)) return null;
-    const real = await realpath(cleanPath).catch(() => '');
+    let real = await realpath(cleanPath).catch(() => '');
+    // 「文件:12」「文件:12:3」：Agent 常这样写行号；真有这个名字的文件照原样
+    const at = !real && !lines && /^(.+?):(\d+)(?::\d+|-\d+)?$/.exec(cleanPath);
+    if (at) { real = await realpath(at[1]).catch(() => ''); if (real) lines = [Number(at[2]), Number(/-(\d+)$/.exec(cleanPath)?.[1] || at[2])]; }
     if (!real) return null;
     // Claude / Antigravity 后台任务的输出（对话页「后台在等」点开看）
     if (isClaudeTaskOutput(real)) return { real, rawUrl: '', lines };
@@ -211,15 +224,15 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     return null;
   }
   // 项目目录里的一个路径：回真实路径，出了项目目录的回空；roots[id] 覆盖该项目的浏览根（如「平台」浏览整个 ~/CatBox），raw 读取未命中时可回退项目自身目录以兼容内置页面
-  async function inside(id, rel, { fallback = false } = {}) {
-    const node = await tree.find(id);
-    if (!node) return null;
+  async function inside(id, rel, { fallback = false, node = null } = {}) {
+    const target = node || await tree.find(id);
+    if (!target) return null;
     const custom = roots[id];
     if (custom) {
       const hit = await insideDir(custom, rel);
       if (hit || !fallback) return hit;
     }
-    const own = await insideDir(node.dir, rel);
+    const own = await insideDir(target.dir, rel);
     if (own || !fallback || !code[id]) return own;
     return insideDir(code[id], rel);
   }
@@ -248,6 +261,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       if (e.isSymbolicLink()) {
         const target = await realpath(full).catch(() => '');
         if (!target || (target !== at.top && !target.startsWith(`${at.top}${path.sep}`))) continue;
+        const targetRel = path.relative(at.top, target).split(path.sep).join('/');
+        if (opts ? scopeClosed(targetRel, opts) : closed(targetRel)) continue;
       }
       const dir = e.isDirectory() || (e.isSymbolicLink() && !!(await stat(full).catch(() => null))?.isDirectory());
       names.push({ name: e.name, dir, rel: entryRel, abs: full });
@@ -282,6 +297,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
         const f = path.join(dir, e.name);
         if (e.isDirectory()) { await walk(f, depth + 1); continue; }
         if (!e.isFile() || OFFLINE_SKIP.test(e.name)) continue;
+        const relPosix = path.relative(at.top, f).split(path.sep).join('/');
+        if (closed(relPosix)) continue;
         const size = (await stat(f).catch(() => null))?.size || 0;
         if (size > 20 * 1048576 || total + size > 80 * 1048576) continue;
         total += size;
@@ -347,7 +364,9 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     if (url.pathname === '/api/file/read') {
       const hit = await resolveAllowed(url.searchParams.get('path') || '');
       const info = hit && await stat(hit.real).catch(() => null);
+      if (info?.isDirectory()) { send(200, { exists: true, kind: 'dir', path: hit.real, name: path.basename(hit.real) }); return true; }
       if (!info?.isFile()) { send(404, { exists: false, error: '找不到这个文件' }); return true; }
+      if (!await access(hit.real, constants.R_OK).then(() => open(hit.real, 'r')).then(fh => fh.close()).then(() => true, () => false)) { send(403, { exists: true, error: '读不了这个文件：没有权限，或正被别的程序占着' }); return true; }
       const ext = path.extname(hit.real).toLowerCase(), name = path.basename(hit.real);
       // 图和 PDF 的地址带上文件版本：同名文件被盖成新的，再看不会拿到旧的
       const stamped = hit.rawUrl && `${hit.rawUrl}${hit.rawUrl.includes('?') ? '&' : '?'}v=${Math.round(info.mtimeMs)}-${info.size}`;
@@ -367,7 +386,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
         return true;
       }
       const type = TYPES[ext] || (TEXTY.test(hit.real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream');
-      if (type.startsWith('text/') || type.startsWith('application/json')) {
+      if (/^(audio|video)\//.test(type) && stamped) { send(200, { exists: true, kind: type.slice(0, 5), path: hit.real, name, ext, size: info.size, rawUrl: stamped }); return true; }
+      if ((type.startsWith('text/') && (ext || !await looksBinary(hit.real))) || type.startsWith('application/json')) {
         const { text, truncated } = await textHead(hit.real);
         const kind = (ext === '.md' || ext === '.markdown') ? 'markdown' : 'code';
         send(200, { exists: true, kind, path: hit.real, dir: path.dirname(hit.real), name, ext, size: info.size, text, truncated, lines: hit.lines, rawUrl: hit.rawUrl });
@@ -382,7 +402,7 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
     id = await idOf(id);
     let at = await inside(id, rel, { fallback: true });
     // 目录：给里面的 index.html
-    if (at && (await stat(at.real)).isDirectory()) { if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: `${url.pathname}/` }); res.end(); return true; } at = await inside(id, path.join(rel, 'index.html'), { fallback: true }); }
+    if (at && (await stat(at.real).catch(() => null))?.isDirectory()) { if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: `${url.pathname}/` }); res.end(); return true; } at = await inside(id, path.join(rel, 'index.html'), { fallback: true }); }
     const info = at && await stat(at.real).catch(() => null);
     if (!info?.isFile()) {
       // 浏览器直接打开的页面（右栏项目界面）还没生成：给一张说明页，文件出现后自己换成真页面；接口、资源照旧回 JSON 404
@@ -391,7 +411,8 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
         const want = /\.html?$/i.test(rel) ? rel : path.posix.join(rel, 'index.html');
         // 模板给了默认空白页（tab 的 empty）：先给它，也带上「文件有了就换真页面」
         const tab = (node?.tabs || node?.ui || []).find(u => u.emptyFile && decodeURIComponent(u.url.replace(/[?#].*$/, '')) === `/raw/${id}/${want}`);
-        const blank = tab && (await readFile(tab.emptyFile, 'utf8').catch(() => '')).replaceAll('{{name}}', esc(node.name));
+        const blankFile = tab && await insideOf(tab.emptyFile, [node.templateDir, node.dir]);   // 软链指到外面的不给
+        const blank = blankFile && (await readFile(blankFile, 'utf8').catch(() => '')).replaceAll('{{name}}', esc(node.name));
         const shown = node?.name || id, SWAP = swap(shown);
         res.writeHead(blank ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Catbox-Missing': '1', 'X-Catbox-Name': encodeURIComponent(shown) });
         res.end(blank ? (/<\/body>/i.test(blank) ? blank.replace(/<\/body>/i, `${SWAP}</body>`) : blank + SWAP) : missingPage(shown, want));
@@ -414,9 +435,10 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
   const typeOf = real => { const ext = path.extname(real).toLowerCase(); return TYPES[ext] || (TEXTY.test(real) || !ext ? 'text/plain; charset=utf-8' : 'application/octet-stream'); };
   function sendFrom(req, res, real, info, more = {}) {
     // 视频、音频要能拖进度：支持分段取
-    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     // 没变的不重发
     const tag = `W/"${info.size.toString(36)}-${Math.round(info.mtimeMs * 1000).toString(36)}"`;
+    // 续传带着 If-Range：文件换过了就给整份，不然新的一截会接在旧的后面
+    const since = req.headers['if-range'], range = since && since !== tag ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     if (!range && sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache', ...more }); res.end(); return; }
     const head = { ETag: tag, 'Content-Type': typeOf(real), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes', ...more };
     if (range && (range[1] || range[2])) {

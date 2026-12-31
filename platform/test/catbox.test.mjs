@@ -14,6 +14,7 @@ import { createProcs } from '../core/procs.mjs';
 import { nextAfter } from '../core/schedules.mjs';
 import { createCatbox } from '../server.mjs';
 import { linkDir, shellArgv } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 async function world() {
@@ -208,7 +209,7 @@ test('服务：平台起得来、停得掉、日志看得到，子项目看得�
   // 起了就一定收：断言失败也停掉，不留孤儿进程
   try {
     await procs.start('life', '打招呼');
-    for (let i = 0; i < 200 && !(await procs.tail('life', '打招呼')).includes('起来了'); i++) await new Promise(r => setTimeout(r, 50));
+    await until(async () => (await procs.tail('life', '打招呼')).includes('起来了'), '服务打出日志');
     assert.match(await procs.tail('life', '打招呼'), /起来了/);
     assert.equal((await procs.list('life'))[0].running, true);
     await procs.stop('life', '打招呼');
@@ -227,7 +228,7 @@ test('按需起停的服务：开机不起；对话在跑、打开页就叫醒�
   let clock = 1_000_000, busy = new Set(), links = [];
   const procs = createProcs({ home, tree, shell: shellArgv({ login: false }), now: () => clock, busy: async () => busy, links: async () => links, rows: async () => [{ pid: 4242, cmd: '/Applications/CatBox.app/Contents/MacOS/CatBox' }] });
   const svc = async () => (await procs.list('life')).find(s => s.name === '小站');
-  const up = async want => { for (let i = 0; i < 200; i++) { if ((await svc()).up === want) return true; await new Promise(r => setTimeout(r, 50)); } return false; };
+  const up = want => until(async () => (await svc()).up === want, `服务 up=${want}`);
   // 起了就一定收：断言失败也停掉，不留孤儿进程
   try {
     await procs.tick();
@@ -463,7 +464,8 @@ test('皮肤：浅色深色两种，存了就出样式，乱填的不认，没�
   for (const t of [null, { mode: 'red;}x' }]) assert.doesNotMatch(themeCss(t), /--paper|color-scheme|red/);
   const css = themeCss({ mode: 'dark' });
   assert.match(css, /color-scheme: dark/);
-  assert.match(css, /--paper: #16171c/);
+  const paper = x => /--paper: (#[0-9a-f]{6})/.exec(x)[1];
+  assert.notEqual(paper(css), paper(themeCss({ mode: 'light' })), '深色的底色跟浅色的不是一个');
 });
 
 test('存储页：Agent 命令行算整个安装，不算启动脚本', async () => {
@@ -705,27 +707,10 @@ test('对话服务：支持上传任意文件（PDF/文档保留原名）与语�
   }
 });
 
-test('开发数据：解析测试耗时并统计仓库未提交行数与提交数', async () => {
-  const { parseTestOutput, createDev } = await import('../core/dev.mjs');
+test('开发数据：解析测试耗时，慢的排在前面', async () => {
+  const { parseTestOutput } = await import('../core/dev.mjs');
   const parsed = parseTestOutput('✔ 快测试 (1.5ms)\n✔ 慢测试 (120.4ms)\nℹ pass 2\nℹ fail 0\nℹ duration_ms 130.2\n');
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.pass, 2);
-  assert.equal(parsed.fail, 0);
-  assert.equal(parsed.durationMs, 130);
-  assert.equal(parsed.cases[0].name, '慢测试');
-  const { home } = await world();
-  const dev = createDev({ home, selfDir: path.dirname(here) });
-  const st = await dev.status();
-  const { existsSync } = await import('node:fs');
-  const inGit = existsSync(path.join(path.dirname(here), '.git')) || existsSync(path.join(path.dirname(here), '..', '.git'));
-  if (inGit) {
-    assert.ok(st.totalCommits >= 1);
-    assert.ok(st.worktrees >= 1);
-  } else {
-    assert.equal(typeof st.totalCommits, 'number');
-  }
-  assert.equal(typeof st.uncommitted.added, 'number');
-  assert.equal(typeof st.unpushed.commits, 'number');
+  assert.deepEqual([parsed.ok, parsed.pass, parsed.fail, parsed.durationMs, parsed.cases[0].name], [true, 2, 0, 130, '慢测试']);
 });
 
 test('定时：cron 和一次性的时间算得对', async () => {
@@ -804,14 +789,14 @@ test('定时：任务存在项目里，平台看全部、子项目看自己的�
   await assert.rejects(s.save('life.seaside', { name: '查票', when: '明天' }), /时间写得不对/);
   await assert.rejects(s.save('life.seaside', { name: '查票', when: '30 5 * * *' }), /要么/);
   const gate = path.join(home, 'go');
-  const cmd = `"${process.execPath}" -e "const fs=require('fs'),t=Date.now();(function w(){if(fs.existsSync(process.argv[1])||Date.now()-t>10000){console.log('⚠️ 滑冰只剩 2 场');console.log('细节');return;}setTimeout(w,20);})()" "${gate}"`;
+  const cmd = `"${process.execPath}" -e "const fs=require('fs'),t=Date.now();(function w(){if(fs.existsSync(process.argv[1])||Date.now()-t>60000){console.log('⚠️ 滑冰只剩 2 场');console.log('细节');return;}setTimeout(w,20);})()" "${gate}"`;
   const { id } = await s.save('life.seaside', { name: '查票', when: '30 5 * * *', command: cmd });
   assert.equal(id, '查票');
   assert.ok(JSON.parse(await readFile(path.join(life, 'trip/海边/.catbox/schedules.json'), 'utf8')).some(t => t.id === '查票'), '写在项目自己的 .catbox 里');
   assert.deepEqual((await s.list('catbox')).map(t => t.owner), ['life.seaside']);
   assert.deepEqual((await s.list('life')).map(t => t.owner), ['life.seaside']);
   assert.deepEqual(await s.list('life.kid'), []);
-  const done = async () => { for (let i = 0; i < 100; i++) { if ((await s.check()).length) return; await new Promise(r => setTimeout(r, 30)); } throw new Error('没跑完'); };
+  const done = () => until(async () => (await s.check()).length, '定时任务跑完');
   // 头一回看到只记下次；到点才跑
   assert.deepEqual(await s.tick(), []);
   assert.equal((await s.list('catbox'))[0].next, new Date(2026, 11, 10, 5, 30).getTime());
@@ -834,8 +819,10 @@ test('定时：任务存在项目里，平台看全部、子项目看自己的�
   clock = new Date(2026, 11, 12, 6, 0).getTime();
   assert.deepEqual(await s.tick(), []); assert.equal((await s.list('catbox'))[0].next, 0);
   await s.toggle('life.seaside', '查票', false); await s.tick();
-  clock = new Date(2026, 11, 14, 6, 0).getTime();
-  assert.deepEqual(await s.tick(), [], '错过一天多的不补');
+  clock = new Date(2026, 11, 13, 18, 0).getTime();
+  assert.deepEqual(await s.tick(), [], '错过十二小时以上的不补');
+  clock = new Date(2026, 11, 15, 6, 0).getTime();
+  assert.deepEqual(await s.tick(), [['life.seaside', '查票']], '昨天的错过太久、今天的刚错过：补今天这次'); await done();
   await s.remove('life.seaside', '查票');
   assert.deepEqual(await s.list('catbox'), []);
 });

@@ -207,7 +207,7 @@ export function foregroundOf(snap, now = Date.now()) {
     id: 'fg',
     kind: 'fg',
     agent: snap.agent || '',
-    name: FG_AGENT_NAMES[snap.agent] || snap.agent || '前台执行',
+    name: FG_AGENT_NAMES[snap.agent] || snap.agent || '正在做',
     task,
     at: runAt,
     elapsedMs: runAt ? Math.max(0, now - runAt) : 0,

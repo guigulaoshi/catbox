@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createAlerts } from '../core/alerts.mjs';
 import { createSchedules } from '../core/schedules.mjs';
 import { shellArgv } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 async function setup({ ownerOpens = true, auto = false, lang, logMax, onChange } = {}) {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-schedrep-'));
@@ -22,7 +23,7 @@ async function setup({ ownerOpens = true, auto = false, lang, logMax, onChange }
   const notify = (t, x) => told.push([t, x]), now = () => clock;
   const alerts = createAlerts({ chat, notify, now, auto: async () => auto, file: async p => (p.id === 'life' && !ownerOpens ? false : !!filed.push(p)) });
   const s = createSchedules({ home: path.join(top, 'home'), tree, chat, alerts, notices: { post: async (id, text) => { posted.push({ id, text }); } }, shell: shellArgv({ login: false }), notify, now, onChange, ...(lang ? { lang } : {}), ...(logMax ? { logMax } : {}) });
-  const done = async () => { for (let i = 0; i < 100; i++) { if ((await s.check()).length) return; await new Promise(r => setTimeout(r, 30)); } throw new Error('没跑完'); };
+  const done = () => until(async () => (await s.check()).length, '任务跑完');
   const at = (h, m) => { clock = new Date(2026, 11, 16, h, m).getTime(); };
   return { s, sent, told, filed, posted, done, at, top, cleanup: () => rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }) };
 }
@@ -130,7 +131,7 @@ test('交给 Agent 的定时任务：按时跑的写「没有人在旁边、不�
     assert.match(sent[0].text, /用户手动点了运行/);
     assert.doesNotMatch(sent[0].text, /没有人在旁边/, '手动点的人就在旁边');
     await s.tick(); at(6, 0); await s.tick();
-    for (let i = 0; i < 50 && sent.length < 2; i++) await new Promise(r => setTimeout(r, 20));
+    await until(() => sent.length >= 2, '按时发进对话');
     assert.match(sent[1]?.text || '', /平台按时发来的，没有人在旁边等着/);
   } finally { await cleanup(); }
 });
@@ -188,8 +189,7 @@ test('按时跑的命令卡在循环里一直打印：输出超了上限就收�
   try {
     await s.save('life', { name: '刷屏', when: '0 4 * * *', command: 'node -e "for(;;) process.stdout.write(\'x\'.repeat(1e4) + \'\\n\')"' });
     await s.tick(); at(4, 0); await s.tick();
-    let got = [];
-    for (let i = 0; i < 200 && !got.length; i++) { await new Promise(r => setTimeout(r, 50)); got = await s.check(); }
+    const got = await until(async () => { const g = await s.check(); return g.length && g; }, '刷屏的被收掉');
     assert.equal(got.length, 1, '收掉了、记了一笔');
     assert.match(got[0].summary, /^输出太多（超过 0 MB），收掉了$|^输出太多/);
     assert.equal(filed.length, 1, '报给对话');

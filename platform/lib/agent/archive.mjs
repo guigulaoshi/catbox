@@ -6,7 +6,7 @@
 // 随对话目录进每小时快照（Drive 上留着），只追加、不改旧行。
 import { renameRetry } from './jsonfile.mjs';
 import { createHash } from 'node:crypto';
-import { appendFile, copyFile, lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const monthOf = at => { const d = new Date(Number(at) || Date.now()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
@@ -20,12 +20,13 @@ const hashOf = o => createHash('sha1').update(JSON.stringify(o)).digest('base64u
 function slim(item) {
   const { k, at } = item;
   const out = { k, ...(at ? { at: Number(at) } : {}) };
-  for (const key of ['text', 'pics', 'n', 'done', 'title', 'kind', 'plan', 'page']) if (item[key] !== undefined && item[key] !== '') out[key] = item[key];
+  for (const key of ['text', 'pics', 'n', 'done', 'title', 'kind', 'plan', 'page', 'broke', 'unsent']) if (item[key] !== undefined && item[key] !== '') out[key] = item[key];
   if (Array.isArray(item.list)) out.list = item.list.slice(-30).map(x => String(x).slice(0, 300));
   if (Array.isArray(item.questions)) out.questions = item.questions.map(q => ({ q: String(q.q || ''), options: (q.options || []).map(o => (typeof o === 'string' ? o : String(o.label || ''))) }));
   return out;
 }
 
+const foldText = s => String(s || '').normalize('NFKC').toLowerCase();
 export const historyOf = chatDir => path.join(chatDir, '.catbox', 'history');
 // append、recent 带 home 告诉这段对话的目录在哪
 export function createArchive({ dir, uploadsDir = '' }) {
@@ -42,8 +43,13 @@ export function createArchive({ dir, uploadsDir = '' }) {
   const projectDir = id => placed.get(safeId(id)) || path.join(dir, safeId(id));
   const monthDir = (id, m) => path.join(projectDir(id), m);
   const exists = f => stat(f).then(() => true, () => false);
-  // 同一个月的文件按顺序写
-  const serial = (key, fn) => { const next = (chains.get(key) || Promise.resolve()).catch(() => {}).then(fn); chains.set(key, next); return next; };
+  // 同一个月的文件按顺序写；写完若无后续排队则及时清掉，避免长跑进程 chains 无限累积
+  const serial = (key, fn) => {
+    const next = (chains.get(key) || Promise.resolve()).catch(() => {}).then(fn);
+    const done = next.then(() => {}, () => {}).finally(() => { if (chains.get(key) === done) chains.delete(key); });
+    chains.set(key, done);
+    return next;
+  };
   async function seenOf(id, m) {
     const key = `${safeId(id)}/${m}`;
     if (seen.has(key)) return seen.get(key);
@@ -112,7 +118,21 @@ export function createArchive({ dir, uploadsDir = '' }) {
         }
         if (!lines) return 0;
         await mkdir(monthDir(id, m), { recursive: true });
-        await appendFile(path.join(monthDir(id, m), 'talk.jsonl'), lines);
+        const file = path.join(monthDir(id, m), 'talk.jsonl');
+        // 上次异常中断若留下不带换行的半截行，追加前先补一个 \n，避免第一条新消息粘在坏行尾部导致重载丢失
+        let prefix = '';
+        try {
+          const st = await stat(file);
+          if (st.size > 0) {
+            const fh = await open(file, 'r');
+            try {
+              const b = Buffer.alloc(1);
+              await fh.read(b, 0, 1, st.size - 1);
+              if (b[0] !== 0x0a) prefix = '\n';
+            } finally { await fh.close(); }
+          }
+        } catch { /* 文件还不存在 */ }
+        await appendFile(file, prefix + lines);
         // 写成了才算记过：没写成的下次接着写
         for (const [key, h] of wrote) map.set(key, h);
         return lines.split('\n').length - 1;
@@ -141,5 +161,30 @@ export function createArchive({ dir, uploadsDir = '' }) {
     }
     return out.slice(-limit);
   }
-  return { append, recent, monthOf };
+  // 搜说过的话（自己说的和 Agent 回的）：从最近的月份往前，对上 limit 句就停；回 { k, at, pre, hit, post }，hit 是对上的那几个字、前后各带一截
+  async function search(id, q, { since = 0, limit = 5, home = '' } = {}) {
+    if (home) place(id, home);
+    const want = foldText(q).replace(/\s+/g, ' ').trim(), out = [];
+    if (!want) return out;
+    // 先整月粗筛：存的是 JSON，句子里的换行、连着的空格跟搜的写法不一样，只拿最长的那一截比
+    const raw = JSON.stringify(want.split(' ').reduce((a, b) => (b.length > a.length ? b : a))).slice(1, -1);
+    const ms = (await readdir(projectDir(id)).catch(() => [])).filter(n => /^\d{4}-\d{2}$/.test(n)).sort().reverse();
+    for (const m of ms) {
+      if (out.length >= limit || (since && m < monthOf(since))) break;
+      const text = await readFile(path.join(monthDir(id, m), 'talk.jsonl'), 'utf8').catch(() => '');
+      if (!foldText(text).includes(raw)) continue;
+      const byKey = new Map();
+      for (const line of text.split('\n')) { try { const it = JSON.parse(line); if ((it.k === 'me' || it.k === 'ai') && (Number(it.at) || 0) > since) byKey.set(it.key ?? line, it); } catch { /* 空行、坏行 */ } }
+      for (const it of [...byKey.values()].sort((a, b) => (b.at || 0) - (a.at || 0))) {
+        const said = String(it.text || '').replace(/\s+/g, ' '), folded = foldText(said), at = folded.indexOf(want);
+        if (at < 0) continue;
+        // 折过以后长度变了（全角、合字）就对不准位置：只给开头一截，不标
+        const same = folded.length === said.length, from = Math.max(0, at - 18);
+        out.push({ k: it.k, at: Number(it.at) || 0, ...(same ? { pre: `${from ? '…' : ''}${said.slice(from, at)}`, hit: said.slice(at, at + want.length), post: said.slice(at + want.length, at + want.length + 70) } : { pre: said.slice(0, 90), hit: '', post: '' }) });
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+  return { append, recent, search, monthOf };
 }

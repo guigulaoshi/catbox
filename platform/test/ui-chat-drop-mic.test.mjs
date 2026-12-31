@@ -4,27 +4,11 @@
 // 3. 多附件预览芯片 #pics 间距足够，文档芯片右上角 × 不紧贴相邻缩略图左缘
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chatPageServer, openBrowser } from './_browser.mjs';
-
-const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const read = rel => readFileSync(path.join(plat, rel), 'utf8');
 
 const browser = await openBrowser();
 test.after(() => browser?.close());
 const skip = browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）';
-
-test('静态守护：拖拽虚线暖底、附件芯片间距与无麦克风中英文词条', () => {
-  const css = read('lib/agent/chat.css');
-  assert.match(css, /\.say\.drop \.box\s*\{[^}]*border-style:\s*dashed[^}]*background:\s*color-mix\(/, '.say.drop .box 应有虚线边框与浅暖底色');
-  const gapMatch = /\.say \.pics\s*\{[^}]*gap:\s*(\d+)px/.exec(css);
-  assert.ok(gapMatch && Number(gapMatch[1]) >= 12, `.say .pics 的 gap 应 >= 12px（当前：${gapMatch?.[1] ?? '未匹配'}）`);
-
-  const i18n = read('web/i18n.js');
-  assert.match(i18n, /'没找到可用的麦克风设备':\s*'No microphone found'/, 'i18n.js 应包含无麦克风英文翻译');
-});
 
 test('真实渲染：拖拽悬停样式、附件芯片间距与 NotFoundError 中英文提示', { skip }, async () => {
   const srv = await chatPageServer(async (req, res, p) => {
@@ -99,7 +83,6 @@ test('真实渲染：拖拽悬停样式、附件芯片间距与 NotFoundError �
         });
       }, errName);
       await page.click('#mic');
-      await page.waitForFunction(() => true);
       for (let i = 0; i < 20 && !dialogs.length; i++) await page.waitForTimeout(25);
       assert.deepEqual(dialogs, ['没找到可用的麦克风设备'], `${errName} 中文提示应准确`);
     }

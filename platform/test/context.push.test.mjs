@@ -90,28 +90,28 @@ test('简介里的文件视图与设计文档：普通对话只有模板+对话�
       window.open = u => { window.__popups.push({ open: u }); };
     });
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=demo`);
-    await page.waitForSelector('#design-docs .chip', { timeout: 5000 });
+    await page.waitForSelector('#design-docs .chip');
     const chips = await page.$$eval('#design-docs .chip', els => els.map(e => e.textContent));
     assert.ok(chips.some(t => t.includes('DESIGN.md')), '简介格式化视图展示设计文档');
 
     // 切到「文件」非格式化视图
     await page.click('#subtabs button[data-tab="files"]');
-    await page.waitForSelector('#file-scopes button[data-scope="template"]', { timeout: 5000 });
+    await page.waitForSelector('#file-scopes button[data-scope="template"]');
     const scopeLabels = await page.$$eval('#file-scopes button', els => els.map(e => e.textContent));
     assert.deepEqual(scopeLabels, ['模板', '对话']);
 
     // 在「模板」里进 sub 目录，再点 code.js 触发预览
     await page.click('#file-list button.frow:has-text("sub")');
-    await page.waitForSelector('#file-list button.frow:has-text("code.js")', { timeout: 5000 });
+    await page.waitForSelector('#file-list button.frow:has-text("code.js")');
     await page.click('#file-list button.frow:has-text("code.js")');
     const opened1 = await page.evaluate(() => window.__popups.at(-1)?.open || '');
     assert.match(opened1, /tabs\/file\/index\.html\?path=.*code\.js/);
 
     // 切到「对话」能进 .local 看 notes.md，看不到 token.json
     await page.click('#file-scopes button[data-scope="chat"]');
-    await page.waitForSelector('#file-list button.frow:has-text(".local")', { timeout: 5000 });
+    await page.waitForSelector('#file-list button.frow:has-text(".local")');
     await page.click('#file-list button.frow:has-text(".local")');
-    await page.waitForSelector('#file-list button.frow:has-text("notes.md")', { timeout: 5000 });
+    await page.waitForSelector('#file-list button.frow:has-text("notes.md")');
     const privNames = await page.$$eval('#file-list .fname', els => els.map(e => e.textContent));
     assert.deepEqual(privNames, ['notes.md']);
 
@@ -121,9 +121,9 @@ test('简介里的文件视图与设计文档：普通对话只有模板+对话�
     const many = await fetch(`${base}/api/files?id=demo&scope=chat&path=many`).then(r => r.json());
     assert.deepEqual([many.entries.length, many.more, many.entries[0].name, many.entries[1].name, many.entries.at(-1).name], [1000, 201, 'zdir', 'f0.txt', 'f998.txt']);
     await page.evaluate(() => document.querySelector('#file-crumbs button')?.click());
-    await page.waitForSelector('#file-list button.frow:has-text("many")', { timeout: 5000 });
+    await page.waitForSelector('#file-list button.frow:has-text("many")');
     await page.click('#file-list button.frow:has-text("many")');
-    await page.waitForSelector('#file-list .empty:has-text("还有 201 个没列出")', { timeout: 5000 });
+    await page.waitForSelector('#file-list .empty:has-text("还有 201 个没列出")');
     assert.equal(await page.$$eval('#file-list button.frow', els => els.length), 1000);
 
     // 手机上看 Markdown：没空格的长单词不撑出整页横向滚动；宽表横着滚，表头不一个字一行
@@ -142,7 +142,7 @@ test('简介里的文件视图与设计文档：普通对话只有模板+对话�
       await writeFile(toc, `# 说明\n\n[去用法](#用法-第二步)\n\n${'段落\n\n'.repeat(60)}## 用法 第二步\n\n${'后文\n\n'.repeat(60)}`);
       await phone.goto(`${base}/raw/catbox/tabs/file/index.html?path=${encodeURIComponent(toc)}`);
       await phone.click('.md a:has-text("去用法")');
-      const near = await phone.waitForFunction(() => { const t = document.getElementById('md-用法-第二步')?.getBoundingClientRect().top; return t != null && t >= -2 && t < 200; }, null, { timeout: 3000 }).then(() => true, () => false);
+      const near = await phone.waitForFunction(() => { const t = document.getElementById('md-用法-第二步')?.getBoundingClientRect().top; return t != null && t >= -2 && t < 200; }).then(() => true, () => false);
       assert.equal(near, true, '点目录滚到了那一节');
       // 各级入口的路径放不下：省掉前面，露着最后几层（分得出是哪一级）
       await phone.setViewportSize({ width: 320, height: 700 });

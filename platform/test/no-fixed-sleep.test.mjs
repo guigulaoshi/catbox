@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const WAIT = /\.waitForTimeout\(\d+\)|\bsleep\(\d+\)|setTimeout\(\(?(r|res|resolve|done|ok)\)?, ?\d+\)/;
+const WAIT = /\.waitForTimeout\(\d+\)|\bsleep\(\d+\)|setTimeout\(\(?(r|res|resolve|done|ok)\)?, ?\d+\)|new Promise\(\(?(\w+)\)? => (?:\{ ?)?setTimeout\((?:\2|\(\) => (?:\{[^}]*\b)?\2\(\)[^,]*), ?\d+\)/;
 const LOOP = /\b(for|while) \(/;
 const UNCAPPED_CATCH = /\.(?:click|waitFor|waitForSelector|waitForFunction|fill|tap)\(.*\)\.catch\(/;
 // 起了别的名字的等待也算：const X = ms => new Promise(r => setTimeout(r, ms))、function X(ms) { return new Promise(…) }、timers/promises 里引进来的、从别的测试文件引进来的
@@ -43,6 +43,11 @@ function testFiles() {
 const aliasesOf = (f, text = readFileSync(f, 'utf8')) => aliases(text, src => { const g = path.resolve(path.dirname(f), src); return existsSync(g) ? aliases(readFileSync(g, 'utf8')) : []; });
 const called = (line, names) => !LOOP.test(line) && [...names].some(n => new RegExp(`(?<![.\\w])${n}\\(`).test(line) && !new RegExp(`function ${n}\\(`).test(line));
 
+test('等待里的参数叫什么都认得出来；等条件、超时兜底的不算', () => {
+  for (const l of ['await new Promise(x => setTimeout(x, 300));', 'm => new Promise(go => setTimeout(() => { saved.push(m); go(); }, 30));', 'await new Promise(ok => setTimeout(ok, 5))']) assert.ok(fixed(l), l);
+  for (const l of ['const late = setTimeout(tick, 3000);', 'new Promise((ok, no) => { const t = setTimeout(() => no(new Error("慢")), 9000); })', 'for (; !ok;) await new Promise(x => setTimeout(x, 20));']) assert.ok(!fixed(l), l);
+});
+
 test('换了名字的等待也认得出来；写在循环里轮询条件的不算', () => {
   const names = aliases("const tick = (ms = 30) => new Promise(r => setTimeout(r, ms));\nfunction nap(ms) {\n  return new Promise(done => setTimeout(done, ms));\n}\nimport { setTimeout as rest } from 'node:timers/promises';\nimport { sleep as doze, web } from './b.mjs';", () => ['sleep']);
   assert.deepEqual([...names].sort(), ['doze', 'nap', 'rest', 'tick']);
@@ -64,6 +69,12 @@ test('测试里没有按毫秒数的等待：等条件，不等时间', () => {
   }
   assert.deepEqual(ALLOW.filter(a => scanned.has(a[0]) && !used.has(a)), [], '白名单里用不上的去掉');
   assert.equal(bad.length, 0, `改成等条件成立（waitForFunction、locator.waitFor、settle、轮询到条件成立）：\n${bad.join('\n')}`);
+});
+
+test('动态引入本机文件先转成网址：Windows 上直接拿盘符路径 import 会报错', () => {
+  const bad = [];
+  for (const f of testFiles()) { if (f === fileURLToPath(import.meta.url)) continue; readFileSync(f, 'utf8').split('\n').forEach((line, i) => { if (/\bimport\((?:path\.|`\$\{(?:here|root|plat|dir|repo|tpl)\})/.test(line)) bad.push(`${path.relative(root, f)}:${i + 1}  ${line.trim().slice(0, 140)}`); }); }
+  assert.deepEqual(bad, [], '改成 import(pathToFileURL(文件).href)');
 });
 
 test('页面里的异步条件用 untilIn 等：waitForFunction 拿到 Promise 就当成立，等于没等', () => {

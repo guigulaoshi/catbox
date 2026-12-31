@@ -80,7 +80,7 @@ const FINE = new Set([
   'tabs/dev/push-history.js 通过',
   'tabs/dev/run.js 通过',
   'tabs/dev/run.js 跳过',
-  'tabs/dev/sched.js 每{} {}:{}',
+  'tabs/dev/sched.js 每天 {}',
   'tabs/dev/sched.js 每{} {}:{}',
   'tabs/dev/sched.js 今天 {}',
   'tabs/dev/sched.js 明天 {}',

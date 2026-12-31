@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
+import { BG_STOPPED, WAKE } from '../lib/agent/go-on.mjs';
 
 const KINDS = new Set(['job', 'agent', 'wake']);
 const MAX_AGE = 24 * 3600e3;
@@ -14,7 +15,7 @@ export const genOf = token => (token ? createHash('sha1').update(String(token)).
 // 发给对话的那句
 export function resumeText(items) {
   const lines = items.map(it => (it.kind === 'wake' ? `- 定好 ${it.task || '某个时间'} 回来接着干` : `- ${it.name || '后台任务'}：${it.task || ''}`.replace(/：$/, '')));
-  return ['CatBox 刚才重启了，你挂在后台的这些跟着停了，也不会再有完成通知：', ...lines, '', '先查一下做到哪了（做完的别重做），把没做完的接着做完，再照原来的计划往下走。'].join('\n');
+  return [BG_STOPPED, ...lines, '', '先查一下做到哪了（做完的别重做），把没做完的接着做完，再照原来的计划往下走。'].join('\n');
 }
 
 // file：记录放哪；gen()：现在的对话服务是哪一个（没起来回空）；waitingAll()：{ 对话编号: [{ kind, name, task }] }；send(id, text)：发进那段对话
@@ -58,7 +59,7 @@ export function createBgResume({ file, gen, waitingAll, send, pendingWakes = nul
         if (!at || tNow - at < wakeGraceMs || tNow - at >= MAX_AGE) continue;
         if (wakes[id] === at || sent.includes(id)) continue;
         if (await busy(id).catch(() => true)) continue;
-        if (!(await send(id, '后台任务已完成，结果已送达，请查看并继续处理。').catch(() => false))) continue;
+        if (!(await send(id, WAKE).catch(() => false))) continue;
         wakes[id] = at;
         sent.push(id);
         await save({ gen: g, at: now(), chats: saved?.chats || {}, ...(Object.keys(left).length ? { owed: left, owedAt } : {}), wakes });
@@ -101,8 +102,8 @@ export const tierWatchdogText = (cur, tier = { id: 'tester', name: '模拟', fil
   `请先看 \`node platform/bin/test-log.mjs --tier ${tier.id} show\` 核对进度，立刻在同一轮调用工具接着做下一项（不要只写计划就结束回合）；如果已经做完或用户已经喊停，请运行 \`finish\` 收尾。`,
 ].join('\n');
 
-// 审核、模拟的看门狗（各类一只）：记录里有 running: true 且记了负责对话（chat），但该对话既不在干活/等确认、也没在等额度、后台也没挂任何任务，
-export function createTierWatchdog({ file, tier, busy, waiting, limited = async () => false, send, stallMs = 60e3, cooldownMs = 5 * 60e3, maxNudges = 3, now = Date.now }) {
+// 审核、模拟的看门狗（各类一只）：记录里有 running: true 且记了负责对话（chat），但该对话既不在干活/等确认、也没在等额度、没在等派出去的对话回话（replies）、后台也没挂任何任务，
+export function createTierWatchdog({ file, tier, busy, waiting, limited = async () => false, replies = async () => false, send, stallMs = 60e3, cooldownMs = 5 * 60e3, maxNudges = 3, now = Date.now }) {
   let runAt = 0, progress = '', stalledAt = 0, lastNudge = 0, nudges = 0, pending = null;
   const reset = () => { runAt = 0; progress = ''; stalledAt = 0; lastNudge = 0; nudges = 0; };
   const tick = () => (pending ||= step().finally(() => { pending = null; }));
@@ -117,7 +118,7 @@ export function createTierWatchdog({ file, tier, busy, waiting, limited = async 
       runAt = cur.at; progress = prog; stalledAt = 0; nudges = 0;
     }
     const id = cur.chat;
-    if (await busy(id).catch(() => true) || await waiting(id).catch(() => true) || await limited(id).catch(() => true)) {
+    if (await busy(id).catch(() => true) || await waiting(id).catch(() => true) || await limited(id).catch(() => true) || await replies(id).catch(() => true)) {
       stalledAt = 0;
       return false;
     }

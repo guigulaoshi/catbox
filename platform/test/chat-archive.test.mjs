@@ -179,3 +179,17 @@ test('对话档案：贴文件只拷指定 uploadsDir 或本对话目录内的�
     assert.equal(existsSync(path.join(filesDir, 'b.txt')), true, '本对话目录里的普通文件正常归档');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('talk.jsonl 末尾有不带换行的半截坏行时，追加新消息先补换行不粘连丢失', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'arch-trunc-'));
+  try {
+    const dir = path.join(root, 'archive'), at1 = Date.parse('2026-12-03T10:00:00'), at2 = at1 + 5000;
+    const file = path.join(dir, 'c1', '2026-12', 'talk.jsonl');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, `${JSON.stringify({ key: `me|${at1}`, h: 'h1', seg: 'claude:n0', agent: 'claude', k: 'me', at: at1, text: '第一句' })}\n{"k":"ai","text":"截断`);
+    const a = createArchive({ dir });
+    assert.equal(await a.append('c1', [{ k: 'me', text: '追加的新消息', at: at2 }], { agent: 'claude', native: 'n1' }), 1);
+    const items = await createArchive({ dir }).recent('c1');
+    assert.deepEqual(items.map(x => x.text), ['第一句', '追加的新消息']);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

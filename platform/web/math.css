@@ -1,0 +1,5 @@
+/* 正文里的公式（web/math.js 用到时才载入）：独立一行的公式太宽时自己横着滚，不撑破页面 */
+.math { color: inherit; }
+.math.block { display: block; margin: .6em 0; padding: 2px 0; overflow-x: auto; overflow-y: hidden; }
+.math.block .katex-display { margin: 0; }
+.math[data-raw] { font-family: ui-monospace, Menlo, monospace; font-size: .92em; white-space: pre-wrap; overflow-wrap: anywhere; }

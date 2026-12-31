@@ -24,7 +24,7 @@ import java.util.List;
 // 上传的前台服务：切到后台、锁屏照样传完；通知栏画进度，能整批取消。没活干了自己停。
 public final class UploadService extends Service implements Uploads.Listener {
   private static final String CH = "uploads";
-  private static final int ID = 31, ID_END = 32;
+  private static final int ID = 31, ID_END = 32, ID_BAD = 35;
   private final Object wakeUp = new Object();
   private Thread worker;
   private volatile boolean stopped;
@@ -54,6 +54,7 @@ public final class UploadService extends Service implements Uploads.Listener {
 
   @Override public void onCreate() {
     super.onCreate();
+    LocalMedia.get(this);
     uploads = Uploads.get(this);
     NotificationChannel ch = new NotificationChannel(CH, Saver.t("上传", "Uploads"), NotificationManager.IMPORTANCE_LOW);
     getSystemService(NotificationManager.class).createNotificationChannel(ch);
@@ -148,6 +149,9 @@ public final class UploadService extends Service implements Uploads.Listener {
     return b.build();
   }
 
+  // 回到猫窝：「传完了」那条没用了，收掉；没传上的留着，等人看
+  static void seen(Context c) { c.getSystemService(NotificationManager.class).cancel(ID_END); }
+
   // 不在屏幕上时传完了、传不上：留一条通知
   private void summary() {
     if (Notify.visible) return;
@@ -158,8 +162,8 @@ public final class UploadService extends Service implements Uploads.Listener {
       if (t.state.equals("failed")) bad++;
     }
     if (ok + bad == 0) return;
-    String title = bad == 0 ? Saver.t("上传完成（" + ok + " 个）", "Upload finished (" + ok + ")") : Saver.t(bad + " 个文件没传上", bad + " file(s) failed to upload");
-    getSystemService(NotificationManager.class).notify(ID_END, new Notification.Builder(this, CH)
+    String title = bad == 0 ? Saver.t(ok + " 个文件已传到电脑", ok + (ok == 1 ? " file" : " files") + " sent to your computer") : Saver.t(bad + " 个文件没传上", bad + " file(s) failed to upload");
+    getSystemService(NotificationManager.class).notify(bad == 0 ? ID_END : ID_BAD, new Notification.Builder(this, CH)
       .setSmallIcon(R.drawable.ic_notify).setColor(0xFFF5B92E).setContentTitle(title).setAutoCancel(true).setContentIntent(openApp()).build());
   }
 

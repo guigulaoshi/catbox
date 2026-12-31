@@ -27,10 +27,81 @@ export const isPushTest = f => f.endsWith('.push.test.mjs');
 // top 是仓库根，rel 是目录相对它的路径；回相对仓库根的路径，指纹、改动补丁、要不要跑测试都用这一份
 export const PLATFORM_COVER = ['platform', 'skills', 'AGENTS.md', 'DESIGN.md', '.githooks'];
 export const coverOf = (top, rel) => (rel === 'platform' ? PLATFORM_COVER.filter(p => existsSync(path.join(top, p))) : [rel || '.']);
-// 平台里逐个查模板代码和说明的几份测试：只改了模板的合回前也跑（几秒），不等到下次有人改平台才发现
-export const TEMPLATE_GUARDS = ['cards', 'loading-one', 'no-fixed-sleep', 'portable', 'private-data', 'project-skills', 'python-utf8', 'repo-rules', 'review-rules-guards', 'safe-area', 'test-export'].map(n => `test/${n}.test.mjs`);
+// 平台里查模板、直接读或跑模板里文件的几份测试：只改了模板的合回前也跑（几秒），不等到下次有人改平台才发现
+export const TEMPLATE_GUARDS = ['agent-ask-env', 'cards', 'compat', 'convert-schedule', 'dead-imports', 'empty-states', 'export-oss', 'live-clips', 'loading-one', 'login-env', 'no-fixed-sleep', 'os', 'oss-icon', 'portable', 'preview-bench-args', 'private-data', 'project-skills', 'python-utf8', 'release-ci', 'repo-rules', 'review-rules-guards', 'runs', 'safe-area', 'svc-ports', 'template-check', 'template-deps', 'template-ports', 'template-ui-first', 'template-words', 'test-export', 'trip-open-ui-root', 'vendor'].map(n => `test/${n}.test.mjs`);
 export { chatServerFiles } from '../lib/restart-scope.mjs';
 export const platformTouched = files => files.some(f => PLATFORM_COVER.some(p => f === p || f.startsWith(`${p}/`)));
+
+// 一个模板的代码和测试引到模板目录外面的哪些地方（相对仓库根）：别的模板、技能算整个目录，平台的算到引的那个文件或目录。
+// 引到平台的脚本顺着它的 import 一路算进来；测试命令里点名的脚本也算。模板自己没改、引的这些改了，也要重测
+export function templateDeps(from, name) {
+  const root = path.resolve(from);
+  const base = path.join(root, 'templates', name), out = new Set(), plat = path.join(root, 'platform');
+  const follow = file => {
+    const rel = path.relative(root, file).split(path.sep).join('/');
+    if (out.has(rel)) return;
+    out.add(rel);
+    if (!/\.(mjs|cjs|js)$/.test(file)) return;
+    for (const [, ref] of readFileSync(file, 'utf8').matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.\.?\/[\w@./-]+)['"]/g)) { const at = path.resolve(path.dirname(file), ref); if (at.startsWith(plat + path.sep) && existsSync(at)) follow(at); }
+  };
+  const walk = dir => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (['node_modules', '.git', '.catbox', '.local'].includes(e.name)) continue;
+      const file = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(file); continue; }
+      if (!/\.(mjs|cjs|js)$/.test(e.name)) continue;
+      for (const [, ref] of readFileSync(file, 'utf8').matchAll(/['"`]((?:\.\.\/)+[\w@./-]+)/g)) {
+        const at = path.resolve(dir, ref), rel = path.relative(root, at).split(path.sep);
+        if (rel[0] === '..' || rel.length < 2 || !['platform', 'skills', 'templates'].includes(rel[0]) || (rel[0] === 'templates' && rel[1] === name) || !existsSync(at)) continue;
+        if (rel[0] === 'platform') follow(at); else out.add(rel.slice(0, 2).join('/'));
+      }
+      // path.join(…, '..', 'media', …) 这种拼出来的
+      for (const [, other] of readFileSync(file, 'utf8').matchAll(/'\.\.', '([\w-]+)'/g)) if (other !== name && existsSync(path.join(root, 'templates', other, 'template.json'))) out.add(`templates/${other}`);
+    }
+  };
+  const conf = readJsonSync(path.join(base, 'template.json'), {});
+  for (const other of conf?.requiresTemplates || []) out.add(`templates/${other}`);
+  const cwd = String(conf?.test?.cwd || '{template}').replace('{template}', base);
+  for (const [, ref] of `${conf?.test?.command || ''} ${conf?.test?.push || ''}`.matchAll(/(?:^|\s)((?:\.\.\/)+[\w@./-]+)/g)) { const at = path.resolve(cwd, ref); if (at.startsWith(plat + path.sep) && existsSync(at)) follow(at); }
+  try { walk(base); } catch { /* 没有这个模板 */ }
+  return [...out].sort();
+}
+
+// 共享技能自己的测试（相对仓库根）：skills/<名>/test.mjs 和 skills/<名>/test/ 下的 *.test.mjs
+export function skillTests(root) {
+  const out = [], base = path.join(root, 'skills'), list = d => { try { return readdirSync(d).sort(); } catch { return []; } };
+  for (const id of list(base)) {
+    if (existsSync(path.join(base, id, 'test.mjs'))) out.push(`skills/${id}/test.mjs`);
+    for (const f of list(path.join(base, id, 'test'))) if (f.endsWith('.test.mjs')) out.push(`skills/${id}/test/${f}`);
+  }
+  return out;
+}
+
+// 测试输出里没过的是哪几条、为什么：[{ name, at, why }]。认两种：node --test 末尾的 failing tests，Windows 实机的「挂了：」和「── 名字」
+export function failuresOf(text = '') {
+  const lines = String(text).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/), out = new Map();
+  const add = (name, at, why) => { name = name.trim(); const had = out.get(name); if (!had || (!had.why && why)) out.set(name, { name, at: at || had?.at || '', why: why || '' }); };
+  const cut = list => list.map(l => l.trim()).filter(l => l && !/^(?:at |---$|\.\.\.$|duration_ms:|type:|stack:|generatedMessage:|code:|operator:|diff:)/.test(l)).slice(0, 6).join('\n').slice(0, 600);
+  for (let i = 0; i < lines.length; i++) {
+    const at = /^test at (.+?):(\d+):\d+$/.exec(lines[i]);
+    const hit = at && /^✖ (.+?)(?: \([\d.]+(?:ms|s)\))?$/.exec(lines[i + 1] || '');
+    if (hit) { let k = i + 2; while (k < lines.length && /^\s+\S|^$/.test(lines[k]) && !/^test at /.test(lines[k]) && k < i + 40) k++; add(hit[1], `${at[1]}:${at[2]}`, cut(lines.slice(i + 2, k))); i = k - 1; continue; }
+    const far = /^\s*挂了：(.+)$/.exec(lines[i]);
+    if (far) { add(far[1], '', ''); continue; }
+    const block = /^\s{2,}── (.+)$/.exec(lines[i]);
+    if (block && out.has(block[1].trim())) { let k = i + 1; while (k < lines.length && !/^\s{2,}(?:── |# Subtest)/.test(lines[k]) && k < i + 30) k++; add(block[1], (/location: '(.+?):\d+'/.exec(lines.slice(i, k).join('\n')) || [])[1], cut(lines.slice(i + 1, k))); }
+  }
+  return [...out.values()];
+}
+// 跳过的几条和原因：[{ name, why }]
+export const skipsOf = (text = '') => [...String(text).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').matchAll(/^\s*﹣ (.+?) \([\d.]+(?:ms|s)\)(?: # (.+))?$/gm)].map(([, name, why = '']) => ({ name, why: why.trim() }));
+
+// 这一步对着同样的代码（stamp）以前过了没有：整档没过、只跑了这一步的那次也算，修好一处不用把别的重跑一遍
+// 回 { flaky }：同一份代码也有没过的一次，就是时过时不过，算过、但要说出来去查
+export function passedStep(runs, id, stamp) {
+  const same = stamp ? (runs || []).flatMap(r => r.steps || []).filter(s => s.id === id && s.stamp === stamp && !s.skipped) : [];
+  return same.some(s => s.ok) ? { flaky: same.some(s => !s.ok) } : null;
+}
 
 // 一批步骤跑完：各多少、算不算过、退出码（跳过的不算没过）
 export function tally(results) {
@@ -185,6 +256,84 @@ export function changedLines(dir) {
 const overlap = (a, b) => a === true || b === true || a.some(([x, y]) => b.some(([p, q]) => x <= q && p <= y));
 export function affectedPushTests(pushFiles, changed, touch = {}, platRel = 'platform') {
   return pushFiles.filter(f => changed[`${platRel}/test/${f}`] || Object.entries(touch[f] || {}).some(([src, lines]) => changed[src] && overlap(changed[src], lines)));
+}
+
+// 从 git diff -U0 里提取被删掉/改掉的界面文字（同一文件的 + 行里已不再出现的）：用来找出还认旧文字的推送档测试
+const isUiLiteral = s => {
+  const t = String(s || '').trim();
+  if (t.length < 3 || t.length > 100) return false;
+  if (/:\/\/|\.\.\/|\.\/|\$\{|\n/.test(t)) return false;
+  if (/[\u4e00-\u9fff]{2,}/.test(t)) return true;
+  return /^[A-Za-z][A-Za-z0-9 ,.!?'’()-]{5,}$/.test(t) && /[A-Za-z]\s+[A-Za-z]/.test(t);
+};
+const pickLiterals = line => {
+  const out = [];
+  for (const m of line.matchAll(/'([^'\\\r\n]{2,120})'|"([^"\\\r\n]{2,120})"|`([^`\\\r\n${}]{2,120})`|>([^<>\r\n]{2,120})</g)) {
+    const raw = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').trim();
+    if (isUiLiteral(raw)) out.push(raw);
+  }
+  return out;
+};
+export function extractRemovedLiterals(diffText = '') {
+  const out = new Set();
+  let skip = true, minus = new Set(), plus = new Set();
+  const flush = () => {
+    for (const s of minus) if (!plus.has(s)) out.add(s);
+    minus = new Set(); plus = new Set();
+  };
+  for (const line of String(diffText).split(/\r?\n/)) {
+    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (m) {
+      flush();
+      const f = m[1];
+      skip = !/\.(m?js|cjs|html)$/.test(f) || /(^|\/)(test|tests|__tests__)\//.test(f) || /\.test\.m?js$/.test(f);
+      continue;
+    }
+    if (skip) continue;
+    if (line.startsWith('-') && !line.startsWith('--- ')) for (const s of pickLiterals(line.slice(1))) minus.add(s);
+    else if (line.startsWith('+') && !line.startsWith('+++ ')) for (const s of pickLiterals(line.slice(1))) plus.add(s);
+  }
+  flush();
+  return [...out];
+}
+export function removedUiTexts(dir, baseRef = '') {
+  const git = (...a) => { try { return execFileSync('git', ['-C', dir, '-c', 'core.quotePath=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 }); } catch { return ''; } };
+  if (!git('rev-parse', '--show-toplevel').trim()) return [];
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD').trim();
+  const base = baseRef || (branch && branch !== 'main' ? git('merge-base', 'HEAD', 'main').trim() : '') || 'HEAD';
+  return extractRemovedLiterals(git('diff', '-U0', '--no-color', '--no-ext-diff', base));
+}
+export function staleTextTests(testFiles, readText, texts = []) {
+  if (!texts.length) return [];
+  return testFiles.filter(f => {
+    const src = readText(f);
+    return !!src && texts.some(t => src.includes(t));
+  });
+}
+
+// 本次分支新增或改过的测试文件（排除辅助脚本和删掉的）：合回前并发多跑几遍，提前抓出先后和偶发问题
+export function changedTestFiles(root, touched = []) {
+  const out = [];
+  const tpls = templateTests(root);
+  for (const f of touched) {
+    if (!existsSync(path.join(root, f))) continue;
+    if (/^platform\/test\/[^/]+\.test\.mjs$/.test(f) && !path.basename(f).startsWith('_')) {
+      out.push({ area: 'platform', file: f });
+      continue;
+    }
+    if (/^skills\/[^/]+\/(?:test\.mjs|test\/[^/]+\.test\.mjs)$/.test(f)) {
+      out.push({ area: 'skill', file: f });
+      continue;
+    }
+    const tm = /^templates\/([^/]+)\//.exec(f);
+    const t = tm && tpls.find(x => x.template === tm[1]);
+    // 名字不带 .test 的（整个模板就一个 test.mjs）：命令里点了名的也算
+    const named = t && t.command.split(/\s+/).includes(path.relative(t.cwd, path.join(root, f)).split(path.sep).join('/'));
+    if (t && (named || /\.test\.m?js$/.test(f)) && !/(^|\/)node_modules\//.test(f) && !path.basename(f).startsWith('_')) {
+      out.push({ area: 'template', template: t.template, name: t.name, file: f });
+    }
+  }
+  return out;
 }
 export const readTouch = home => readJsonSync(path.join(home, 'test-touch.json'), {}).files || {};
 export function saveTouch(home, files) {

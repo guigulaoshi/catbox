@@ -37,7 +37,9 @@ const BOOL_FLAGS = new Set(['--json', '--verbose', '--skip-git-repo-check', '--f
 const RUN_FRESH_MS = 10 * 60e3;
 const cut = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 // 给人看的命令：程序和脚本只留文件名，长路径不占地方、认得出是哪个脚本
-const shortCmd = cmd => String(cmd).replace(/"([^"]*[\\/])([^"\\/]+)"|(?<=^|\s)(?:~|[A-Za-z]:|\.{1,2})?[\\/](?:[^\s"'\\/]+[\\/])+(?=[^\s"'\\/])/g, (m, dir, base) => (base !== undefined ? base : ''));
+// Claude 的命令外面包着一层 shell（source 快照 && eval '真正的命令' …）：只看里面那句
+const unwrap = cmd => { const m = /\beval '((?:[^']|'\\'')*)'/.exec(cmd) || /\beval "((?:[^"\\]|\\.)*)"/.exec(cmd); return m ? m[1].replaceAll("'\\''", "'") : cmd; };
+const shortCmd = cmd => unwrap(String(cmd)).replace(/"([^"]*[\\/])([^"\\/]+)"|(?<=^|\s)(?:~|[A-Za-z]:|\.{1,2})?[\\/](?:[^\s"'\\/]+[\\/])+(?=[^\s"'\\/])/g, (m, dir, base) => (base !== undefined ? base : ''));
 const encodeDir = d => d.replace(/[^A-Za-z0-9]/g, '-');
 // ps 的 etime：[[dd-]hh:]mm:ss → 毫秒
 const etimeMs = e => { const [d, rest] = e.includes('-') ? e.split('-') : ['0', e]; return (rest.split(':').map(Number).reduce((s, x) => s * 60 + x, 0) + Number(d) * 86400) * 1000; };
@@ -188,7 +190,8 @@ export function createCluster({ tree, selfDir, mcpServers = createMcpServers(), 
   const real = p => realpath(p).catch(() => path.resolve(p));
   const followed = new Map();
 
-  async function processes(byDir) {
+  // turnAt：正在说话的对话这一轮从什么时候开始的（编号 → 时刻）
+  async function processes(byDir, turnAt = new Map()) {
     const rows = (await (ps || processTable)()).split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(l)).filter(Boolean)
       .map(m => ({ pid: +m[1], ppid: +m[2], etime: m[3], cmd: m[4] }));
     const server = rows.find(r => r.cmd.includes(chatServer));
@@ -227,6 +230,8 @@ export function createCluster({ tree, selfDir, mcpServers = createMcpServers(), 
         if (isAgentCmd(k.cmd) || aux(k.cmd)) continue;
         const dur = etimeMs(k.etime);
         if (dur < 5000) continue;
+        // 这一轮里才起的是它正等着跑完的前台命令，不是挂在后台的（算进去的话，重启后会叫它把跑完的命令再跑一遍）
+        if (turnAt.has(t) && now() - dur >= turnAt.get(t) - 2000) continue;
         const isBareShell = /^(?:-\S*|(?:\/usr\/bin\/|\/bin\/)?(?:zsh|bash|sh))$/.test(k.cmd.trim());
         if (isBareShell && !(kids.get(k.pid)?.length)) continue;
         bgProcs.push({ id: `pj${k.pid}`, kind: 'job', parent: t, talk: t, name: '后台命令', task: cut(shortCmd(k.cmd), 60), phase: 'run', at: now() - dur });
@@ -364,10 +369,9 @@ export function createCluster({ tree, selfDir, mcpServers = createMcpServers(), 
     const nodes = scope === 'catbox' ? all : all.filter(n => n.id === scope || n.id.startsWith(`${scope}.`));
     const byDir = new Map();
     for (const n of nodes) if (n.dir) byDir.set(await real(n.dir), n.id);
-    const [got, listed] = await Promise.all([
-      rowsOf ? null : processes(byDir),
-      sessions ? sessions().catch(() => null) : [],
-    ]);
+    const listed = sessions ? await sessions().catch(() => null) : [];
+    const turnAt = new Map((listed || []).filter(s => s.phase === 'run' || s.phase === 'ask').map(s => [s.id, Number(s.runAt) || 0]));
+    const got = rowsOf ? null : await processes(byDir, turnAt);
     const procRes = got || reported(listed, nodes), liveSessions = listed || [];
     const { agents: procs, live, alive, bgProcs = [], cmdsByTalk = new Map() } = procRes;
     const [subs, claudeJobs, agyItems] = await Promise.all([subagents(nodes, live), jobs(live, nodes), agyJobs(liveSessions, nodes, alive, cmdsByTalk)]);

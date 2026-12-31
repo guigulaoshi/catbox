@@ -16,6 +16,7 @@
 // 发版说明：export 整轮全过后，给每个有改动的仓库写 runtime/release/notes/<仓库>.src.md（上次发版到这次之间改到它的私有提交说明）；
 // Agent 照它写给用户看的 <仓库>.md（中英文：新功能、修好的问题、升级要注意的，不带内部细节），publish 时列出来给人确认、过私人词，发到 Release 上。没写的仓库不推
 // 导出克隆缺了就从 GitHub 克隆（origin 照别的克隆的 owner 推）；克隆里的提交身份用 GitHub noreply。
+import '../lib/help.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { linkDirSync } from '../lib/os.mjs';

@@ -17,7 +17,7 @@
 
 **方式一：直接下载桌面发行版（免装 Node / Git）**
 
-到 [GitHub Releases](https://github.com/guigulaoshi/catbox/releases) 下载对应安装包：
+先在电脑上装好并登录至少一个命令行 Agent（Claude Code、Codex 或 Antigravity CLI），猫窝靠它干活；再到 [GitHub Releases](https://github.com/guigulaoshi/catbox/releases) 下载对应安装包：
 
 - **macOS（Apple Silicon）**：下载 `CatBox-macOS-arm64.dmg`，把 `CatBox.app` 拖进「应用程序」。因安装包未经 Apple 公证，首次打开请右键 `CatBox.app` › **打开**（或在终端执行 `xattr -cr /Applications/CatBox.app`）。
 - **Windows（x64 便携版）**：下载 `CatBox-Windows-x64.zip`，解压到任意目录后双击 `CatBox.exe`（无需管理员权限）。首次打开如遇 SmartScreen 拦截，点 **更多信息 › 仍要运行**。

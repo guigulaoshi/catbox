@@ -160,17 +160,17 @@ test('手机断网期间右侧同源页面加载失败，恢复在线并切横�
       await page.waitForFunction(want => document.body.dataset.pane === want, p);
     }
 
-    await page.waitForFunction(() => {
+    const handle = await page.waitForFunction(() => {
       const f = document.querySelector('#views .view.settings:not([data-off]) .setbody iframe:not([data-off])');
-      if (!f || f.dataset.broken === '1') return false;
-      try { return (f.contentDocument?.body?.innerText || '').trim().length > 0; } catch { return false; }
+      if (!f || f.dataset.broken === '1') return null;
+      try {
+        const text = (f.contentDocument?.body?.innerText || '').trim();
+        if (!text.includes('进行中') && !text.includes('待办')) return null;
+        const r = f.getBoundingClientRect();
+        return { w: Math.round(r.width), h: Math.round(r.height), text };
+      } catch { return null; }
     }, null, { timeout: 10000 });
-
-    const got = await page.evaluate(() => {
-      const f = document.querySelector('#views .view.settings:not([data-off]) .setbody iframe:not([data-off])');
-      const r = f.getBoundingClientRect();
-      return { w: Math.round(r.width), h: Math.round(r.height), text: (f.contentDocument?.body?.innerText || '').trim() };
-    });
+    const got = await handle.jsonValue();
     assert.ok(got.w > 700 && got.h > 150, `横屏内容区尺寸正常：${JSON.stringify(got)}`);
     assert.ok(got.text.includes('进行中') || got.text.includes('待办'), `任务页正文已恢复渲染：${got.text.slice(0, 80)}`);
   } finally {
@@ -178,4 +178,27 @@ test('手机断网期间右侧同源页面加载失败，恢复在线并切横�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('iPad 从竖屏（768×1024）旋回横屏（1024×768）后对话页清掉残留内联高度，输入框仍在可视区内', ui, async () => {
+  const srv = await chatPageServer((req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); return void res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`${srv.base}/term/chat?id=ipad-rot&lang=zh`);
+    await page.waitForSelector('#say');
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.waitForFunction(() => document.documentElement.hasAttribute('data-phone'));
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-phone'));
+    const box = await page.evaluate(() => {
+      const r = document.getElementById('say').getBoundingClientRect();
+      return { bodyH: document.body.style.height, innerH: window.innerHeight, top: Math.round(r.top), bottom: Math.round(r.bottom) };
+    });
+    assert.equal(box.bodyH, '', '旋回横屏后不应残留内联 body.style.height');
+    assert.ok(box.top >= 0 && box.bottom <= box.innerH + 1, `输入框应在横屏可视区内：${JSON.stringify(box)}`);
+  } finally { await ctx.close(); srv.server.closeAllConnections?.(); srv.server.close(); }
 });

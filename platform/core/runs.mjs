@@ -3,7 +3,7 @@
 // 什么时候收：起它的对话闲了 idle 分钟（默认 15，0 = 不按闲收）、那段对话或项目没了、工作目录没了；进程自己退了就划掉。
 // 兜底清扫（主服务每分钟一次）：没登记、父进程已是 1（被甩到后台的）、工作目录或脚本落在 CatBox 根目录或临时目录下的，算「没人认领」：
 //   脚本已经不在了、工作目录或命令里指着的目录在工作树 / 临时目录下且已经不在了、起它的 Agent 已经没了（Agent 包在命令外面的那层 shell 成了孤儿，连同一进程组）→ 直接收；无头模拟器（-no-window，不管父进程）没人认领、又没有对话在忙满 3 分钟 → 收；
-//   其余列在猫窝「开发 › 后台」，用户点了才停。平台自己管的服务（procs.json 里的、项目声明的端口上在听的）、主服务、对话服务，
+//   其余列在猫窝「开发 › 进行中」，用户点了才停。平台自己管的服务（procs.json 里的、项目声明的端口上在听的）、主服务、对话服务，
 //   以及大家共用的常驻工具（adb 服务、ollama）不算。
 import { closeSync, existsSync, realpathSync } from 'node:fs';
 import { mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -12,13 +12,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
-import { alive as aliveDefault, ancestors, badExit, cwdMap, descendants, etimeMs as etimeOs, listeners as listenersDefault, processRows, shellArgv, spawnCommand, startedAt, systemProgram, withExitCode, withPath, openLog } from '../lib/os.mjs';
+import { alive as aliveDefault, ancestors, badExit, cwdMap, descendants, etimeMs as etimeOs, listeners as listenersDefault, processRows, shellArgv, spawnCommand, startedAt, systemProgram, utf8Shell, withExitCode, withPath, openLog } from '../lib/os.mjs';
 import { strayNetPath } from '../lib/portable.mjs';
 import { sameProc } from './proc-id.mjs';
 import { findChat, sameChat } from './same-chat.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-export const EMULATOR = /(?:^|\/)(?:qemu-system-\S+|emulator)\s.*-no-window\b/;
+// 只认程序本身是模拟器的：命令里提到模拟器的 shell、脚本不是（用户目录名可以带空格）
+export const EMULATOR = /^"?(?:\/(?:Users|home)\/[^/]+)?(?:\/[^\s/]+)*\/?(?:qemu-system-\S+|emulator)"?\s.*-no-window\b/;
 const RUN_EXIT = fileURLToPath(new URL('../bin/run-exit.mjs', import.meta.url));
 const SCRIPT = /\.(?:mjs|cjs|js|ts|py|sh)$/;
 // 共用的常驻工具：谁起的都不算没人认领（收了会断掉手机连接、本地模型）
@@ -37,7 +38,7 @@ export const etimeMs = s => Math.max(0, etimeOs(s));
 // 给 [{ pid, cmd, cwd, mb, since, kind: 'gone' | 'emulator' | 'stray', family: [进程号…] }]
 // soft 是「目录没了就能直接收」的那几处（工作树、临时目录），默认就是 roots
 // servers：别的 CatBox（正式版、试用版、测试另起的一套）的主服务和对话服务算不算。退出收工（bin/down.mjs）要全收，算；
-// 「后台」页和每分钟的清扫不算：列出来一点就把那一套停了
+// 「进行中」页和每分钟的清扫不算：列出来一点就把那一套停了
 export function findOrphans({ rows, claimed, cwd, roots, soft = roots, exists = existsSync, uid = process.getuid?.() ?? -1, servers = true }) {
   const byPid = new Map(rows.map(r => [r.pid, r]));
   const family = pid => descendants(rows, pid);
@@ -99,7 +100,7 @@ async function killDefault(pids, alive) {
 export function createRuns({
   home, tree, rootDir, busy = async () => new Set(), ownPorts = [], shell = shellArgv(), now = Date.now, onChange = null,
   rows = processRows, cwds = cwdMap, listeners = listenersDefault, alive = aliveDefault, kill = pids => killDefault(pids, alive), exists = existsSync, born = startedAt,
-  alerts = null, quickExitMs = QUICK_EXIT_MS,
+  alerts = null, quickExitMs = QUICK_EXIT_MS, sweepEmulators = true,   // sweepEmulators：另起的实例不收模拟器，它不知道别的那本账上谁登记过
 }) {
   const book = path.join(home, 'runs.json'), logs = path.join(home, 'logs');
   const temps = [tmpdir(), realTmp(), '/tmp', '/private/tmp', '/private/var/folders'].map(p => path.resolve(p));
@@ -119,7 +120,9 @@ export function createRuns({
   const mine = new Set();
   const crashed = (r, code) => alerts?.report({ to: r.from || 'catbox', title: `后台进程「${r.name}」出错退出`, text: [
     `⚠️【后台进程「${r.name}」自己出错退出了（退出码 ${code}）】`, `日志：${logOf(r.id)}`, `命令（在 ${r.cwd} 里跑）：${r.command}`].join('\n'),
-    ask: '平台发来的：这是这段对话用 catbox-run 起的后台进程。看日志查清为什么退出；还需要它就修好再起，不需要了就回一句说明，第一行以 ⚠️ 开头。' }).catch(() => {});
+    ask: '平台发来的：这是这段对话用 catbox-run 起的后台进程。看日志查清为什么退出；还需要它就修好再起，不需要了就回一句说明，第一行以 ⚠️ 开头。',
+    en: { title: `Background process "${r.name}" exited with an error`, text: [`⚠️ [Background process "${r.name}" exited on its own with an error (exit code ${code})]`, `Log: ${logOf(r.id)}`, `Command (in ${r.cwd}): ${r.command}`].join('\n'),
+      ask: 'Sent by CatBox: this is a background process this chat started with catbox-run. Check the log to find out why it exited; if you still need it, fix it and start it again, otherwise reply with one line saying so. Start the first line with ⚠️.' } }).catch(() => {});
   // 登记的进程号还是不是当初那个（进程号会被系统复用）：不是的不收、只划掉；登记时间用真钟（reg），以前的登记看 at
   const same = r => sameProc({ pid: r.pid, at: r.reg || r.at }, { alive, startedAt: born });
   // 登记的端口上在听的，哪些还是这一条起的：登记的进程活着就都算；它没了，只认之前见过的，或跟它前后脚（一分钟内）起来的。
@@ -156,7 +159,7 @@ export function createRuns({
     const fd = openLog(logOf(id));
     const observed = typeof onExit === 'function';
     // keepExit：退出码另写进文件，主服务重启后照样问得到（result）
-    const line = observed && Array.isArray(argv) ? argv : keepExit || observed ? [...shell, command] : [shell[0], ...withExitCode(shell, command)];
+    const line = observed && Array.isArray(argv) ? argv : keepExit || observed ? [...shell, utf8Shell(shell, command)] : [shell[0], ...withExitCode(shell, command)];
     const [bin, ...args] = keepExit ? [process.execPath, RUN_EXIT, exitOf(id), ...line] : line;
     let child;
     try {
@@ -179,7 +182,7 @@ export function createRuns({
       if (!observed) mine.delete(id);
       changed();
       if (!observed && !keepExit) void rm(exitOf(id), { force: true }).catch(() => {});
-      if (observed || stopping.delete(id) || !(code > 0) || !alerts || now() - bornAt < quickExitMs) return;
+      if (observed || stopping.delete(id) || !badExit(code) || !alerts || now() - bornAt < quickExitMs) return;   // 起它的人自己按进程号收的（143 这类）不算出错
       void crashed({ id, name: String(name || command.slice(0, 40)), from: String(from), command, cwd: cwd || process.cwd() }, code);
     });
     const runs = await readJson(book, {}), uid = await uidOf(String(from));
@@ -298,7 +301,7 @@ export function createRuns({
     const found = await orphans(), seenNow = new Set();
     for (const o of found) {
       if (o.kind === 'gone') { console.log(`收了没人认领的进程 ${o.pid}（目录或脚本已经没了）：${o.cmd.slice(0, 120)}`); await kill([o.pid, ...o.family]); dirty = true; continue; }
-      if (o.kind !== 'emulator') continue;
+      if (o.kind !== 'emulator' || !sweepEmulators) continue;
       seenNow.add(o.pid);
       if (busyNow.size) { emuSeen.set(o.pid, now()); continue; }
       if (!emuSeen.has(o.pid)) emuSeen.set(o.pid, now());

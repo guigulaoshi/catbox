@@ -3,6 +3,7 @@
 #   scripts/staging.sh [--copy <对话编号>] [--real-agent] [--keep]   重新起一套，打出网址
 #   scripts/staging.sh shell    再起一个连试用版的 Mac 外壳（默认无头；要看得见窗口加 CATBOX_HEADLESS=0）
 #   scripts/staging.sh stop     停掉试用版，连同外壳
+[[ " $* " == *" --help "* || " $* " == *" -h "* ]] && { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0; }
 set -u
 here="${0:A:h:h}"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"

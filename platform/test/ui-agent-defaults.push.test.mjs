@@ -84,6 +84,7 @@ test('一段对话换模型不影响别的对话：切换厂商时带的是这�
     const betaModel = await fetch(`${base}/api/chat/model?id=beta`).then(r => r.json());
     assert.deepEqual([betaModel.agent, betaModel.model, betaModel.effort], ['claude', 'sonnet', 'low']);
     assert.deepEqual([betaModel.tunes.codex.model, betaModel.tunes.codex.effort], ['model-one', 'low'], '别的对话换过的不带过来');
+    await box.switcher.settled('alpha');
     assert.deepEqual((await box.talks.ownTunes('alpha')).codex, { model: 'model-two', effort: 'xhigh' });
 
     await options(beta, 0).getByText('Codex', { exact: true }).click();
@@ -146,8 +147,8 @@ test('换模型：配置还没读到就选也照样换；晚到的旧回应不�
   get = route => route.fulfill({ status: 503, body: '{}' });
   await page.reload();
   await pick('Opus');
-  assert.equal(await now(), 'opus');
-  await page.waitForFunction(() => { const f = [...document.querySelectorAll('#talks iframe')].find(x => x.src.includes('id=alpha')); const d = f.contentDocument; return d.getElementById('switching').hidden && !d.getElementById('model-btn').disabled; });
+  await box.switcher.settled('alpha'); assert.equal(await now(), 'opus');
+  await page.waitForFunction(() => { const f = [...document.querySelectorAll('#talks iframe')].find(x => x.src.includes('id=alpha')); const d = f.contentDocument; return /换好了/.test(d.getElementById('switching').textContent) && !d.getElementById('model-btn').disabled; });
 
   // 旧的一次读卡着，换完再放它回来：不盖
   get = null;
@@ -162,6 +163,17 @@ test('换模型：配置还没读到就选也照样换；晚到的旧回应不�
   old.resolve(); await back.promise;
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.match(await button.innerText(), /Sonnet/);
+
+  // 换成功只要一个来回：后面那几个补数据的接口一直没回，也照样说换好了、放开按钮
+  const slow = Promise.withResolvers(), hold = async route => { await slow.promise; await route.continue().catch(() => {}); };
+  get = hold;
+  for (const p of ['/api/chat/image', '/api/skills/slash']) await page.route(u => u.pathname === p, hold);
+  await pick('Opus');
+  await button.filter({ hasText: 'Opus' }).waitFor();
+  await frame.locator('#switching').filter({ hasText: '下一句起用 Opus' }).waitFor();
+  assert.equal(await button.isDisabled(), false);
+  get = null; slow.resolve();
+  await box.switcher.settled('alpha'); await pick('Sonnet'); await button.filter({ hasText: 'Sonnet' }).waitFor();
 
   // 服务端不收：说原因，回到原来的
   refuse = '没有这个模型';

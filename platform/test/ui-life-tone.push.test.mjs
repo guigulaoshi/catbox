@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openBrowser } from './_browser.mjs';
 
 const tpl = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../templates/life/tasks');
@@ -15,7 +15,7 @@ test('生活「任务」页收外壳发来的皮肤深浅', async t => {
   const browser = await openBrowser();
   if (!browser) return t.skip('没装 Playwright');
   const dir = await mkdtemp(path.join(tmpdir(), 'lifetone-'));
-  const { createSecretaryServer } = await import(path.join(tpl, 'server.mjs'));
+  const { createSecretaryServer } = await import(pathToFileURL(path.join(tpl, 'server.mjs')).href);
   const server = createSecretaryServer({ projectDir: dir, catboxUrl: 'http://127.0.0.1:9' });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;

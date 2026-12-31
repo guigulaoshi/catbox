@@ -4,6 +4,7 @@ import { drawDevices } from './devices.js';
 import { drawWebAccess } from './web-access.js';
 import { drawHosts } from './hosts.js';
 import { drawData } from './data.js';
+import { waitOff, waitOn } from './wait.js';
 import { androidBridge, nativeCall, nativeHas, nativeSync } from '/android-bridge.js';
 const MODES = [
   { key: '', name: '跟随系统', color: 'linear-gradient(135deg, #16171c 50%, #ffffff 50%)' },
@@ -28,13 +29,13 @@ if (!['general', 'agent', 'conn', 'data'].includes(activeTab)) activeTab = 'gene
 async function waiting(c, fn) {
   if (c.getAttribute('aria-busy')) return;
   c.setAttribute('aria-busy', 'true');
-  try { await fn(); } finally { c.removeAttribute('aria-busy'); drawHeld(); }
+  try { return await fn(); } finally { c.removeAttribute('aria-busy'); drawHeld(); }
 }
 // 那一排里有按钮正在等：先不重画（一重画转圈就没了，还能再点一次），等它放开了再画
 const heldDraws = new Set();
 const heldBy = (id, draw) => !!$(id).querySelector('[aria-busy]') && !!heldDraws.add(draw);
 function drawHeld() { const all = [...heldDraws]; heldDraws.clear(); for (const draw of all) draw(); }
-let mode = '', issueCard = true, lang = window.catboxLang || 'zh';
+let themeRead = false, mode = '', issueCard = true, lang = window.catboxLang || 'zh';
 let chatModels = [];
 let hiddenSet = new Set();
 let agentInfo = null;
@@ -114,6 +115,16 @@ $('subtabs').addEventListener('click', e => {
   syncTabs();
 });
 
+// 对话里回车是发送还是换行：只记在这台设备上，点了就生效
+function drawEnter() {
+  const sends = catboxEnter.sends();
+  $('enterkey').replaceChildren(...[[true, '发送', 'Shift+回车换行'], [false, '换行', '⌘ 或 Ctrl+回车发送']].map(([on, name, tip]) => {
+    const b = el('button', 'pill', name); b.type = 'button'; b.title = tip; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(sends === on));
+    b.onclick = () => { catboxEnter.pick(on); drawEnter(); };
+    return b;
+  }));
+}
+drawEnter();
 function drawPrefs() {
   if (heldBy('modes', drawPrefs) || heldBy('langs', drawPrefs)) return;
   const now = mode || '';
@@ -130,7 +141,7 @@ function drawPrefs() {
   }));
   // 回复末尾要不要出「提交问题」的卡片
   const ic = $('issuecard');
-  if (!ic.getAttribute('aria-busy')) ic.checked = issueCard;
+  if (!ic.getAttribute('aria-busy')) { ic.checked = issueCard; ic.disabled = !themeRead; }   // 没读到之前不知道是开是关，先不让拨
   ic.onchange = () => waiting(ic, async () => {
     ic.disabled = true;
     const r = await post('/api/theme', { issueCard: ic.checked }).catch(() => null);
@@ -281,12 +292,21 @@ async function refreshChatModels(force = false) {
   hiddenSet = new Set(hidden);
   drawChatModels();
 }
+// 别处（另一台设备、另一个窗口）改了 Agent 的设置：重取重画；这边正在存的不打断，存完自己会对上
+let agentSeq = 0;
+async function refreshAgents() {
+  const seq = ++agentSeq, got = await read('/api/agents');
+  if (!got || seq !== agentSeq || document.querySelector('#pane-agent [aria-busy="true"]')) return;
+  if (JSON.stringify(got) === JSON.stringify(agentInfo)) return;
+  agentInfo = got; drawAgentPane();
+}
 function updateEvent(topic, data) {
   if (topic === 'agent-update') void loadUpdates();
   if (topic === 'self-update') void loadSelf();
   if (topic === 'addons') void loadAddons();
   if (topic === 'android-update') void loadAppUpdate();
   if (topic === 'usage' && data?.agent === 'models') void refreshChatModels();
+  if (topic === 'agents') void refreshAgents();
   if (topic === 'theme') void loadTheme().then(() => { $('theme').href = `/theme.css?t=${Date.now()}`; drawPrefs(); });
 }
 if (window.parent !== window && 'BroadcastChannel' in window) {
@@ -298,6 +318,7 @@ if (window.parent !== window && 'BroadcastChannel' in window) {
   source.addEventListener('addons', () => updateEvent('addons'));
   source.addEventListener('android-update', () => updateEvent('android-update'));
   source.addEventListener('theme', () => updateEvent('theme'));
+  source.addEventListener('agents', () => updateEvent('agents'));
   source.addEventListener('usage', e => { try { updateEvent('usage', JSON.parse(e.data)); } catch { /* 忽略损坏的事件 */ } });
 }
 // 猫窝自己的版本：有新版显示提醒和更新按钮；代码换好、服务还没换新的给重启按钮
@@ -394,12 +415,12 @@ async function loadAddons() {
     addonAsked = null;
     if (!last) sayFail('没拿到结果，看看下面的列表里有没有'); else if (!last.ok) sayFail(last.error); else if (last.what === 'install') $('addon-url').value = '';
   }
-  box.replaceChildren(...v.items.map(x => {
+  box.replaceChildren(...(v.items || []).map(x => {
     const key = `${x.kind}:${x.id}`, mine = busy?.target === key ? busy.what : '';
     const row = el('div', 'addon-row'), who = el('div', 'addon-who'), acts = el('div', 'addon-acts');
     const name = el('b', '', (window.catboxLang === 'en' && x.nameEn) || x.name), from = el('a', '', x.slug);
     name.translate = from.translate = false; from.href = x.url; from.target = '_blank'; from.rel = 'noopener';
-    who.append(name, el('span', 'addon-kind', x.kind === 'template' ? '模板' : '技能'), from);
+    who.append(name, el('span', 'addon-kind', x.kind === 'template' ? '模板' : '单个技能'), from);
     if (x.official) acts.append(el('span', 'ag-version-status', '官方'));
     else if (x.available || mine === 'update') {
       const go = el('button', 'ag-update', mine === 'update' ? '更新中' : '有新版 · 更新'); go.type = 'button'; go.disabled = !!busy;
@@ -509,7 +530,8 @@ function drawImageModels() {
   box.textContent = '';
   const imgMap = agentInfo?.imageModels || {};
   const names = new Map([['local', '本地 (Z-Image)'], ...(agentInfo?.agents || []).map(a => [a.id, a.name || a.id])]);
-  const ids = Object.keys(imgMap).filter(id => Array.isArray(imgMap[id]) && imgMap[id].length);
+  // 没装的那几家不列
+  const ids = Object.keys(imgMap).filter(id => Array.isArray(imgMap[id]) && imgMap[id].length && (!agentInfo?.imageAgents || agentInfo.imageAgents.includes(id)));
   if (!ids.length) {
     box.append(el('div', 'empty', '暂无生图模型'));
     return;
@@ -559,7 +581,7 @@ function drawImageModels() {
 }
 
 // 备份与仓库：备份存到哪在这里直接选（Drive / 文件夹 / 整机备份，core/backup-target.mjs），没选就标红；代码仓库交给猫窝的 Agent 帮着配
-const KEEP_TEXT = '每小时增量快照，两天内每小时、一个月内每天、三个月内每周、再往前每月一张永久保留';
+const KEEP_TEXT = '定时增量快照，两天内的都留着，一个月内每天、三个月内每周、再往前每月一张永久保留';
 let picking = false, pickErr = '', pickKind = '', pickFolder = '';
 function backupRow(b) {
   const kind = b.kind || 'none';
@@ -567,7 +589,7 @@ function backupRow(b) {
     : kind === 'folder' ? `${b.folder}/catbox-snapshots/ · ${T(KEEP_TEXT)}`
     : kind === 'timemachine' ? T('Time Machine 等整机备份') : T('还没有备份');
   const [dot, status] = !b.configured ? ['bad', kind === 'drive' ? '缺授权' : '未配置']
-    : b.last ? [b.last.ok ? 'on' : 'warn', b.last.ok ? `上次 ${when(b.last.at)}` : '上次失败'] : ['on', kind === 'timemachine' ? '自备份' : '已连接'];
+    : b.last ? [b.last.ok ? 'on' : 'warn', b.last.ok ? `上次 ${when(b.last.at)}` : b.last.stale ? '很久没拍' : '上次失败'] : ['on', kind === 'timemachine' ? '由整机备份负责' : '已连接'];
   return { kind: 'backup', title: '数据备份', dot, status, val: b.last && !b.last.ok && b.last.error ? b.last.error : val };
 }
 let pickBusy = false;
@@ -596,7 +618,7 @@ function backupPicker(b) {
   input.oninput = () => { pickKind = 'folder'; pickFolder = input.value; };
   const save = el('button', 'int-btn main', '保存'); save.type = 'button'; save.disabled = pickBusy;
   const lockAll = () => { save.disabled = true; for (const x of seg.children) x.disabled = true; };
-  save.onclick = () => { if (pickBusy || save.disabled) return; lockAll(); void pickBackup('folder', input.value.trim()); };
+  save.onclick = () => { if (pickBusy || save.disabled) return; lockAll(); save.setAttribute('aria-busy', 'true'); void pickBackup('folder', input.value.trim()); };
   input.onkeydown = e => { if (e.key === 'Enter' && !(e.isComposing || e.keyCode === 229)) save.click(); };
   folderBox.append(input, save);
   folderBox.hidden = cur !== 'folder';
@@ -666,7 +688,7 @@ let conns = [];
 let connsFailed = false;
 const loadConns = () => read('/api/connections').then(j => { connsFailed = !j; if (j) conns = Array.isArray(j.list) ? j.list : []; });
 function connState(c) {
-  if (c.kind === 'web' && c.unknown) return ['', '外壳未开'];
+  if (c.kind === 'web' && c.unknown) return ['', '桌面 App 未开'];
   if (!c.connected) return [c.users.length ? 'warn' : '', c.kind === 'web' ? '未登录' : '未连接'];
   if (c.idle) return ['', '闲置'];
   return ['on', '已连接'];
@@ -729,7 +751,7 @@ function drawConnections() {
     const button = (label, fn) => { const btn = el('button', 'int-btn', label); btn.type = 'button'; btn.onclick = () => fn(btn); acts.append(btn); return btn; };
     if (!onPhone && c.kind === 'google' && !c.connected) button('授权', async btn => {
       btn.disabled = true;
-      const res = await post('/api/connections/login', { id: c.id }).catch(() => null);
+      const res = await waiting(btn, () => post('/api/connections/login', { id: c.id })).catch(() => null);
       btn.disabled = false;
       if (res?.url) window.open(res.url, '_blank');
       else failed(info, res);
@@ -737,7 +759,7 @@ function drawConnections() {
     if (c.kind === 'key' && !c.connected) button('粘贴钥匙', () => { keyFor = keyFor === c.id ? '' : c.id; keyErr = ''; if (!keyFor) keyDraft = ''; drawConnections(); box.querySelector('input[type=password]')?.focus(); }).setAttribute('aria-expanded', String(keyFor === c.id));
     if (c.kind === 'web' && !c.unknown && !c.connected) button('登录', async btn => {
       btn.disabled = true;
-      const res = await post('/api/connections/login', { id: c.id }).catch(() => null);
+      const res = await waiting(btn, () => post('/api/connections/login', { id: c.id })).catch(() => null);
       if (res?.handed) { handed(btn); return; }
       if (!res || res.error) { btn.disabled = false; failed(info, res); return; }
       btn.dataset.handed = '1';   // 登录窗开了：登上、关掉时来 connections 事件，那时重画
@@ -747,7 +769,7 @@ function drawConnections() {
       if (!btn.classList.contains('sure')) { btn.classList.add('sure'); btn.textContent = c.users.length ? '在用，确认删除' : '确认删除'; setTimeout(() => { if (btn.isConnected) { btn.classList.remove('sure'); btn.textContent = '删除'; } }, 4000); return; }
       btn.disabled = true;
       // Google 删一项是整个吊销后按剩下的重新授权：给了地址就直接打开谷歌授权页
-      const res = await post('/api/connections/remove', { id: c.id, force: true }).catch(() => null);
+      const res = await waiting(btn, () => post('/api/connections/remove', { id: c.id, force: true })).catch(() => null);
       if (!res || res.error) sayFail(res?.error);
       if (res?.url) window.open(res.url, '_blank');
       await loadConns(); drawConnections();
@@ -765,7 +787,7 @@ const onDevices = () => { if (activeTab === 'conn') { void drawWebAccess(); void
 const bytes = n => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 // 重新扫描完（inventory 事件）再取一次，数字跟着变
 // 头一回还在数（scanning 且没有数）：接着转圈，数完的事件会再来取
-const loadStorage = () => fetch('/api/inventory?id=catbox').then(r => (r.ok ? r.json() : null)).then(j => { const t = (j?.sections || []).reduce((s, p) => s + (p.size || 0), 0); if (t > 0) $('storage-size').textContent = bytes(t); return !t && !!j?.scanning; }).catch(() => false).then(counting => { if (!counting) delete $('storage-size').dataset.wait; });
+const loadStorage = () => fetch('/api/inventory?id=catbox').then(r => (r.ok ? r.json() : null)).then(j => { const t = (j?.sections || []).reduce((s, p) => s + (p.size || 0), 0); if (t > 0) $('storage-size').textContent = bytes(t); return !t && !!j?.scanning; }).catch(() => false).then(counting => { if (!counting) { delete $('storage-size').dataset.wait; $('storage-size').querySelector('.cb-loading')?.remove(); } });
 $('storage-size').dataset.wait = '1';
 void loadStorage();
 $('storage-open').onclick = () => window.parent.postMessage({ catbox: 'popup', title: window.catboxT ? window.catboxT('存储') : '存储', url: '/raw/catbox/tabs/inventory/storage.html?id=catbox' }, '*');
@@ -775,7 +797,7 @@ if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChann
 else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); for (const t of ['connections', 'devices', 'inventory']) es.addEventListener(t, () => onTopic(t)); }
 
 // 皮肤和语言一取到就先画（这一步快）；Agent、连接要问各家命令行和账号，可能要好几秒，取到之前那几块转圈（data-wait）
-const loadTheme = () => read('/api/theme').then(t => { if (t) { mode = t.mode || ''; issueCard = t.issueCard !== false; lang = t.lang || window.catboxLang || 'zh'; } });
+const loadTheme = () => read('/api/theme').then(t => { if (t) { themeRead = true; mode = t.mode || ''; issueCard = t.issueCard !== false; lang = t.lang || window.catboxLang || 'zh'; } });
 async function load() {
   const [, am, ag, ig] = await Promise.all([
     loadTheme(),
@@ -965,7 +987,7 @@ function drawWebDebug() {
 wire.onmessage = async () => { await loadTheme(); $('theme').href = `/theme.css?t=${Date.now()}`; drawPrefs(); };
 system.addEventListener('change', drawPrefs);
 const waits = ['pane-agent', 'integrations', 'connections'];
-for (const id of waits) $(id).dataset.wait = '1';
+for (const id of waits) waitOn($(id), id === 'pane-agent' ? 'cb-page' : '');
 syncTabs();
 drawNotify();
 drawLocationSync();
@@ -973,18 +995,34 @@ drawWebDebug();
 void loadAppUpdate();
 void loadSelf();
 void loadAddons();
+// 确认了就一直转到服务换了一次启动编号为止；最多等两分钟，还没换就说一声
+const RESTART_MS = 120000;
+async function restarting(btn, what) {
+  if (btn.getAttribute('aria-busy') === 'true') return;
+  const boot = () => fetch('/api/ping?probe=1', { cache: 'no-store', signal: AbortSignal.timeout(3000) }).then(r => r.json(), () => null).then(j => j?.boot || '', () => '');
+  btn.setAttribute('aria-busy', 'true');   // 取启动编号慢的时候也当场看得出点上了
+  let was = await boot();
+  const known = !!was, label = btn.textContent;
+  let sure = false;
+  try { sure = await window.parent.catboxRelaunch(what); } finally { if (!sure) btn.removeAttribute('aria-busy'); }
+  if (!sure) return;
+  btn.textContent = T('正在重启…');
+  let up = false;
+  for (const end = Date.now() + RESTART_MS; Date.now() < end; await new Promise(r => setTimeout(r, 300))) { const now = await boot(); if (now && !was) was = now; else if (now && now !== was) { up = true; break; } }
+  btn.removeAttribute('aria-busy'); btn.textContent = label;
+  if (!up && (known || !was)) alert(T('等了两分钟还没重启好，看看电脑上的猫窝，或再试一次'));
+}
 // 由外壳确认并执行重启。不用等任何数据，放在下面那几个 await 前面，接口慢时按钮也马上在
 try {
   if (window.parent !== window && typeof window.parent.catboxRelaunch === 'function') {
-    $('relaunch').onclick = () => void window.parent.catboxRelaunch('app');
-    $('relaunch-svc').onclick = () => void window.parent.catboxRelaunch('services');
+    for (const [id, what] of [['relaunch', 'app'], ['relaunch-svc', 'services']]) $(id).onclick = e => void restarting(e.currentTarget, what);
     $('sec-relaunch').hidden = false;
   }
 } catch { /* 跨域框读不到外壳 */ }
 await loadTheme();
 drawPrefs();
 await load();
-for (const id of waits) delete $(id).dataset.wait;
+for (const id of waits) waitOff($(id));
 drawPrefs();
 drawIntegrations();
 drawConnections();

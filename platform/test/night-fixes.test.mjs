@@ -12,6 +12,7 @@ import { createCompat } from '../core/compat.mjs';
 import { runSnapshot } from '../core/snapshot-run.mjs';
 import { withFileLock } from '../lib/portable.mjs';
 import { alive } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const tmp = () => mkdtempSync(path.join(tmpdir(), 'night-fixes-'));
@@ -64,14 +65,18 @@ test('withFileLock：几个同时撞上过期锁，锁里仍然一次只有一�
 test('快照超时：脚本起的子进程一起收掉', async () => {
   const dir = tmp(), script = path.join(dir, 'fake.mjs'), pidFile = path.join(dir, 'pid');
   put(script, `import { spawnSync } from 'node:child_process';
-spawnSync(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 20000)', ${JSON.stringify(pidFile)}]);`);
+spawnSync(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 120000)', ${JSON.stringify(pidFile)}]);`);
   let pid = 0;
   try {
-    const r = await runSnapshot(['stats', dir], { file: script, timeoutMs: 1500 });
-    assert.equal(r.ok, false);
-    pid = Number(readFileSync(pidFile, 'utf8'));
-    for (let i = 0; i < 100 && alive(pid); i++) await new Promise(x => setTimeout(x, 50));
-    assert.equal(alive(pid), false, '里层进程还在');
+    // 超时的钟由测试拨：里层进程起来了再让它到点，机器慢也不会还没起来就超时
+    const real = globalThis.setTimeout;
+    let expire, job;
+    globalThis.setTimeout = (fn, ms) => { expire = fn; assert.equal(ms, 12345); return real(() => {}, 0); };
+    try { job = runSnapshot(['stats', dir], { file: script, timeoutMs: 12345 }); } finally { globalThis.setTimeout = real; }
+    pid = await until(() => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0), '里层进程起来');
+    expire();
+    assert.equal((await job).ok, false);
+    await until(() => !alive(pid), '里层进程收掉');
   } finally { if (pid && alive(pid)) process.kill(pid); rmSync(dir, { recursive: true, force: true }); }
 });
 

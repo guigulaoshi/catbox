@@ -17,7 +17,7 @@ The work is done by the agent CLIs you already use (Claude Code, Codex, Antigrav
 
 - **Template**: a fixed set of tabs, skills and services (`templates/<name>/template.json` + `SKILL.md`). It also runs outside CatBox in other agent apps, and its first step is always to open its own UI. Code for other agent apps lives only in the template's `compat/`.
 - **Chat**: a directory whose `.catbox/chat.json` names its template; chats can nest. The root chat (`chats/猫窝/`) manages CatBox itself.
-- **Tab**: a page in the right pane, defined by the template, always followed by a "System" tab.
+- **Tab**: a page in the right pane, defined by the template or added by the chat itself (`tabs` in its `chat.json`), always followed by a "System" tab.
 
 ## 3. Three tiers of data
 

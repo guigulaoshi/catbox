@@ -35,7 +35,7 @@ async function scanDirMeta(rootDir, maxDepth = 2) {
   return { mtime, size, count };
 }
 
-export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs = 1000, debounceMs = 250, onChange = null } = {}) {
+export function createUiWatch({ tree, files, skills = null, ttlMs = 2500, pollMs = 2500, debounceMs = 250, onChange = null } = {}) {
   let cacheAt = 0;
   const rawCache = new Map();
   let lastBump = 0, globalBump = 0;
@@ -63,7 +63,7 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs
     return v;
   }
 
-  async function resolveRawMeta(urlStr, scanSiblings) {
+  async function resolveRawMeta(urlStr, scanSiblings, node = null) {
     const key = `${scanSiblings ? 'd:' : 'f:'}${urlStr}`;
     const now = Date.now();
     if (now - cacheAt < ttlMs && rawCache.has(key)) return rawCache.get(key);
@@ -75,11 +75,12 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs
       let ownerId, rel;
       try { ownerId = decodeURIComponent(m[1]); rel = decodeURIComponent(m[2]); } catch { ownerId = ''; rel = ''; }
       if (ownerId) {
-        let at = await files.inside(ownerId, rel, { fallback: true });
+        const hitNode = node && node.id === ownerId ? node : null;
+        let at = await files.inside(ownerId, rel, { fallback: true, node: hitNode });
         let st = at && await stat(at.real).catch(() => null);
         if (st?.isDirectory()) {
           mtime = Math.max(mtime, Math.round(st.mtimeMs));
-          at = await files.inside(ownerId, path.join(rel, 'index.html'), { fallback: true });
+          at = await files.inside(ownerId, path.join(rel, 'index.html'), { fallback: true, node: hitNode });
           st = at && await stat(at.real).catch(() => null);
         }
         if (st?.isFile()) {
@@ -117,7 +118,7 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs
     const nb = Math.max(globalBump, nodeBumps.get(node.id) || 0);
     let iconStamp = 0;
     if (node.icon) {
-      const autoIcon = (await resolveRawMeta(node.icon, false)).mtime;
+      const autoIcon = (await resolveRawMeta(node.icon, false, node)).mtime;
       // 图标的版本只跟着图标文件走：「全部重载」不算图标换了，不然设备上存着的图标全部作废、慢网上一起重下，把连接占满。
       // 点名重载这一段（带 id）的照算；查不到文件时间的只能靠重载记号
       iconStamp = Math.max(autoIcon, autoIcon ? nodeBumps.get(node.id) || 0 : nb);
@@ -125,7 +126,7 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs
     const uiStamps = {};
     for (const u of node.tabs || node.ui || []) {
       if (!u?.name || !u?.url) continue;
-      const autoUi = u.url.startsWith('/raw/') ? (await resolveRawMeta(u.url, true)).mtime : 0;
+      const autoUi = u.url.startsWith('/raw/') ? (await resolveRawMeta(u.url, true, node)).mtime : 0;
       const manual = Math.max(nb, tabBumps.get(`${node.id}|${u.id}`) || 0, tabBumps.get(`${node.id}|${u.name}`) || 0); // tab 写页编号（写显示名也认）
       const st = Math.max(autoUi, manual);
       if (st > 0) uiStamps[u.name] = st;
@@ -134,6 +135,7 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs
   }
 
   function scheduleNotify(changes) {
+    if (!running) return;
     for (const ch of changes) pendingChanges.set(`${ch.id}|${ch.tab || ''}|${ch.kind}`, ch);
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
@@ -153,16 +155,17 @@ export function createUiWatch({ tree, files, skills = null, ttlMs = 1200, pollMs
       const nodes = await tree.nodes().catch(() => []);
       const cur = new Map();
       for (const node of nodes) {
-        const iconMeta = node.icon ? await resolveRawMeta(node.icon, false) : { mtime: 0, sig: '' };
+        const iconMeta = node.icon ? await resolveRawMeta(node.icon, false, node) : { mtime: 0, sig: '' };
         const tabs = new Map();
         for (const u of node.tabs || node.ui || []) {
           if (!u?.name || !u?.url || !u.url.startsWith('/raw/')) continue;
           const tabKey = u.id || u.name;
-          const meta = await resolveRawMeta(u.url, true);
+          const meta = await resolveRawMeta(u.url, true, node);
           tabs.set(tabKey, { name: u.name, id: u.id || '', mtime: meta.mtime, sig: meta.sig });
         }
         cur.set(node.id, { iconMtime: iconMeta.mtime, iconSig: iconMeta.sig, tabs });
       }
+      if (!running) return { changed: [] };
       if (!lastSnap) {
         lastSnap = cur;
         return { changed: [] };

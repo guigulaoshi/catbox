@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { chatPageServer, openBrowser } from './_browser.mjs';
+import { shellBox } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -121,4 +122,26 @@ test('平板临界三栏（821×1024）：右栏 .setnav 溢出时右侧有渐�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('中栏和右栏的分割线拖到头：停在样式给右栏留的宽度上，记下的宽度就是画出来的宽度', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await shellBox([{ id: 'aa', name: '甲' }]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await page.goto(s.base);
+    await page.waitForSelector('.node[data-id="aa"]');
+    const width = sel => page.$eval(sel, e => Math.round(e.getBoundingClientRect().width));
+    // 中栏想要多宽都行时，右栏剩下的就是样式留的宽度
+    await page.evaluate(() => document.documentElement.style.setProperty('--midw', '5000px'));
+    const floor = await width('#tabs');
+    await page.evaluate(() => document.documentElement.style.removeProperty('--midw'));
+    const bar = await page.locator('#split2').boundingBox();
+    await page.mouse.move(bar.x, bar.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(1279, bar.y + 100, { steps: 4 });
+    await page.mouse.up();
+    const asked = await page.evaluate(() => Math.round(parseFloat(document.documentElement.style.getPropertyValue('--midw'))));
+    assert.equal(await width('#mid'), asked, '记下的中栏宽度超出了样式允许的');
+    assert.equal(await width('#tabs'), floor, '右栏没拖到留的最小宽度');
+  } finally { await page.close(); await s.close(); }
 });

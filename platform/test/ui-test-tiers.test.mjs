@@ -178,13 +178,13 @@ test('测试页：四类一框四排，一根柱子一次，点了弹窗看详�
     const planText = await page.textContent('#plan');
     for (const w of ['catbox-test-user', '上次测试后新增 1 条提交', '规定动作', '先做完', '推送档', 'npm run test:push', '核心那批', 'test/a.test.mjs', '4s']) assert.ok(planText.includes(w), `测些什么里有「${w}」`);
     // 详情页：各步、没过的、找到的问题
-    detail = { tier: { id: 'push', name: '推送' }, at, ok: false, pass: 2, fail: 1, durationMs: 600000, steps: [{ name: '推送档自动测试', ok: false, note: '两条没过', durationMs: 1000 }, { name: '提交档（npm test）', ok: true, durationMs: 2000 }],
+    detail = { tier: { id: 'push', name: '推送' }, at, ok: false, pass: 2, fail: 1, durationMs: 600000, steps: [{ name: '推送档自动测试', ok: false, note: '两条没过', durationMs: 1000, rerun: 'node platform/bin/push-test.mjs pushunit', failures: [{ name: '丙按钮点得动', at: 'test/c.push.test.mjs:12', why: 'AssertionError: 没反应' }] }, { name: '提交档（npm test）', ok: true, durationMs: 2000 }],
       bugs: [{ title: '甲页面报错', status: 'fixed', commit: 'abc123' }, { title: '要不要改乙', status: 'triage' }] };
     await page.goto(`http://127.0.0.1:${server.address().port}${pop.url}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.run-list');
     const text = await page.textContent('#run');
     assert.match(text, /600000|10m 0s/);
-    for (const w of ['推送档自动测试', '两条没过', '提交档（npm test）', '甲页面报错', '已修', 'abc123', '要不要改乙', '待议']) assert.ok(text.includes(w), `详情里有「${w}」`);
+    for (const w of ['推送档自动测试', '两条没过', '提交档（npm test）', '甲页面报错', '已修', 'abc123', '要不要改乙', '待议', '丙按钮点得动', 'test/c.push.test.mjs:12', '没反应', 'push-test.mjs pushunit']) assert.ok(text.includes(w), `详情里有「${w}」`);
     detail = { tier: { id: 'review', name: '优化' }, at, ok: true, pass: 8, fail: 0, durationMs: 600000, commitsSinceRun: 3, bugs: [{ title: '甲页面报错', status: 'fixed' }] };
     await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/run.html?tier=review&at=${at}`, { waitUntil: 'domcontentloaded' });
     const reviewDetails = await page.locator('.run-sum').innerText();
@@ -220,7 +220,7 @@ test('测试页：四类一框四排，一根柱子一次，点了弹窗看详�
     await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/tier.html?tier=export&id=catbox.pub`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.plan-list');
     assert.match(await page.textContent('#plan'), /上次推送后新增 4 条提交/);
-    await page.screenshot({ path: path.join(process.env.CATBOX_SHOT_DIR || '/tmp', 'tiers-en.png') }).catch(() => {});
+    if (process.env.CATBOX_SHOT_DIR) await page.screenshot({ path: path.join(process.env.CATBOX_SHOT_DIR, 'tiers-en.png') });
   } finally {
     await page.close();
     server.closeAllConnections?.(); server.close();

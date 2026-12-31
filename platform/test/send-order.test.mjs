@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createSession } from '../lib/agent/session.mjs';
+import { turnReply } from '../lib/agent/turn-reply.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -86,8 +87,9 @@ test('重起中（没在干活时）说的话也算在干活，能点停下', as
   await s.start();
   try {
     s.retune({ model: 'new' });
+    s.send('甲');
     await until(() => r.boots.length === 2, '开始重起');
-    s.send('甲'); assert.equal(s.phase, 'run');
+    assert.equal(s.phase, 'run');
     s.interrupt(); assert.equal(s.phase, 'done');
   } finally { up.open(); s.close(); }
 });
@@ -129,7 +131,8 @@ test('预热时说的话：Agent 起不来、收掉、服务停了都还在；�
     // 服务停了：没送出去的原话记下来，重新打开时照发
     const d = await h.open('d', where('d'), { background: true }); d.send('甲'); d.send('乙');
     h.shutdown(); await h.flush();
-    assert.equal(JSON.parse(await readFile(path.join(top, 'run', 'interrupted.json'), 'utf8')).d.go, '甲\n\n乙');
+    const cut = JSON.parse(await readFile(path.join(top, 'run', 'interrupted.json'), 'utf8')).d;
+    assert.deepEqual([cut.go, cut.rest.map(x => x.text)], ['', ['甲', '乙']], '还没开工，没有要接着做的');
   } finally { h.closeAll(); }
   up.open();
   const h2 = host();
@@ -140,6 +143,11 @@ test('预热时说的话：Agent 起不来、收掉、服务停了都还在；�
     assert.deepEqual(texts(c), ['第三件']);
     r.sent.length = 0; c.send('你好');
     assert.ok(!r.sent[0].includes('第三件'));
+    r.sent.length = 0;
+    const d = await h2.open('d', where('d'));
+    await until(() => r.sent.length, '照发');
+    assert.equal(r.sent.length, 1); assert.ok(r.sent[0].endsWith('甲\n\n乙'));
+    assert.deepEqual(texts(d), ['甲', '乙'], '不另画一遍');
   } finally { h2.closeAll(); await h2.flush(); }
 });
 
@@ -162,4 +170,28 @@ test('每句话记上接它的那一轮什么时候完的：插话跟着这一�
       assert.deepEqual(ended(s), [true, true, true, true]);
     } finally { s.close(); }
   }
+});
+
+test('平台代发的：对方正忙就排着，一条一轮，回话各认各的；用户插话照旧当场送', async () => {
+  const r = rig(), s = session(r); await s.start();
+  const A = '【跨对话消息 #aaaa 来自「甲」】\n写长文', B = '【跨对话消息 #bbbb 来自「甲」】\n只回苹果', C = '【执行待办（共 1 项）】做丙';
+  // 归属按毫秒记的时刻认：每件事隔开一毫秒
+  const emit = (...e) => { for (const x of e) { const t = Date.now(); while (Date.now() === t); r.boots[0].emit(x); } }, items = () => s.snapshot().items, of = m => turnReply(items(), m.slice(0, 12));
+  try {
+    s.send(A, { by: 'platform' }); s.send(B, { by: 'platform' }); s.send(C, { by: 'platform' });
+    assert.deepEqual(r.sent, [`old:${A}`], '后两条没有插进去');
+    s.send('顺便用中文'); assert.equal(r.sent.at(-1), 'old:顺便用中文', '用户自己插的话当场送');
+    emit({ t: 'ai', text: '长文', key: '1' });
+    assert.deepEqual([of(B).queued, of(B).reply], [true, ''], '还没轮到：屏上的话不是答它的');
+    emit({ t: 'turn', phase: 'done' });
+    assert.equal(r.sent.at(-1), `old:${B}`, '上一轮完了才轮到，单独一轮');
+    assert.deepEqual([of(A).ended, of(A).reply, of(B).ended, of(B).reply], [true, '长文', false, '']);
+    emit({ t: 'ai', text: '苹果', key: '2' }, { t: 'turn', phase: 'done' });
+    assert.deepEqual([of(B).ended, of(B).reply, r.sent.at(-1)], [true, '苹果', `old:${C}`]);
+    emit({ t: 'ai', text: '丙做完了', key: '3' }, { t: 'turn', phase: 'done' });
+    assert.deepEqual([of(A).reply, of(B).reply, of(C).reply, r.sent.length], ['长文', '苹果', '丙做完了', 4]);
+    // 几条回传一起到：不用认是答谁的，并成一轮
+    s.send('干别的'); for (const t of ['【跨对话回复 #1111 来自「乙」】一', '【跨对话回复 #2222 来自「丙」】二']) s.send(t, { by: 'platform' });
+    emit({ t: 'turn', phase: 'done' }); assert.equal(r.sent.length, 6); assert.match(r.sent.at(-1), /一\n\n【跨对话回复 #2222/);
+  } finally { s.close(); }
 });

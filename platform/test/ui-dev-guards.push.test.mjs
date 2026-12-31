@@ -40,13 +40,13 @@ test('猫窝直属子对话定时按子对话名分组 + 后台页并发重画�
   const base = `http://127.0.0.1:${box.server.address().port}`;
   const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
   try {
-    // 1. 猫窝「任务」页：直属子对话按「定时子对话」分组，不归到「猫窝」
+    // 1. 猫窝「任务」页：每条标着是哪段对话的，直属子对话不标成「猫窝」
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=run&lang=en`);
-    await page.waitForSelector('.sgroup summary b');
-    const groups = await page.$$eval('.sgroup summary b', els => els.map(e => e.textContent.trim()));
-    assert.ok(groups.includes('定时子对话'), `直属子对话应按子对话名分组，实际：${groups.join(', ')}`);
-    assert.ok(groups.includes('独立项目'), `独立顶层对话应按顶层名分组，实际：${groups.join(', ')}`);
-    assert.ok(!groups.includes('猫窝'), `不应把直属子对话折叠到「猫窝」分组，实际：${groups.join(', ')}`);
+    await page.waitForSelector('.sched .tag.owner');
+    const groups = await page.$$eval('.sched .tag.owner', els => els.map(e => e.textContent.trim()));
+    assert.ok(groups.includes('猫窝 › 定时子对话'), `直属子对话应从猫窝写起，实际：${groups.join(', ')}`);
+    assert.ok(groups.includes('独立项目'), `独立顶层对话应标自己的名字，实际：${groups.join(', ')}`);
+    assert.ok(!groups.includes('猫窝'), `不应把直属子对话标成「猫窝」，实际：${groups.join(', ')}`);
 
     // 2. 待办删除按钮慢网防重入：连点 3 次只发 1 次 POST
     // 三下点在同一拍里，要是没防住，三个 POST 都在第一个回来之前发出；删完会再取一遍待办（GET），等到那次 GET 时该发的 POST 都已经数到了

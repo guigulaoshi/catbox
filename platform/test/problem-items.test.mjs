@@ -36,6 +36,15 @@ test('问题记成待议：同一件没处理的只留一条；忽略当场了�
   assert.equal(await dev.fileProblem({ id: 'none', title: 'x', text: 'y' }), false, '没有这段对话：交回去另找地方记');
 });
 
+test('问题后来自己好了：没动过的那条算完成，别的不动，不叫 Agent', async t => {
+  const { dev, sent, list } = await desk(t);
+  for (const title of ['更新没成', '别的坏了']) await dev.fileProblem({ id: 'demo', title, text: `⚠️ ${title}` });
+  assert.equal(await dev.settleProblem({ id: 'demo', titles: ['更新没成'] }), true);
+  assert.deepEqual((await list()).map(x => [x.text, x.status, x.kind]).sort(), [['⚠️ 别的坏了', 'todo', 'triage'], ['⚠️ 更新没成', 'done', undefined]].sort());
+  assert.equal(await dev.settleProblem({ id: 'demo', titles: ['更新没成'] }), false, '没有要了结的');
+  assert.deepEqual(sent, []);
+});
+
 test('点「让 Agent 排查」才发进对话，一次', async t => {
   const { dev, sent, list } = await desk(t);
   await dev.fileProblem({ id: 'demo', title: '服务坏了', text: '⚠️ 起不来\n日志：x.log', ask: '查清根因' });

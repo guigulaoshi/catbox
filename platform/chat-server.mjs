@@ -25,9 +25,11 @@ export function createChat({ mainPort = Number(process.env.CATBOX_PORT || 4500),
     catch (e) { throw Object.assign(new Error(e?.name === 'TimeoutError' ? '主服务一直没答上来' : '主服务没连上'), { status: 503, main: true }); }
     if (r.ok) return r.json();
     if (r.status === 404) return null;
-    throw Object.assign(new Error((await r.json().catch(() => null))?.error || `主服务出错了（${r.status}）`), { status: 503, main: true });
+    const j = await r.json().catch(() => null);
+    throw Object.assign(new Error(j?.error || `主服务出错了（${r.status}）`), { status: 503, main: true, ...(j?.noAgent ? { noAgent: true, win: !!j.win } : {}) });
   };
   const onNative = (id, agent, native, cwd) => fetch(`${main}/api/chat/native`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id, agent, native, cwd }), signal: AbortSignal.timeout(10000) }).catch(() => {});
+  const onHandoffDone = (id, agent, native, cwd) => fetch(`${main}/api/chat/native`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id, agent, native, cwd, handoffDone: true }), signal: AbortSignal.timeout(10000) }).catch(() => {});
   // 贴进来的图和文件统一存进平台运行目录的 uploads/<项目>/（定期自动清理），不污染项目目录
   // 平台自己的对话档案：记在对话自己目录的 .catbox/history/<YYYY-MM>/；对话已经没了的放个人数据目录的 history/<编号>/（见 lib/agent/archive.mjs）
   // 一段对话因为额度用完停下：马上告诉主服务（core/limits.mjs），不用等它下一回来看
@@ -38,13 +40,13 @@ export function createChat({ mainPort = Number(process.env.CATBOX_PORT || 4500),
   const locationFor = async id => { try { const r = await fetch(`${main}/api/chat/location?id=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(1500) }); return r.ok ? await r.json() : null; } catch { return null; } };
   // 按对话的 uid 分文件夹：改名、移动不变，新建同名的不混；问不到的按编号
   const uploadDir = async (_cwd, id) => path.join(homeDir(), 'uploads', String((id && await uidOf(id).catch(() => '')) || id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_'));
-  return createService({ idOk, resolve, onNative, onLimit, uidOf, uploadDir, uploadsDir: path.join(homeDir(), 'uploads'), stillWaiting, locationFor, archiveDir: path.join(personalDir(), HISTORY), ...opts });
+  return createService({ idOk, resolve, onNative, onHandoffDone, onLimit, uidOf, uploadDir, uploadsDir: path.join(homeDir(), 'uploads'), stillWaiting, locationFor, archiveDir: path.join(personalDir(), HISTORY), ...opts });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   // 从图形程序、计划任务里起来时 PATH 不全：补上常见位置（Homebrew、npm 全局、Git 自带的工具……）
   { const { pathKey, withPath } = await import('./lib/os.mjs'); process.env[pathKey()] = withPath(process.env)[pathKey()]; }
-  const { killAll, reapStale, usePidBook } = await import('./lib/agent/proc.mjs');
+  const { killAll, noteSides, reapStale, usePidBook } = await import('./lib/agent/proc.mjs');
   (await import('./lib/stamp.mjs')).stampConsole();
   Object.assign(process.env, isolationEnv(process.env));
   if (process.env.CATBOX_STAGING) assertIsolated({ prod: prodDirs(path.dirname(fileURLToPath(import.meta.url))), home: homeDir(), dataDir: personalDir(), chatsDir: defaultChats() });
@@ -74,6 +76,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   console.log(`对话服务：127.0.0.1:${chat.port}`);
   if (process.env.CATBOX_STAGING) quitWithMain(`http://127.0.0.1:${Number(process.env.CATBOX_PORT || 4500)}`, { quit: bye });
   // 上回停的时候正在干活的那几段：告诉主服务挨个打开，打开时自动接着做（主服务可能还没起来，多试一会儿）
+  chat.agents?.recoverCrash?.();
+  setInterval(() => { if (chat.agents?.busy?.()) void noteSides().catch(() => {}); }, 5000).unref();
   const cut = chat.agents?.pendingInterrupted?.() || [];
   if (cut.length) void (async () => {
     const main = `http://127.0.0.1:${Number(process.env.CATBOX_PORT || 4500)}`;

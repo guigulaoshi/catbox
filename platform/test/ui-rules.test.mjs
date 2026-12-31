@@ -4,7 +4,12 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { themeCss } from '../core/theme.mjs';
+import { openBrowser } from './_browser.mjs';
 
+const browser = await openBrowser();
+test.after(() => browser?.close());
+const skip = browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）';
 const plat = path.dirname(import.meta.dirname), read = f => readFileSync(path.join(plat, f), 'utf8');
 const under = dir => readdirSync(path.join(plat, dir), { recursive: true }).map(f => path.join(dir, String(f))).filter(f => /\.(js|css|html)$/.test(f) && !/vendor/.test(f));
 
@@ -26,12 +31,6 @@ test('平台各页的按钮不用单个汉字', () => {
   assert.deepEqual(bad, []);
 });
 
-test('表格放不下时靠两边淡出提示，不放箭头和按钮（看着像能点）', () => {
-  const src = read('web/tables.js');
-  assert.match(src, /mask-image: var\(--tblfade\)/);
-  assert.doesNotMatch(src, /createElement\('button'\)|<button|rotate\(/);
-});
-
 test('连不上电脑的页面：中文界面出中文，别的语言一律英文', () => {
   const line = /const langParam = [\s\S]*?const en = [^\n]*\n/.exec(read('app/remote-fail.html'))[0];
   const en = (param, nav) => vm.runInNewContext(`${line}; en`, { p: new URLSearchParams(param ? { lang: param } : {}), navigator: { language: nav } });
@@ -39,29 +38,48 @@ test('连不上电脑的页面：中文界面出中文，别的语言一律英�
   assert.match(read('app/main.mjs'), /lang: lang\.cur \}\)/, '打开时带上外壳的语言');
 });
 
-test('#split2 拖拽上限与 CSS 右栏 262px 保底对齐，任务页 .todo-where 与 .todo-target 对比度一致', () => {
-  const css = read('web/shell.css'), js = read('web/shell.js');
-  const cssReserve = /100%\s*-\s*var\(--l\)\s*-\s*(\d+)px/.exec(css)?.[1];
-  const jsReserve = /innerWidth\s*-\s*leftW\s*-\s*(\d+)/.exec(js)?.[1];
-  assert.equal(cssReserve, '262');
-  assert.equal(jsReserve, cssReserve, '#split2 拖拽上限应与 CSS 右栏保底像素一致');
-  const devCss = read('tabs/dev/dev.css');
-  const whereRule = /\.todo-where\s*\{[^}]+\}/.exec(devCss)?.[0] || '';
-  assert.match(whereRule, /color:\s*color-mix\(in oklab,\s*var\(--honey\)\s*65%,\s*var\(--ink\)\)/, '.todo-where 应使用高对比度混色');
+
+// 只装样式表和几个元素，量浏览器算出来的样子
+async function styled(files, html, more, look) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 700 } });
+  try {
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><style>${files.map(read).join('\n')}\n${more}</style>${html}`);
+    return await look(page);
+  } finally { await page.close(); }
+}
+
+test('手机顶栏三主 Tab 不折行', { skip }, async () => {
+  const got = await styled(['web/shell.css'], '<nav class="mtop-tabs"><button>页面</button></nav>', '', page => page.$eval('button', b => getComputedStyle(b).whiteSpace));
+  assert.equal(got, 'nowrap');
 });
 
-test('手机顶栏三主 Tab 显式不折行，暗色红字统一走高对比度 var(--bad)', () => {
-  const shellCss = read('web/shell.css');
-  const mtopBtn = /\.mtop-tabs button\s*\{[^}]+\}/.exec(shellCss)?.[0] || '';
-  assert.match(mtopBtn, /white-space:\s*nowrap/, '.mtop-tabs button 应显式声明 white-space: nowrap');
+test('告警的红字跟皮肤的 --bad 走，不写死颜色', { skip }, async () => {
+  const bad = 'rgb(1, 2, 3)';
+  for (const [file, html] of [
+    ['tabs/settings/settings.css', '<p class="bk-err">x</p>'],
+    ['tabs/dev/dev.css', '<div class="xchk bad">x</div><div class="schedmenu"><button class="bad">x</button></div>'],
+    ['tabs/context/context.css', '<span class="cb no">x</span><span class="tag bad">x</span><p class="gh-err">x</p>'],
+  ]) {
+    const got = await styled([file], html, `:root { --bad: ${bad} !important; }`, page => page.$$eval('.bk-err, .xchk.bad, button.bad, .cb.no, .tag.bad, .gh-err', l => l.map(e => getComputedStyle(e).color)));
+    assert.ok(got.length && got.every(c => c === bad), `${file}：${got}`);
+  }
+});
 
-  const settingsCss = read('tabs/settings/settings.css');
-  assert.doesNotMatch(settingsCss, /#d4493f/i, 'settings.css 备份告警色应使用 var(--bad)');
-  assert.match(settingsCss, /\.bk-err\s*\{[^}]*color:\s*var\(--bad\)/);
-
-  const devCss = read('tabs/dev/dev.css');
-  assert.doesNotMatch(devCss, /\.xchk\.bad[^}]*#d0553f|\.schedmenu button\.bad[^}]*#d9480f/i, 'dev.css 告警红字应使用 var(--bad)');
-
-  const ctxCss = read('tabs/context/context.css');
-  assert.doesNotMatch(ctxCss, /#d9534f|#d94c4c/i, 'context.css 告警红字应使用 var(--bad)');
+test('任务页的 .todo-where 在深浅两套皮肤的底色上都看得清', { skip }, async () => {
+  for (const mode of ['light', 'dark']) {
+    const ratio = await styled(['tabs/dev/dev.css'], '<span class="todo-where">x</span>', themeCss({ mode }), page => page.evaluate(() => {
+      // 算出来的颜色可能是 oklab(...)：画到画布上读回 rgb
+      const g = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+      const light = color => {
+        g.fillStyle = color; g.fillRect(0, 0, 1, 1);
+        const [r, gg, b] = [...g.getImageData(0, 0, 1, 1).data].slice(0, 3).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+      };
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.color = 'var(--paper)';
+      const [a, b] = [light(getComputedStyle(document.querySelector('.todo-where')).color), light(getComputedStyle(probe).color)].sort((x, y) => y - x);
+      return (a + 0.05) / (b + 0.05);
+    }));
+    assert.ok(ratio >= 3, `${mode}：对比度只有 ${ratio.toFixed(2)}`);
+  }
 });

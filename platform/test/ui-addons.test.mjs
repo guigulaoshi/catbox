@@ -34,9 +34,10 @@ test('设置里贴 GitHub 链接装模板：装好列出来、新建对话选得
     await page.fill('#addon-url', 'https://example.com/x'); await page.click('#addon-add');
     await page.waitForFunction(() => !document.querySelector('#addon-add').hasAttribute('aria-busy')); assert.deepEqual(said.splice(0), ['要 GitHub 仓库首页的链接']); assert.equal(await page.inputValue('#addon-url'), 'https://example.com/x', '写的还在');
     // 请求慢着的时候按钮已经在转
-    await page.route('**/api/addons/install', async r => { await new Promise(x => setTimeout(x, 300)); await r.continue(); });
+    let letGo; const held = new Promise(r => { letGo = r; });
+    await page.route('**/api/addons/install', async r => { await held; await r.continue(); });
     await page.fill('#addon-url', 'https://github.com/ann/paper-crane'); await page.click('#addon-add');
-    assert.equal(await page.getAttribute('#addon-add', 'aria-busy'), 'true', '点了马上转圈');
+    assert.equal(await page.getAttribute('#addon-add', 'aria-busy'), 'true', '点了马上转圈'); letGo();
     await page.waitForSelector('.addon-row'); assert.match(await page.textContent('.addon-row'), /折纸.*模板.*ann\/paper-crane/); await page.waitForFunction(() => document.querySelector('#addon-url').value === '');
     assert.equal(await page.locator('.addon-row .ag-update').count(), 0); await shot('installed');
     assert.ok((await fetch(`${base}/api/templates`).then(r => r.json())).templates.some(x => x.id === 'paper-crane'));

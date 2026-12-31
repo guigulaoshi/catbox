@@ -26,6 +26,20 @@ const SAY = { limit: '额度用完了', auth: '登录过期了，需要重新登
 const SIGN_IN = { Antigravity: 'agy', CodeBuddy: 'codebuddy' };
 export const errorKind = raw => KINDS.find(([, re]) => re.test(String(raw || '')))?.[0] || '';
 
+// 命令行自己退出时（起不来、半路崩了）挑一句能给人看的：认得出是额度、登录这些的给那一行，参数不认得的说版本太旧，
+// 一堆堆栈的说没装好；别的给最后一行。原文都在日志里（proc.mjs 的 exitLine）
+const TOO_OLD = /(unknown|unrecognized|unexpected) (option|argument|flag|subcommand)/i, STACK = /^\s*at .+:\d+:\d+\)?$|^Node\.js v\d/m;
+export const OLD_CLI = '装的版本太旧，用不了：到「设置 › Agent」更新', CRASHED = '出错退出了，多半没装好：到「设置 › Agent」更新，或换一家';
+export function exitWhy({ error = '', code = 0, stderr = '' } = {}) {
+  if (error) return error;
+  const lines = String(stderr).split('\n').map(l => l.trim()).filter(Boolean);
+  const known = lines.findLast(l => errorKind(l)) || lines.findLast(l => /ENOENT|no such file or directory|not a directory/i.test(l));
+  if (known) return known.slice(0, 300);
+  if (TOO_OLD.test(stderr)) return OLD_CLI;
+  if (STACK.test(stderr)) return CRASHED;
+  return lines.at(-1)?.slice(0, 300) || (code ? `退出码 ${code}` : '');
+}
+
 // raw：Agent 原话；resetAt：它告诉过的额度恢复时间（毫秒）；kind：驱动照 Agent 给的记号认出来的种类（有就以它为准，原话只是兜底）。
 // 认得的换成一句中文，认不出的照原话（截短）
 export function explainError(raw, { resetAt = 0, agent = '', now = Date.now(), kind: known = '' } = {}) {

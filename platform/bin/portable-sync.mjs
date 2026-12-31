@@ -3,6 +3,7 @@
 //   node platform/bin/portable-sync.mjs           照源头重写全部拷贝
 //   node platform/bin/portable-sync.mjs --check   只核对，有不一样的列出来、退出码 1
 // 新的模板或技能要用兼容层：把它的拷贝位置加进 portable.json，再跑一遍这个脚本。
+import '../lib/help.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -1,4 +1,4 @@
-// 审核第三步「审代码」补齐的回归测试：about/readme 试用版隔离、并发 open/limits 串行、Windows 跨平台与 review-tests 监听
+// 审核第三步「审代码」补齐的回归测试：about/readme 试用版隔离、并发 open/limits 串行、开发页的刷新与脱敏、重起中关掉
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -9,6 +9,9 @@ import { createTree } from '../core/tree.mjs';
 import { createSkills } from '../core/skills.mjs';
 import { createLimits } from '../core/limits.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
+import { createDev } from '../core/dev.mjs';
+import { createSession } from '../lib/agent/session.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -74,50 +77,74 @@ test('并发：host.open() 并发打开同一对话只启动一次底层驱动�
   }
 });
 
-test('并发：createLimits 多次并发写盘串行化，不互相覆盖', async () => {
-  const limSrc = await readFile(path.join(plat, 'core/limits.mjs'), 'utf8');
-  assert.match(limSrc, /saving\s*=\s*saving\.then\(/, 'createLimits.save() 必须串行链式写入');
+test('并发：createLimits 同时两次改记号，盘上留的是后一次的样子', async t => {
   const top = await mkdtemp(path.join(tmpdir(), 'cb-limits-race-'));
-  const file = path.join(top, 'limit-waits.json');
-  const nowAt = Date.now();
-  const lim = createLimits({
-    file,
-    chat: {
-      term: async p => (p === 'sessions' ? { ok: true, json: async () => ({ sessions: [
-        { id: 'a', agent: 'claude', limit: { at: nowAt, resetAt: nowAt + 120e3 } },
-        { id: 'b', agent: 'claude', limit: { at: nowAt, resetAt: nowAt + 120e3 } },
-      ] }) } : { ok: true }),
-      ensure: async () => {},
-    },
-    agents: { onLimit: async () => 'wait', quotaPolicy: async () => ({ onLimit: 'wait' }) },
-    now: () => nowAt,
-  });
-  try {
-    // check 里每段都等记号落盘（mark → save）才往下走，返回时文件已经写好
-    await lim.check();
-    const saved = JSON.parse(await readFile(file, 'utf8'));
-    assert.ok(saved.a && saved.b, '两次限额记录应同时保留在 limit-waits.json');
-    lim.stop();
-  } finally {
-    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }); // 关掉的会话还在往 chat-cache 落盘：删目录撞上就重试
-  }
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
+  const file = path.join(top, 'limit-waits.json'), now = Date.now();
+  // 先写的那份大（还带着 a 的长话），后写的那份小：不排队的话大的后落盘，盖掉小的
+  const wait = text => ({ id: 'x', at: now, due: 0, text });
+  await writeFile(file, JSON.stringify({ a: wait('长'.repeat(4e6)), b: wait('') }));
+  const lim = createLimits({ file, chat: {}, agents: {}, now: () => now });
+  await Promise.all([lim.forget(['b']), lim.forget(['a'])]);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {});
 });
 
-test('静态守卫：review-tests 监听、templateDir、os.homedir 脱敏、session.swap gone 守卫与 Windows 跨平台', async () => {
-  const devSrc = await readFile(path.join(plat, 'core/dev.mjs'), 'utf8');
-  assert.match(devSrc, /review-tests/, 'dev.mjs 文件监听包含 review-tests.json');
-  assert.match(devSrc, /\[n\.dir,\s*n\.templateDir\]/, 'resolveTestSpec 使用 n.templateDir 而非废弃的 n.skillDir');
-  assert.match(devSrc, /os\.homedir\(\)/, 'integrations 路径脱敏使用 os.homedir()');
-  const sessSrc = await readFile(path.join(plat, 'lib/agent/session.mjs'), 'utf8');
-  assert.match(sessSrc, /if \(phase === 'gone'\) \{ swapping = null; driver\?\.close\(\); return; \}/, 'swap 收尾守卫 phase === gone');
-  const wtSrc = await readFile(path.join(plat, 'bin/worktree-done.mjs'), 'utf8');
-  assert.match(wtSrc, /replace\(\/\\\\\/g,\s*'\/'\)/, 'worktree-done inside() 规范化反斜杠');
-  const snapSrc = await readFile(path.join(plat, 'bin/snapshot.mjs'), 'utf8');
-  assert.match(snapSrc, /if \(!listed\.length\)/, 'snapshot drill 防止空列表 0===0 假阳性');
-  const schedSrc = await readFile(path.join(plat, 'core/schedules.mjs'), 'utf8');
-  assert.match(schedSrc, /withExitCode/, 'schedules 使用跨平台 withExitCode');
-  const osSrc = await readFile(path.join(plat, 'lib/os.mjs'), 'utf8');
-  assert.match(osSrc, /ERRORLEVEL/, 'withExitCode 兼容 Windows cmd.exe');
+test('开着的「开发」页：命令行写进优化记录，跟着刷新', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'cb-dev-watch-')), seen = [];
+  let start, stop;
+  createDev({ home: top, selfDir: path.join(top, 'platform'), events: { addWatcher: (a, b) => { start = a; stop = b; }, emit: x => seen.push(x), clientCount: () => 1 } });
+  t.after(async () => { stop(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
+  await start();
+  // 监听刚挂上那一下的改动系统可能不报：隔半秒再写一次
+  let wrote = 0;
+  await until(async () => {
+    if (Date.now() - wrote > 500) { wrote = Date.now(); await writeFile(path.join(top, 'review-tests.json'), '{"runs":[]}'); }
+    return seen.includes('tests');
+  }, '测试页收到刷新');
+});
+
+test('模板目录里带 scripts.test 的 package.json：这段对话的「开发」页认得出能跑测试', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'cb-dev-tpl-')), dir = path.join(top, 'chat'), templateDir = path.join(top, 'tpl');
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  for (const d of [dir, templateDir]) await mkdir(d);
+  await writeFile(path.join(templateDir, 'package.json'), '{"scripts":{"test":"node --test"}}');
+  const dev = createDev({ home: path.join(top, 'home'), selfDir: path.join(top, 'platform'), tree: { nodes: async () => [{ id: 'x', name: 'x', dir, templateDir }] } });
+  let got;
+  await dev.handle({ req: { method: 'GET', headers: {} }, res: {}, url: new URL('http://x/api/dev?id=x'), send: (_, j) => { got = j; }, body: async () => ({}) });
+  assert.deepEqual([got.tests.configured, got.tests.command], [true, 'npm test']);
+});
+
+test('设置页的备份位置：用户目录写成 ~，不露用户名', async t => {
+  const top = await mkdtemp(path.join(tmpdir(), 'cb-dev-home-')), was = [process.env.HOME, process.env.USERPROFILE];
+  t.after(async () => {
+    for (const [k, v] of [['HOME', was[0]], ['USERPROFILE', was[1]]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  process.env.HOME = process.env.USERPROFILE = top;
+  await mkdir(path.join(top, '盘'));
+  await writeFile(path.join(top, 'backup.json'), JSON.stringify({ kind: 'folder', folder: path.join(top, '盘') }));
+  const dev = createDev({ home: top, selfDir: path.join(top, 'platform') });
+  let got;
+  await dev.handle({ req: { method: 'GET', headers: {} }, res: {}, url: new URL('http://x/api/dev/integrations'), send: (_, j) => { got = j; }, body: async () => ({}) });
+  assert.equal(got.backup.folder, `~${path.sep}盘`);
+});
+
+test('换配置重起到一半这段对话关了：刚起好的那个也收掉', async () => {
+  const boots = [];
+  let up;
+  const gate = new Promise(r => { up = r; });
+  const s = createSession({ id: 'x', agent: 'claude', options: {}, log: () => {}, drivers: { claude: () => {
+    const d = { closed: false }, n = boots.push(d);
+    return Object.assign(d, { kind: 'claude', id: () => 'n1', start: async () => { if (n === 2) await gate; }, history: async () => [], answer: () => false, send() {}, interrupt() {}, close() { d.closed = true; } });
+  } } });
+  await s.start();
+  s.reload('配置换了');
+  s.send('接着');
+  await until(() => boots.length === 2, '开始重起');
+  s.close();
+  boots[1].closed = false;   // 关的那一下收过了：看起好以后还收不收
+  up();
+  await until(() => boots[1].closed, '起好的那个收掉');
 });
 
 test('存 README：动笔后别处改过的不盖掉，回 409；带现在这份的 hash 存得上；不带的照旧能存', async () => {

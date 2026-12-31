@@ -10,6 +10,7 @@ import { createCatbox } from '../server.mjs';
 import { chatDirs, NO_BACKUP_MARK, sizeOf } from '../core/snapshot-plan.mjs';
 import { backupSizes } from '../core/dev.mjs';
 import { openBrowser, untilIn } from './_browser.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -96,12 +97,12 @@ test('隐藏模式 UI：新建勾选、左栏隐私锁、一键藏起与搜索�
 
     // 1. 新建勾选隐藏模式
     await page.click('button.addroot');
-    await page.waitForSelector('#ask[open] #ask-yes:not([disabled])', { timeout: 6000 });
+    await page.waitForSelector('#ask[open] #ask-yes:not([disabled])');
     await page.fill('#ask-name', '私密草稿');
     await page.check('#ask-hidden');
     await page.click('#ask-yes');
 
-    await page.waitForSelector('.node.is-hidden .hlock', { timeout: 6000 });
+    await page.waitForSelector('.node.is-hidden .hlock');
     const hidId = await page.locator('.node.is-hidden').getAttribute('data-id');
     assert.ok(hidId, '拿到隐藏对话编号');
     assert.equal(await page.isVisible('#toggle-hidden'), true, '有隐藏对话后左栏底部出现一键显隐按钮');
@@ -188,7 +189,7 @@ test('无痕模式：藏起后待办页、任务页（进行中、定时）、�
     const f = await (await page.$('#views iframe[src*="view=todo"]')).contentFrame();
     await f.waitForSelector('.todo-empty');   // 藏着：待议一栏不出现
     const text = await f.innerText('#body');
-    assert.doesNotMatch(text, /普通的话|普通定时/, '在跑的和定时在「任务」页，不在「待办」');
+    assert.doesNotMatch(text, /普通的话|普通定时/, '在跑的在「开发 › 进行中」，定时在「任务」页，都不在「待办」');
     assert.doesNotMatch(text, /私密/);
     await page.click('#toggle-hidden');
     await f.waitForFunction(() => /私密待议/.test(document.body.innerText));
@@ -198,14 +199,14 @@ test('无痕模式：藏起后待办页、任务页（进行中、定时）、�
     await page.evaluate(() => window.catboxGo('catbox', 'run'));
     await page.waitForSelector('#views iframe[src*="view=run"]');
     const s = await (await page.$('#views iframe[src*="view=run"]')).contentFrame();
-    await s.waitForSelector('.sched'); await s.waitForSelector('.run-card');
-    assert.match(await s.innerText('#body'), /普通的话[^]*普通定时/); assert.doesNotMatch(await s.innerText('#body'), /私密/);
+    await s.waitForSelector('.sched');
+    assert.match(await s.innerText('#body'), /普通定时/); assert.doesNotMatch(await s.innerText('#body'), /普通的话/, '在干活的对话不在这'); assert.doesNotMatch(await s.innerText('#body'), /私密/);
     await page.click('#toggle-hidden');
-    await s.waitForFunction(() => /私密定时/.test(document.body.innerText) && /私密的话/.test(document.body.innerText));
+    await s.waitForFunction(() => /私密定时/.test(document.body.innerText));
     await page.click('#toggle-hidden');
     await s.waitForFunction(() => !/私密/.test(document.body.innerText));
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?view=procs`);
-    await page.waitForFunction(() => /猫窝/.test(document.querySelector('.cluster .crewjobs')?.innerText || ''));
+    await page.waitForFunction(() => /猫窝/.test(document.querySelector('.cluster .crewjobs')?.innerText || '') && /普通的话/.test(document.querySelector('.live-sec')?.innerText || ''));
     assert.doesNotMatch(await page.innerText('#body'), /私密/);
   } finally {
     await ctx.close();
@@ -254,9 +255,9 @@ test('彻底删除：这台设备离线缓存里存着的它的接口数据、�
     await page.waitForSelector(`.node[data-id="${h}"]`, { state: 'detached' });
     await untilIn(page, async h => { const c = await caches.open('catbox-offline-v1'), r = await c.match(`${location.origin}/api/tree`); return r && !(await r.json()).nodes.some(n => n.id === h); }, h);
     // 清单换新以后还在一条条删：等删完再看
-    let left = await cached();
-    for (let i = 0; i < 100 && left.some(([u, t]) => /Secret(Box|Todo|Note)/.test(u + t)); i++) { await page.waitForTimeout(50); left = await cached(); }
-    assert.deepEqual(left.filter(([u, t]) => /Secret(Box|Todo|Note)/.test(u + t)).map(x => x[0]), [], '存着的都清了');
+    const secret = ([u, t]) => /Secret(Box|Todo|Note)/.test(u + t);
+    let left = [];
+    await until(async () => !(left = await cached()).some(secret), '无痕对话存着的都清了');
     assert.ok(left.some(([u]) => u.includes(`id=${o}`)), '别的对话存着的还在');
   } finally {
     await ctx.unrouteAll({ behavior: 'ignoreErrors' });

@@ -54,6 +54,12 @@ test('背景任务：后台 codex exec 和未完成的子 Agent 挂在派它的�
     const cx = agents.find(n => n.id === 'p301');
     assert.equal(cx.parent, 'a'); assert.equal(cx.agent, 'codex'); assert.equal(cx.task, '用 demo 技能打开页面');
     assert.deepEqual(nodes.filter(n => n.kind === 'job').map(n => n.id), ['pj300', 'pj414', 'pj415', 'pj418']);
+    // 正在说话的：这一轮里才起的（10 秒前那条）是前台命令，不算；这一轮以前就开着的照算
+    const now = Date.now(), run = await createCluster({ tree, selfDir: self, claudeDir, ps, cwdOf, now: () => now, sessions: async () => [{ id: 'a', phase: 'run', runAt: now - 20e3 }] }).snapshot();
+    assert.deepEqual(run.nodes.filter(n => n.kind === 'job').map(n => n.id), ['pj414', 'pj415', 'pj418']);
+    // Claude 外面包的那层 shell 不露给人看
+    const wrapped = await createCluster({ tree, selfDir: self, claudeDir, cwdOf, ps: async () => [`100 1 01:00 node ${path.join(self, 'chat-server.mjs')}`, '200 100 00:50 claude -p', "300 200 00:40 /bin/zsh -c source /x/snapshot-zsh-1.sh 2>/dev/null || true && eval 'npm run dev' < /dev/null && pwd -P >| /tmp/x"].join('\n') }).snapshot();
+    assert.equal(wrapped.nodes.find(n => n.kind === 'job').task, 'npm run dev');
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 

@@ -51,5 +51,5 @@ test('部署的退出指令经已运行的外壳处理，由正常退出流程�
 
 test('推送档测过之后接着换那台装着的', () => {
   const src = readFileSync(path.resolve(import.meta.dirname, '..', 'bin', 'push-test.mjs'), 'utf8');
-  assert.match(src, /winCheck\(dirs\)[\s\S]*if \(!c\.ok\) return \{ ok: false[\s\S]*winDeploy\(dirs\)/, '测过了才换，没过直接拦');
+  assert.match(src, /winCheck\(dirs\b[\s\S]*if \(!c\.ok\) return \{ ok: false[\s\S]*winDeploy\(dirs\)/, '测过了才换，没过直接拦');
 });

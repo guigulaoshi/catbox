@@ -15,9 +15,9 @@ Free and open source (MIT), no registration, works on macOS and Windows (Linux r
 
 ## Quick start
 
-**Option 1 — Download the desktop app (zero dependencies)**
+**Option 1 — Download the desktop app (no Node.js or Git needed)**
 
-Grab the latest build from [GitHub Releases](https://github.com/guigulaoshi/catbox/releases):
+First install and sign in to at least one CLI agent (Claude Code, Codex or Antigravity CLI); CatBox does its work through it. Then grab the latest build from [GitHub Releases](https://github.com/guigulaoshi/catbox/releases):
 
 - **macOS (Apple Silicon)**: download `CatBox-macOS-arm64.dmg`, drag `CatBox.app` into `Applications`. Since the build is not notarized by Apple, on first launch right-click `CatBox.app` → **Open** (or run `xattr -cr /Applications/CatBox.app`).
 - **Windows (x64 portable)**: download `CatBox-Windows-x64.zip`, unzip anywhere and double-click `CatBox.exe` (no admin required). If Windows SmartScreen prompts on first run, click **More info → Run anyway**.

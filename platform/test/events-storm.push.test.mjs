@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEvents, STORM } from '../core/events.mjs';
 import { createCatbox } from '../server.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -74,7 +75,7 @@ test('只读接口不发事件：连着 /api/events 挨个取一遍，一条事�
     for (let i = 0; i < reads.length; i += 8) await Promise.all(reads.slice(i, i + 8).map(u => fetch(base + u, { signal: AbortSignal.timeout(20000), redirect: 'manual' }).then(r => r.arrayBuffer()).catch(() => null)));
     // 记号：给只打记号的那段对话加一条待办（发 todos { id: 'm' }，之后加待办自己的 tree 不算）。事件按顺序送，记号到了，前面读接口要是发了事件一定已经在它前头
     await fetch(`${base}/api/dev/todos`, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'm', from: 'm', action: 'add', text: '记号' }) });
-    for (const end = Date.now() + 10000; !marked;) { if (Date.now() > end) assert.fail('等不到记号事件'); await new Promise(r => setTimeout(r, 20)); }
+    await until(() => marked, '记号事件');
     assert.deepEqual(seen, [], `只读接口发了事件：${seen.join('、')}`);
   } finally {
     ac.abort();

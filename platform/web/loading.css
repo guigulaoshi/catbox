@@ -1,14 +1,25 @@
 /* 等数据的加载动画，全平台只有这一份（平台规矩：读的不是页面本地就有的信息，等的时候一律显示）。模板用同步过去的拷贝（platform/lib/portable.json）。
-   用法：在要填数据的地方先放 <div class="cb-loading"></div>（一行里的小位置加 inline），数据来了整个换掉；读完是空的再显示空白默认态；读失败放 .cb-fail（一句「没连上」加「重试」），不画成「没有」。
+   用法：在要填数据的地方先放 <div class="cb-loading"></div>（整页、一栏、盖在图上、一行里各有各的类名，见下），数据来了整个换掉；读完是空的再显示空白默认态；读失败放 .cb-fail（一句「没连上」加「重试」），不画成「没有」。
    按钮、勾选框点了在等：写 aria-busy="true"，字后面自己转同一个小圈（只有一个图标的按钮不加圈；自己的图标在转的写 data-spins，图标用 animation: cb-spin .9s linear infinite。按钮里图标旁边的字要包一层标签；蜂蜜色底又不叫 .main、.primary 的按钮自己设 --cb-ring、--cb-track）。
-   大小只有两种：一块 22px、行内 13px。页面可以改它占多高、放哪，不改圈的大小；圈压在同色底上看不清时，在外层改 --cb-ring（弧）和 --cb-track（底环）。
-   框还没打开时的底图、样式表还没到的那一刻用 /loading.svg，写 26px（画出来的圈一样大）。 */
+   圈的大小和落点都在这里定死，页面只挑一种类名，不改它的宽高、边距、位置，也不写行内样式（platform/test/loading-one.test.mjs 拦着）；要换位置就换类名或换放它的容器：
+     cb-loading cb-page   整页都在等（页头、页签已经画出来的也算）：落在页面 30% 高处，和外壳垫在框底下的圈同一点，页面接手时不跳
+     cb-loading cb-pane   并排几栏里的一栏在等：落在这一栏 30% 高处，这一栏要有定位（position: relative）；栏里有页头、要和旁边几栏对齐的，在这一栏上设 --cb-top（页头的高）
+     cb-loading           页面里的一块在等，旁边别的内容已经在：占 96px 高，居中
+     cb-loading cb-cover  盖在图、视频、地图上：正中间，点得到下面
+     cb-loading inline    一行里的一个位置：13px，和字对齐；其余都是 22px
+   圈压在同色底上看不清时，在外层改 --cb-ring（弧）和 --cb-track（底环）；要它停着不转（没连上、等不到），设 --cb-run: paused。
+   框还没打开时的底图、样式表还没到的那一刻用 /loading.svg，写 center 30% / 26px（画出来的圈一样大，和 cb-page 同一点）。 */
 .cb-loading { display: flex; align-items: center; justify-content: center; min-height: 96px; }
 /* 收起来就真收起来：上面、下面的 display 会盖过 hidden 属性自带的隐藏 */
 .cb-loading[hidden] { display: none !important; }
 /* 用 transform 转（显卡自己转，页面忙的时候也不卡）；不用会动的 svg 当背景：那种每一帧都要整块重画 */
-.cb-loading::before { content: ""; box-sizing: border-box; flex: none; width: 22px; height: 22px; border: 2.4px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite; }
+.cb-loading::before { content: ""; box-sizing: border-box; flex: none; width: 22px; height: 22px; border: 2.4px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite var(--cb-run, running); }
 @keyframes cb-spin { to { transform: rotate(1turn); } }
+/* 30% 高处：背景图写 center 30% / 26px 时圈的上沿在 0.3 × (高 − 26px) + 2px */
+.cb-loading.cb-page { position: fixed; inset: 0; min-height: 0; pointer-events: none; }
+.cb-loading.cb-pane { position: absolute; inset: var(--cb-top, 0px) 0 0; min-height: 0; pointer-events: none; }
+:is(.cb-page, .cb-pane).cb-loading::before { position: absolute; top: calc(30% - 5.8px); left: calc(50% - 11px); }
+.cb-loading.cb-cover { position: absolute; inset: 0; z-index: 1; min-height: 0; pointer-events: none; }
 .cb-loading.inline { display: inline-flex; min-height: 0; vertical-align: middle; }
 .cb-loading.inline::before { width: 13px; height: 13px; border-width: 1.7px; }
 button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { content: ""; display: inline-block; box-sizing: border-box; flex: none; width: 13px; height: 13px; margin-left: 6px; vertical-align: -2px; border: 1.7px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite; }

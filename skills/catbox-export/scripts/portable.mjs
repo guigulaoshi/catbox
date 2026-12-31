@@ -2,10 +2,11 @@
 // 跨系统兼容层（macOS / Linux / Windows）：各系统真不一样、平台和模板都会碰到的几件事只写在这里，别处不直接判断 win32。
 // 不 import 任何本仓库的文件：模板和技能拷一份进自己目录（node platform/bin/portable-sync.mjs，清单在同目录 portable.json），
 // 导成独立仓库也能用；拷贝跟这份不一样，平台测试（test/portable.test.mjs）会拦下。平台自己经 lib/os.mjs 用它。
-// 收的几件事：几个进程写同一个文件时排队（withFileLock）、是不是 Windows、PATH 叫什么、找命令、起命令（npm 这类 .cmd 要经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪、收一整棵进程（killTree）、改名盖过去被占着时重试（renameRetrySync）、外面来的网络路径先拦下（strayNetPath）。
+// 收的几件事：几个进程写同一个文件时排队（withFileLock）、是不是 Windows、PATH 叫什么、补 PATH（withPath）、找命令、拆一行命令（splitCommand）、起命令（npm 装的 .cmd 直接起它背后的程序，认不出的经 cmd.exe）、起 Python 用哪个命令、虚拟环境里的 python 在哪、收一整棵进程（killTree）、改名盖过去被占着时重试（renameRetrySync）、外面来的网络路径先拦下（strayNetPath）。
 import { execFileSync } from 'node:child_process';
-import { lstatSync, renameSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +35,27 @@ export function fileOf(url) {
 // 环境变量里 PATH 那一项的名字（Windows 上常是 Path，且不分大小写）
 export const pathKey = (env = process.env) => (IS_WIN ? Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'Path' : 'PATH');
 
+export const pathOf = (env = process.env) => String(env[pathKey(env)] || '');
+
+// 常见的命令安装位置：从图形程序或计划任务里起来时 PATH 往往不全
+export function binDirs({ home = homedir(), env = process.env } = {}) {
+  if (!IS_WIN) return { front: [path.join(home, '.local/bin'), '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'], back: ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] };
+  const pf = env.ProgramFiles || 'C:\\Program Files', local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), roaming = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  return {
+    front: [path.join(home, '.local', 'bin'), path.join(roaming, 'npm'), path.join(pf, 'nodejs'), path.join(pf, 'Git', 'cmd')],
+    back: [path.join(pf, 'Git', 'usr', 'bin'), path.join(local, 'Microsoft', 'WindowsApps'), path.join(local, 'Microsoft', 'WinGet', 'Links')],
+  };
+}
+
+// 补好 PATH 的环境（不改传进来的那份）：常见位置在前、系统目录在后，去重
+export function withPath(env = process.env, { home = homedir(), first = [] } = {}) {
+  const key = pathKey(env), { front, back } = binDirs({ home, env });
+  const out = { ...env };
+  if (IS_WIN) for (const k of Object.keys(out)) if (k !== key && k.toUpperCase() === 'PATH') delete out[k];
+  out[key] = [...new Set([...first, ...front, ...pathOf(env).split(path.delimiter), ...back].filter(Boolean))].join(path.delimiter);
+  return out;
+}
+
 // 按 PATH 找命令，找到给完整路径，没有给 ''。Windows 上照 PATHEXT 补 .exe / .cmd 等；
 // winget 装的命令是「应用执行别名」（重解析点），stat 读不了、lstat 看得见
 export function which(bin, env = process.env) {
@@ -48,15 +70,51 @@ export function which(bin, env = process.env) {
   return '';
 }
 
+// 把一行命令拆成一个个参数：按空格拆，认单双引号；反斜杠转义后面那个字。
+// Windows 的路径里全是反斜杠：只有后面跟着引号、空白时才算转义，别的照原样留着
+export function splitCommand(text, win = IS_WIN) {
+  const out = []; let cur = '', quote = '', had = false;
+  const escapes = i => i + 1 < text.length && (!win || (quote ? text[i + 1] === quote : /["'\s]/.test(text[i + 1])));
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; else if (c === '\\' && quote === '"' && escapes(i)) cur += text[++i]; else cur += c; continue; }
+    if (c === '"' || c === "'") { quote = c; had = true; continue; }
+    if (c === '\\' && escapes(i)) { cur += text[++i]; had = true; continue; }
+    if (/\s/.test(c)) { if (cur || had) out.push(cur); cur = ''; had = false; continue; }
+    cur += c; had = true;
+  }
+  if (quote) throw new Error('命令里的引号没配对');
+  if (cur || had) out.push(cur);
+  return out;
+}
+
+// npm 装的命令是个 .cmd，只转一道手：从里面认出真正的程序（自带的 exe，或 node 加一个 js），直接起它。认不出回 null
+// 兼容老版 cmd-shim 的 IF EXIST "%~dp0\node.exe" (...) ELSE (node ... %*) 双分支：按行遍历所有非注释匹配，取首个真正存在的目标
+export const shimTarget = (file, env) => {
+  const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const dir = path.dirname(file) + path.sep, own = path.join(dir, 'node.exe'), node = existsSync(own) ? own : 'node';
+  for (const line of raw.split(/\r?\n/)) {
+    if (/^\s*(?:@?REM\b|::)/i.test(line)) continue;
+    const m = /(?:^|[\s@(])(?:"([^"\r\n]+)"|node)(?:[ \t]+"([^"\r\n]+)")?[ \t]+%\*[ \t)]*$/i.exec(line);
+    if (!m) continue;
+    const [prog, ...pre] = [m[1] || node, m[2]].filter(Boolean).map(s => s.replace(/(?:%~dp0|%dp0%)\\?/gi, () => dir).replace(/%_prog%/gi, () => node));
+    const exe = which(prog, env);
+    if (/\.exe$/i.test(exe) && pre.every(f => existsSync(f))) return [exe, ...pre];
+  }
+  return null;
+};
+
 // 起一个命令用的 [程序, 参数]，交给 spawn / execFile（不要再加 shell: true）。
-// Windows 上 npm、npx 等是 .cmd 批处理，Node 不经 cmd.exe 起不来（报 EINVAL / ENOENT）：换成 cmd.exe /d /c <命令> <参数>。
-// 经 cmd.exe 时参数里的 & | < > ^ % " 会被它解释，带这些字的参数直接报错，别指望转义。
+// Windows 上 npm 装的命令、npm、npx 自己都是 .cmd 批处理，Node 直接起报 EINVAL / ENOENT：认得出背后真正程序的直接起那个（参数原样，不怕特殊字符），
+// 认不出的（npm、npx、手写的批处理）换成 cmd.exe /d /c <命令> <参数>。经 cmd.exe 时参数里的 & | < > ^ % " 会被它解释，带这些字的参数直接报错，别指望转义。
 const BATCH = /^(npm|npx|pnpm|yarn|corepack)$/i;
 export function command(bin, args = [], env = process.env) {
   if (!IS_WIN) return [bin, args];
   const found = which(bin, env);
   const batch = /\.(cmd|bat)$/i.test(found || bin) || (!found && BATCH.test(bin));
   if (!batch) return [found || bin, args];
+  const real = found && shimTarget(found, env);
+  if (real) return [real[0], [...real.slice(1), ...args]];
   const bad = args.find(a => /[&|<>^%"\r\n]/.test(String(a)));
   if (bad != null) throw new Error(`经 cmd.exe 起 ${bin} 时参数不能带 & | < > ^ % "：${bad}`);
   return [env.ComSpec || 'cmd.exe', ['/d', '/c', bin, ...args]];

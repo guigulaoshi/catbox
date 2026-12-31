@@ -153,10 +153,7 @@ test('flush 在锁外等网络：不阻塞并发 mark/post，且保留期间新�
   await slowEntered;
 
   // flush 尚未结束时，并发 mark 与 post 立即完成，不被锁阻塞
-  let markDone = false;
   await n.mark('c', '并发黄点');
-  markDone = true;
-  assert.equal(markDone, true);
   assert.equal(await n.post('b', '期间新增'), false);
 
   // 放行慢网络，flush 完成，a 被移除，期间新增的 b 仍保留在 pending 中

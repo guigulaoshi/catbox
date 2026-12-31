@@ -42,7 +42,11 @@ test('设置里只显示两个重启按钮，说明放在悬停提示里，确�
   const labels = ['重启猫窝', '重启服务'];
   const titles = ['让电脑上的猫窝 App 退出再自动打开，服务全部重起', '电脑上的猫窝服务全部停掉再起来，App 不动'];
   try {
+    // 确认以后按钮一直转，服务换了启动编号才停：这里的假重启不真停服务，编号跟着重启次数和外壳重启次数变
+    let shellRestarts = 0;
+    const pinged = page => page.route('**/api/ping?probe=1', r => r.fulfill({ json: { ok: true, boot: `b${restarts}-${shellRestarts}` } }));
     const ask = async (page, frame, sel, yes) => {
+      await frame.waitForSelector(`${sel}:not([aria-busy])`);
       await frame.click(sel);
       await page.waitForFunction(() => document.getElementById('notice')?.open);
       const msg = await page.textContent('#notice-msg');
@@ -58,6 +62,7 @@ test('设置里只显示两个重启按钮，说明放在悬停提示里，确�
     const until = async (page, fn) => { for (let i = 0; i < 60 && !fn(); i++) await page.waitForTimeout(50); };
     const plain = await browser.newPage();
     plain.on('request', r => { if (r.url().includes('/api/system/restart')) restartAsked.push(r.url()); });
+    await pinged(plain);
     const f = await settings(plain);
     await checkButtons(f, labels, titles);
     assert.match(await ask(plain, f, '#relaunch-svc', false), /重启服务/);
@@ -76,6 +81,7 @@ test('设置里只显示两个重启按钮，说明放在悬停提示里，确�
     try {
       const app = await appCtx.newPage();
       await app.addInitScript(() => { if (window.top === window) { window.__relaunch = 0; window.catbox = { relaunch: async () => { window.__relaunch++; return { ok: true }; } }; } });
+      await pinged(app);
       const g = await settings(app);
       await checkButtons(g, labels, titles);
       assert.match(await ask(app, g, '#relaunch-svc', true), /重启服务/);
@@ -87,12 +93,23 @@ test('设置里只显示两个重启按钮，说明放在悬停提示里，确�
       assert.equal(await app.evaluate(() => window.__relaunch), 0, '取消了不重启');
       await ask(app, g, '#relaunch', true);
       await app.waitForFunction(() => window.__relaunch === 1);
+      await g.waitForSelector('#relaunch[aria-busy="true"]');
+      assert.equal(await g.innerText('#relaunch'), '正在重启…', '还没重启好：一直转着');
+      shellRestarts++;
+      await g.waitForSelector('#relaunch:not([aria-busy])');
+      assert.equal(await g.innerText('#relaunch'), '重启猫窝', '起来了恢复原样');
       assert.equal(restarts, 3, '桌面外壳里是退出再打开，不走重启服务');
       // 电脑上的 App 开着：手机、浏览器里点「重启猫窝」，那边不再问、直接退出再打开，服务不另外重启
       await ask(plain, f, '#relaunch', true);
       await app.waitForFunction(() => window.__relaunch === 2, null, { timeout: 5000 });
       assert.equal(await app.evaluate(() => document.getElementById('notice')?.open || false), false, '电脑那边不再弹窗问');
       assert.equal(restarts, 3, '交给电脑上的 App 重启，不另外重启服务');
+      // 等满两分钟启动编号都没换：说一声，不悄悄变回去
+      await app.waitForFunction(() => window.__relaunch === 2);
+      await f.waitForFunction(() => document.getElementById('relaunch').textContent === '正在重启…');   // 开始计时了才拨钟
+      const said = plain.waitForEvent('dialog');
+      await f.evaluate(() => { const real = Date.now; Date.now = () => real() + 130000; });
+      const dialog = await said; assert.match(dialog.message(), /还没重启好/); await dialog.accept();
       const english = new URL(f.url());
       english.searchParams.set('lang', 'en');
       await f.goto(english.href);
@@ -125,7 +142,7 @@ test('确认框还开着又来一个：前一个当「否」了结，新的照�
     assert.equal(await page.evaluate(() => Promise.race([window.first, new Promise(r => setTimeout(() => r('还在等'), 2000))])), false, '前一个当「否」了结');
     await page.waitForFunction(() => window.__closed > 0);   // 前一个迟到的关闭到了、处理完了
     assert.equal(await page.evaluate(() => document.getElementById('notice').open), true, '新的还开着');
-    await page.click('#notice-yes', { timeout: 3000 });
+    await page.click('#notice-yes');
     assert.equal(await page.evaluate(() => Promise.race([window.second, new Promise(r => setTimeout(() => r('还在等'), 2000))])), true);
     for (let i = 0; i < 60 && restarts < 1; i++) await page.waitForTimeout(50);
     assert.equal(restarts, 1);

@@ -46,8 +46,8 @@ export function scrub(input, who = {}) {
   s = s.replace(/(^|[^\w-])((?:[A-Za-z]-)?-Users-)(?!\[)[^\s"'`\\/]+/g, '$1$2[user]');
   s = s.replace(/(^|[\s"'=(（：])\\\\(?![?.\\])[A-Za-z0-9._-]+(?=\\)/g, '$1\\\\[host]');
   // 对话目录里面的文件名多半是个人内容：只留 .catbox 下那几样平台固定的名字
-  // 带空格的文件名认到扩展名为止；宁可多抹
-  s = s.replace(/\bchats([\\/]+)(?!\[)(?:[^\n"'`<>]*?\.[A-Za-z0-9]{1,8}(?![\w./\\-])|[^\s"'`<>]*(?: [^\s"'`<>]*[\\/][^\s"'`<>]*)*)/g, (all, sep) => {
+  // 不误伤 /api/chats/... 路由，也不跨括号/方括号/冒号把同一行后面的报错文案和堆栈吞掉
+  s = s.replace(/(?<![\\/][Aa][Pp][Ii][\\/])\bchats([\\/]+)(?!\[)(?:[^\n"'`<>\[\]():]*?\.[A-Za-z0-9]{1,8}(?![\w./\\-])|[^\s"'`<>\[\]():]*(?: [^\s"'`<>\[\]():]*[\\/][^\s"'`<>\[\]():]*)*)/g, (all, sep) => {
     const kept = /[\\/]\.catbox[\\/]+(?:chat\.json|todos\.json|schedules\.json|history|tabs|docs|keep|sync)/.exec(all);
     return `chats${sep}[chat]${kept ? kept[0] : ''}`;
   });

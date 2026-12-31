@@ -4,6 +4,7 @@
 //   2. 攻击测试：另起一套，先确认没配过设备时外面的口不开，要个配对码把口打开，再查没配对的设备、跨站、路径穿越、假凭据、配对码暴力猜都得拦住（probe.mjs）
 //   导出的仓库审不审（私人词、密钥、逐文件、历史）是导出测试的事：bin/export-review.mjs
 //   node platform/bin/export-checks.mjs [i18n probe]   只跑这几步；有一项没过退出码 1
+import '../lib/help.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';

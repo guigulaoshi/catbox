@@ -11,6 +11,7 @@ import { dropAgentFiles } from '../core/agent-files.mjs';
 import { alive, killTree } from '../lib/os.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { createCatbox } from '../server.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -102,7 +103,7 @@ test('彻底删除无痕对话后，catbox.sqlite3 / limit-waits.json / bg-waiti
     // 后台命令的日志：无痕的一份已经跑完（登记划掉了）、一份还在跑；普通对话的一份
     const cwd = chatsDir;
     const ended = await box.runs.start({ from: sid, name: '绝密任务', command: 'echo 绝密输出', cwd });
-    for (let i = 0; i < 400 && !/绝密输出/.test(readFileSync(ended.log, 'utf8')); i++) await new Promise(r => setTimeout(r, 25));
+    await until(() => /绝密输出/.test(readFileSync(ended.log, 'utf8')), '后台命令写出输出');
     const { [ended.id]: _ended, ...left } = JSON.parse(readFileSync(path.join(home, 'runs.json'), 'utf8'));
     writeFileSync(path.join(home, 'runs.json'), JSON.stringify(left));
     const going = await box.runs.start({ from: sid, name: '绝密服务', command: `"${process.execPath.replace(/\\/g, '/')}" -e "setInterval(() => {}, 1e3)"`, cwd });
@@ -159,7 +160,8 @@ test('彻底删除无痕对话后，catbox.sqlite3 / limit-waits.json / bg-waiti
     assert.equal(rawDb.includes(secretPath), false, 'SQLite 文件字节中不留无痕对话路径');
   } finally {
     for (const pid of pids) killTree(pid, 'SIGKILL');
+    await until(() => !pids.some(alive), '后台命令退出');
     box.server.closeAllConnections(); box.server.close();
-    rmSync(top, { recursive: true, force: true });
+    rmSync(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

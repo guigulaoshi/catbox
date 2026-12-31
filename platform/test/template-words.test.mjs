@@ -20,10 +20,10 @@ test('模板英文：收 name、description、各页面的 name 和 description'
 });
 
 // 模板往「存储」「工具」两页报的条目是服务端拼出来的字，词典只认得模板自己带的
-test('自媒体报给「存储」的组名、说明、保存位置都有英文', async () => {
+test('自媒体报给「存储」的组名、说明、保存位置都有英文', async t => {
   const dir = path.join(here, '..', '..', 'templates', 'media');
   const src = await readFile(path.join(dir, 'media', 'manage', 'tools.mjs'), 'utf8').catch(() => '');
-  if (!src) return;
+  if (!src) return t.skip('独立导出的仓库不带自媒体模板');
   const words = await templateWords({ templatesDir: path.dirname(dir) });
   const said = [...src.matchAll(/await add\('缓存', '[^']+', '([^']+)', '([^']+)'/g)].flatMap(m => [m[1], m[2]])
     .concat([...src.matchAll(/await dep\('[^']+', '[^']+', '([^']*)', '([^']+)'/g)].flatMap(m => [m[1], m[2]]))

@@ -57,22 +57,21 @@ test('以前记下、没有期限的也按记下的时间算；手动改回待�
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
-test('到期待议：讨论后换了选项，选 B 照新选项办；放回去等换回原话、算延过一次；没记时间的从现在起算', async () => {
+test('到期待议：自定义答案立刻转为待办不问 Agent；放回去等换回原话、算延过一次；没记时间的从现在起算', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-wait-re-')), file = path.join(top, '.catbox', 'todos.json');
   let t = Date.now();
   const dev = createDev({ home: top, selfDir: plat, catboxDir: top, tree: { nodes: async () => [], find: async () => null }, now: () => t,
-    triageDecide: async () => ({ decided: false, reply: '换个办法', options: [{ key: 'A', label: '接着催' }, { key: 'B', label: '换一家做' }] }) });
+    triageDecide: async () => assert.fail('自定义答案也不该问 Agent') });
   const read = async id => JSON.parse(await readFile(file, 'utf8')).items.find(x => x.id === id);
   try {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, JSON.stringify({ items: [{ id: 'a', text: '等报价', status: 'waiting', at: t - 9 * DAY }, { id: 'b', text: '等回信', status: 'waiting', at: t - 9 * DAY }, { id: 'c', text: '手写的', status: 'waiting' }] }));
     assert.equal(await dev.expireWaiting(), 2);
     assert.deepEqual([(await read('c')).status, (await read('c')).waitUntil], ['waiting', t + 7 * DAY]);
-    await dev.replyTriage({ id: 'catbox', itemId: 'a', text: '还有别的办法吗' });
-    assert.deepEqual((await read('a')).options.map(o => o.label), ['接着催', '换一家做']);
-    await dev.replyTriage({ id: 'catbox', itemId: 'a', pick: 'B' });
+    const r = await dev.replyTriage({ id: 'catbox', itemId: 'a', text: '直接换一家做' });
+    assert.equal(r.decided, true);
     const a = await read('a');
-    assert.deepEqual([a.status, a.kind, a.text], ['todo', undefined, '等报价\n已定：B 换一家做']);
+    assert.deepEqual([a.status, a.kind, a.text], ['todo', undefined, '等报价\n已定：直接换一家做']);
     await dev.mutateTodo({ id: 'catbox', action: 'status', itemId: 'b', status: 'waiting' });
     assert.deepEqual([(await read('b')).text, (await read('b')).waitTimes], ['等回信', 1]);
     t += 8 * DAY; await dev.expireWaiting();

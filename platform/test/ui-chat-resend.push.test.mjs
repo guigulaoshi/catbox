@@ -31,7 +31,7 @@ test('Agent 在跑，长文转附件上传时又点了发送：只发一次，�
     await page.waitForSelector('#pics .pic[data-wait]');
     await page.click('#go');
     go();
-    await until('发出去了', () => calls.includes('send'));
+    await until(() => calls.includes('send'), '发出去了');
     // 探针发出时，同一串里要发的停止早该到了
     await page.waitForFunction(() => !document.querySelector('#pics .pic'));
     await page.evaluate(() => fetch('/term/api/probe').then(r => r.text()));

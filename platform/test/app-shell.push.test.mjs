@@ -8,12 +8,18 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { playwright } from './_browser.mjs';
+import { measureMute } from './_contrast.mjs';
+import { until as waitUntil } from './_until.mjs';
 
 const plat = path.dirname(import.meta.dirname), require = createRequire(import.meta.url);
 const pw = playwright();
 const electronDir = [path.join(plat, 'app'), path.join(plat, '../../../platform/app')].map(d => path.join(d, 'node_modules/electron')).find(d => existsSync(path.join(d, 'index.js')));
 const skip = !pw ? '没装 Playwright' : !electronDir ? '没装 Electron（cd app && npm install）' : false;
 const HTML = { 'Content-Type': 'text/html; charset=utf-8' };
+// 改试验用的那份外壳程序；要换的那段找不到就失败
+const patch = async (file, from, to) => { const src = await readFile(file, 'utf8'); assert.ok(src.includes(from), `${path.basename(file)} 里找不到要换的：${from}`); await writeFile(file, src.replace(from, to)); };
+// 外壳每起一次服务就记下那个进程
+const noteSpawns = repo => patch(path.join(repo, 'app/os-shell.mjs'), '    child.unref();\n', '    child.unref();\n    (globalThis.__spawned ||= []).push(child);\n');
 
 test('桌面外壳：嵌外站不弹浏览器、点开才弹；跨端口子框外链与主题同步；服务停了再回来自己恢复；菜单是界面的语言', { skip, timeout: 120000 }, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-app-'));
@@ -44,9 +50,10 @@ test('桌面外壳：嵌外站不弹浏览器、点开才弹；跨端口子框�
     // 起停服务的脚本换成空的：外壳照叫，什么也不起
     await mkdir(path.join(repo, 'bin')); await writeFile(path.join(repo, 'bin/start.mjs'), '');
     // 不碰系统浏览器：交给系统的都记下来
-    await writeFile(path.join(repo, 'app/os-shell.mjs'), (await readFile(path.join(repo, 'app/os-shell.mjs'), 'utf8')).replace('export function openExternal(url, shell) {', 'export function openExternal(url, shell) {\n  (globalThis.__opened ||= []).push(url); return;'));
+    // 换没换上要核对：没换上的话下面点链接会真弹系统浏览器
+    await patch(path.join(repo, 'app/os-shell.mjs'), 'export function openExternal(url, shell) {', 'export function openExternal(url, shell) {\n  (globalThis.__opened ||= []).push(url); return;');
     app = await pw._electron.launch({ executablePath: require(electronDir), args: ['--host-resolver-rules=MAP out.invalid ~NOTFOUND', path.join(repo, 'app')], env: { ...process.env, CATBOX_HEADLESS: '1', CATBOX_PORT: String(port), CATBOX_CHAT_PORT: '1', CATBOX_APP_DATA: path.join(top, 'data'), CATBOX_HOME: path.join(top, 'home') } });
-    const until = async (what, fn) => { for (const end = Date.now() + 40000; ;) { const v = await fn().catch(() => null); if (v) return v; assert.ok(Date.now() < end, what); await new Promise(r => setTimeout(r, 50)); } };
+    const until = (what, fn) => waitUntil(() => fn().catch(() => null), what, 40000);
     // 都从 Electron 那头看：top 是最外层，page 是右栏那一页；evaluate 里按地址找框
     const urls = () => app.evaluate(({ BaseWindow }) => { const wc = BaseWindow.getAllWindows()[0].contentView.children[0].webContents; return wc.mainFrame.framesInSubtree.map(f => f.url); });
     const run = (at, js) => app.evaluate(({ BaseWindow }, [u, code]) => { const f = BaseWindow.getAllWindows()[0].contentView.children[0].webContents.mainFrame.framesInSubtree.find(x => (u ? x.url.endsWith(u) : !x.parent)); return f ? f.executeJavaScript(code, true) : null; }, [at, js]);
@@ -107,20 +114,23 @@ test('桌面外壳：服务起不来，试几次就停手，窗口里写明报�
     await mkdir(path.join(repo, 'bin')); await writeFile(hits, '');
     await writeFile(path.join(repo, 'bin/start.mjs'), `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(hits)}, 'x'); console.error('Error: 端口被占了'); process.exit(1);`);
     // 每次叫的间隔 10 秒、一共等 30 秒：缩到一共等 1 秒、随叫随起
-    const main = path.join(repo, 'app/main.mjs'), src = await readFile(main, 'utf8'), quick = src.replace('i < 150 && win', 'i < 5 && win').replace('Date.now() - startedAt < 10000', 'Date.now() - startedAt < 300');
-    assert.notEqual(quick, src); await writeFile(main, quick);
+    const main = path.join(repo, 'app/main.mjs');
+    await patch(main, 'i < 150 && win', 'i < 5 && win');
+    await patch(main, 'Date.now() - startedAt < 10000', 'Date.now() - startedAt < 300');
+    await noteSpawns(repo);
+    await patch(main, '} finally { healing = false; }', '} finally { healing = false; globalThis.__healDone = true; }');
     const free = await new Promise(ok => { const s = http.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
     app = await pw._electron.launch({ executablePath: require(electronDir), args: [path.join(repo, 'app')], env: { ...process.env, CATBOX_HEADLESS: '1', CATBOX_PORT: String(free), CATBOX_APP_DATA: path.join(top, 'data'), CATBOX_HOME: path.join(top, 'home') } });
     const run = js => app.evaluate(({ BaseWindow }, code) => BaseWindow.getAllWindows()[0].contentView.children[0].webContents.executeJavaScript(code, true), js).catch(() => null);
-    const until = async (what, fn) => { for (const end = Date.now() + 25000; ;) { const v = await fn(); if (v) return v; assert.ok(Date.now() < end, what); await new Promise(r => setTimeout(r, 50)); } };
+    const until = (what, fn) => waitUntil(fn, what);
     const count = async () => (await readFile(hits, 'utf8')).length, failed = () => run("location.pathname.endsWith('start-fail.html') && !document.getElementById('retry').disabled");
     await until('停在说明页', failed);
     assert.match(await run("document.getElementById('err').textContent"), /端口被占了/);
     assert.match(await run("document.getElementById('log').textContent"), /restart\.log$/);
-    // 日志路径标 translate="no"（前缀正常译），浅色 --mute 达标（#5f6370），.btn:active 带 :not(:disabled)
+    // 日志路径标 translate="no"（前缀正常译），浅色次要文字对比度达标，.btn:active 带 :not(:disabled)
     assert.match(await run("document.querySelector('#log span[translate=\"no\"]')?.textContent || ''"), /restart\.log$/);
     await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'light'; });
-    await until('浅色 --mute 为 #5f6370', async () => (await run("getComputedStyle(document.documentElement).getPropertyValue('--mute').trim()")) === '#5f6370');
+    await until('浅色次要文字对比度达标', async () => (await run(`(${measureMute})()`)) >= 4.5);
     assert.match(await readFile(path.join(plat, 'app/start-fail.html'), 'utf8'), /\.btn:active:not\(:disabled\)/);
     // 复制报错按钮：权限放行，点后写入剪贴板
     await app.evaluate(({ clipboard }) => clipboard.writeText(''));
@@ -128,13 +138,18 @@ test('桌面外壳：服务起不来，试几次就停手，窗口里写明报�
     await until('复制报错写入剪贴板', async () => (await app.evaluate(({ clipboard }) => clipboard.readText())).includes('端口被占了'));
     const copyLabel = await run("document.getElementById('copy').textContent");
     assert.match(copyLabel, /已复制|Copied/);
-    // 停手前叫起的最后一个进程可能还没跑到记数那行（机器忙时）：先等次数稳住一秒（比间隔长几倍，没停手的稳不住）
-    let n = await count(), since = Date.now();
-    await until('次数稳住', async () => { const c = await count(); if (c !== n) { n = c; since = Date.now(); } return Date.now() - since > 1000; });
+    // 说明页是叫完最后一次、停了手才出来的：等叫起的进程都退完再数
+    const spawned = () => app.evaluate(() => (globalThis.__spawned || []).map(c => c.exitCode));
+    await until('叫起的都退完了', async () => (await spawned()).every(code => code !== null));
+    const n = await count();
     assert.ok(n >= 1 && n <= 5, `叫了 ${n} 次`);
-    // 停手后不自己再来：再等过去好几个间隔，次数不变
-    const until2 = Date.now() + 1500; while (Date.now() < until2) await new Promise(r => setTimeout(r, 100));
-    assert.equal(await count(), n);
+    assert.equal((await spawned()).length, n);
+    // 停手后不自己再来：页面又载本机页面没载成（服务还没起来）这种动静，走完补救那一步也不再叫
+    await run(`location.href = 'http://127.0.0.1:${free}/'`);
+    await until('补救那一步走完', () => app.evaluate(() => globalThis.__healDone === true));
+    assert.equal((await spawned()).length, n);
+    await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].contentView.children[0].webContents.navigationHistory.goBack());
+    await until('回到说明页', failed);
     await run("document.getElementById('retry').click()");
     await until('点了重试才再起', async () => (await count()) > n);
     await until('还是起不来，又停在说明页', failed);
@@ -167,8 +182,8 @@ test('桌面外壳：远端电脑连不上，页面写人话不露错误码，�
     await cp(path.join(plat, 'app'), path.join(repo, 'app'), { recursive: true, filter: f => !f.includes('node_modules') });
     await mkdir(path.join(repo, 'bin')); await writeFile(path.join(repo, 'bin/start.mjs'), '');
     // 无头时外壳只认本机：试验的这份放开，清单里先写好一台「远端」（回环地址准走 http）
-    const main = path.join(repo, 'app/main.mjs'), src = await readFile(main, 'utf8'), open = src.replace('(STAGING || HEADLESS) ? hostStore.list().list[0] : hostStore.active()', 'hostStore.active()');
-    assert.notEqual(open, src); await writeFile(main, open);
+    await patch(path.join(repo, 'app/main.mjs'), '(STAGING || HEADLESS) ? hostStore.list().list[0] : hostStore.active()', 'hostStore.active()');
+    await noteSpawns(repo);
     srv = await serve(0);
     const { port } = srv.address();
     await stop(srv); srv = null;
@@ -176,11 +191,11 @@ test('桌面外壳：远端电脑连不上，页面写人话不露错误码，�
     await writeFile(path.join(data, 'hosts.json'), JSON.stringify({ current: 'far', hosts: [{ id: 'far', name: '书房', origin: `http://127.0.0.1:${port}` }] }));
     app = await pw._electron.launch({ executablePath: require(electronDir), args: [path.join(repo, 'app')], env: { ...process.env, CATBOX_HEADLESS: '1', CATBOX_PORT: '1', CATBOX_APP_DATA: data, CATBOX_HOME: path.join(top, 'home') } });
     const run = js => app.evaluate(({ BaseWindow }, code) => BaseWindow.getAllWindows()[0].contentView.children[0].webContents.executeJavaScript(code, true), js).catch(() => null);
-    const until = async (what, fn) => { for (const end = Date.now() + 25000; ;) { const v = await fn(); if (v) return v; assert.ok(Date.now() < end, what); await new Promise(r => setTimeout(r, 50)); } };
+    const until = (what, fn) => waitUntil(fn, what);
     const failed = () => run("location.pathname.endsWith('remote-fail.html') && !!document.getElementById('why').textContent"), far = () => run("!!document.getElementById('far')");
     await until('停在连不上页', failed);
     const text = await run('document.body.innerText');
-    assert.match(text, /那台电脑开着，但 CatBox 没在运行。|That computer is on, but CatBox isn't running on it\./);
+    assert.match(text, /那台电脑开着，但 CatBox 没在运行，或者|That computer is on, but CatBox isn't running on it, or/);
     assert.doesNotMatch(text, /ERR_/);
     srv = await serve(port);
     await until('那台回来了自己接上', far);
@@ -192,6 +207,10 @@ test('桌面外壳：远端电脑连不上，页面写人话不露错误码，�
     await until('重试没成，按钮放开', async () => (await failed()) && (await run("!document.getElementById('retry').disabled")));
     srv = await serve(port);
     await until('再次自己接上', far);
+    // 连着远端：不起本机服务；远端页面要选本机目录，系统对话框不弹、什么也拿不到（地址同样是回环地址，只靠远端这一条拦）
+    assert.equal(await app.evaluate(() => (globalThis.__spawned || []).length), 0, '停在远端时不起本机服务');
+    await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: ['/picked'] }); });
+    assert.equal(await run("window.catbox.pickDir('')"), '');
   } finally {
     await app?.close();
     if (srv) await stop(srv);

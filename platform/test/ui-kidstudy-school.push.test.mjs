@@ -5,13 +5,13 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openBrowser } from './_browser.mjs';
 
 const tpl = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../templates/kidstudy');
 
 async function schoolTab(browser, dir) {
-  const { createKidStudyServer } = await import(path.join(tpl, 'server.mjs'));
+  const { createKidStudyServer } = await import(pathToFileURL(path.join(tpl, 'server.mjs')).href);
   const app = createKidStudyServer({ dataDir: dir, port: 0, host: '127.0.0.1' });
   const { port } = await app.start();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 800 } });

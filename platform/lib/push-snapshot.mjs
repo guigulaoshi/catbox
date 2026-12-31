@@ -10,6 +10,18 @@ const NAME = /^push-(\d+)$/;
 // git 从钩子里给的这几样指着原来那份，带进去会认错仓库
 const cleanEnv = env => { const e = { ...env }; for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR']) delete e[k]; return e; };
 
+// pre-push 钩子的标准输入，一行一个「本地名 本地提交 远端名 远端提交」→ 要推的提交（不重样；删分支的本地提交全是 0，不算）。一行都没有回 null
+export function pushedShas(text) {
+  const rows = String(text || '').split('\n').map(l => l.trim().split(/\s+/)).filter(r => r.length === 4 && /^[0-9a-f]{40,64}$/.test(r[1]));
+  return rows.length ? [...new Set(rows.map(r => r[1]).filter(sha => !/^0+$/.test(sha)))] : null;
+}
+
+// 推到远端 main 的那个提交：只有它测过以后才拿去换装实机，推别的分支只测。看不出来的（手动跑）回 null
+export function mainSha(text) {
+  const rows = String(text || '').split('\n').map(l => l.trim().split(/\s+/)).filter(r => r.length === 4);
+  return rows.length ? rows.find(r => r[2] === 'refs/heads/main' && !/^0+$/.test(r[1]))?.[1] || '' : null;
+}
+
 export async function inSnapshot({ root, head, home, args = ['--hook'], env = process.env }) {
   const base = path.join(root, '.worktrees'), dir = path.join(base, `push-${process.pid}`), gitEnv = cleanEnv(env);
   const git = (...a) => execFileSync('git', ['-C', root, ...a], { env: gitEnv, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });

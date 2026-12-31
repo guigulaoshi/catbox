@@ -392,7 +392,7 @@ test('快捷回复：编号题后面隔了一大段别的话、前面也没说�
 
 test('快捷回复：有一题只给了一个字母选项：认不准，不出这种分组', () => {
   const text = '两件事要你定：\n1. **备份**：\n   - A. 每天\n2. **清理**：\n   - A.（推荐）每周\n   - B. 每月';
-  assert.ok(!quickRepliesFor(text).some(g => g.key === '1' && g.options.length === 1));
+  assert.deepEqual(quickRepliesFor(text), []);
 });
 
 test('快捷回复：前面明说要你定的问题、题里直接给「还是」，后面再跟附注也照样出选项', () => {
@@ -814,7 +814,7 @@ test('快捷回复：问完跟一张打算怎么做的清单收尾，出确认�
   assert.deepEqual(opts('要不要我把下面两件事一起交给另一段对话处理：\n1. 补上缺的测试；\n2. 定时脚本出错时留一条记录。'), [YN]);
   assert.deepEqual(quickRepliesFor('要不要继续往下推进：\n1. 先整理相册\n2. 再发下一批'), []);
   assert.deepEqual(quickRepliesFor('要不要我把两件事里的一件一起做掉：\n1. 整理相册\n2. 补说明'), []);
-  assert.ok(!opts('要我现在改吗？做法是：\n- A（推荐）：只改接口\n- B：全部重写').some(o => o.includes('可以')));
+  assert.ok(!opts('要我现在改吗？做法是：\n- A（推荐）：只改接口\n- B：全部重写').flat().some(o => o.startsWith('可以')));
   assert.deepEqual(quickRepliesFor('要我怎么处理才好？思路是：\n- 旧记录归档\n- 说明改成一页'), []);
 });
 
@@ -997,5 +997,74 @@ test('快捷回复：推荐写在破折号后面、加粗的，选项名照样�
   for (const [mark, tail] of [['— **recommended**', 'Which dinner would you like?'], ['- 推荐', '晚饭吃哪个？'], ['**推荐**', '晚饭吃哪个？'], ['—— 推荐', '晚饭吃哪个？']]) {
     assert.deepEqual(show(quickRepliesFor(`${tail}\n\n1. 番茄鸡肉饭 ${mark}\n2. 番茄蛋炒饭\n3. 鸡汤`)), [['', ['选 1：番茄鸡肉饭*', '选 2：番茄蛋炒饭', '选 3：鸡汤']]], mark);
   }
-  assert.ok(!quickRepliesFor('晚饭吃哪个？\n\n1. 方案甲 — 不推荐\n2. 方案乙').some(g => g.options.some(o => o.rec)), '不推荐的不算推荐');
+  assert.deepEqual(show(quickRepliesFor('晚饭吃哪个？\n\n1. 方案甲 — 不推荐\n2. 方案乙')).map(([, o]) => o.map(x => [x.startsWith('选'), x.endsWith('*')])), [[[true, false], [true, false]]], '照样出两个选项，不推荐的不算推荐');
+});
+
+test('快捷回复：模拟测试抽样回归（无主语感知问句、状态汇报末行不回退第三方问句、无问号方案二选一、确认后我就计划、长括号顿号拆项）', () => {
+  // FP-1：非行动类的感知/记忆问句不出「可以，继续」
+  assert.deepEqual(quickRepliesFor('已经把附近几家店的照片找出来了。\n\n看着眼熟吗？不对的话我再换关键词查。'), []);
+  assert.deepEqual(quickRepliesFor('上面是去年的几张旧照片。\n\n还有印象吗？'), []);
+  // FP-2：末行状态更新不盲目回退到倒数第二行代拟问第三方的话
+  assert.deepEqual(quickRepliesFor('**明天下午能不能加一节私教并现场租装备？** 官网没写单次租赁，两样都确认了再去。\n\n那堂课的**取消邮件已发出**，还在等对方确认。'), []);
+  // FN-1：「决定用方案 A 还是方案 B 后告诉我」无问号二选一
+  assert.deepEqual(show(quickRepliesFor('给你两个排期方案：\n\n1. **方案 A：周二去公园 → 周三滑冰**\n   - 周二上午人少。\n2. **方案 B：周二滑冰 → 周三去公园**\n   - 周三人会多一些。\n\n决定用 **方案 A** 还是 **方案 B** 后告诉我，我直接更新进右栏。')), [
+    ['', ['选 A：周二去公园 → 周三滑冰', '选 B：周二滑冰 → 周三去公园']],
+  ]);
+  // FN-2：确认问句后紧跟「确认后我就：1. … 2. …」
+  assert.deepEqual(show(quickRepliesFor('你看这三版封面可以吗？确认后我就：\n1. 正式收入目录；\n2. 导出最终版本。')), [
+    ['', ['可以，继续', '先等等']],
+  ]);
+  // FN-3：顿号并列选项带括号说明超 20 字照样拆开
+  const got = show(quickRepliesFor('告诉我两个情况：\n1. **前后错位具体是哪种**？是**上下反了**（比如正面 20 背后印成 100）、**整体往左/右/上/下偏了几毫米**，还是**正面和背面大小不一样**？\n2. 纸盒里装的是 **Letter 纸还是 A4 纸**？'));
+  assert.equal(got.length, 2);
+  assert.equal(got[0][1].length, 3, '顿号前两项带括号说明也拆成三项');
+});
+
+test('快捷回复：列表后面按编号回话（「回我「1」就行」「选 1 我就改」）的，也是让人挑', () => {
+  const list = '1. **去掉小圆点（推荐）**：只看底色。\n2. **保留**：维持现在这样。\n\n';
+  const want = [['', ['选 1：去掉小圆点*', '选 2：保留']]];
+  assert.deepEqual(show(quickRepliesFor(`${list}要去掉的话，回我「1」就行。`)), want);
+  assert.deepEqual(show(quickRepliesFor(`${list}两种都不会出错。你选哪个？选 1 我就改。`)), want);
+  assert.deepEqual(quickRepliesFor('1. **先备份**：已经做了。\n2. **再升级**：已经做了。\n\n回我「3」就行。'), [], '报的不是列表里的编号，不当成挑这个列表');
+});
+
+test('快捷回复：选项写在题目同一行（A…；B…）的，一题一组', () => {
+  const text = '请回我：\n1. **正文**：A（推荐）照上面发；B 你说怎么改。\n2. **什么时候发**：A（推荐）现在；B 晚点再说。';
+  assert.deepEqual(show(quickRepliesFor(text)), [
+    ['正文', ['A：照上面发*', 'B：你说怎么改']],
+    ['什么时候发', ['A：现在*', 'B：晚点再说']],
+  ]);
+  assert.deepEqual(quickRepliesFor('改了两处：\n1. 命名：A 类文件加前缀；B 类文件不动。\n2. 目录：没变。'), [], '在交代事情，不是选项');
+});
+
+test('快捷回复：请用户补资料的不出「可以，继续」', () => {
+  assert.deepEqual(quickRepliesFor('没太确认你说的是哪一款。方便补充一下全称或链接吗？我帮你查价格。'), []);
+  assert.deepEqual(quickRepliesFor('这里看不出原因。能发我一张截图吗？'), []);
+  assert.equal(quickRepliesFor('要我把日志发给你看吗？').length, 1, '问要不要做的照旧出');
+});
+
+test('快捷回复：「（我推荐这个）」也认成推荐', () => {
+  assert.deepEqual(show(quickRepliesFor('测完就发布，还是先在另一台上试一遍再发（我推荐这个）？')), [['', ['测完就发布', '先在另一台上试一遍再发*']]]);
+});
+
+test('快捷回复：回话口令后面没接「我就…」的也认', () => {
+  assert.deepEqual(show(quickRepliesFor('那条还没发，要发就回我一声「发」。')), [['', ['发', '先等等']]]);
+  assert.deepEqual(show(quickRepliesFor('把手机解锁，跟我说一声「好了」就行。')), [['', ['好了', '先等等']]]);
+  assert.deepEqual(quickRepliesFor('重启还没做。等别的对话空下来，跟管服务的那段对话说一声「重启」就行。'), [], '叫去别处说的不出');
+  assert.deepEqual(quickRepliesFor('公开仓库没有动，要发给别人用的话，另外说一声「上线」。'), [], '顺带提一句的不出');
+});
+
+test('快捷回复：「回复数字即可」、题目后面同一行挨着列的选项、第一项带着题干的', () => {
+  assert.deepEqual(show(quickRepliesFor('有三种排法：\n1. 按日期\n2. 按大小\n3. 按名字\n\n回复数字即可。')), [['', ['选 1：按日期', '选 2：按大小', '选 3：按名字']]]);
+  assert.deepEqual(show(quickRepliesFor('封面要哪种？A. 深色　B. 浅色')).flatMap(g => g[1]), ['选 A：深色', '选 B：浅色']);
+  assert.deepEqual(show(quickRepliesFor('1. 封面要哪种？A. 深色 B. 浅色\n2. 字要多大？A. 大 B. 小')), [['封面要哪种', ['A：深色', 'B：浅色']], ['字要多大', ['A：大', 'B：小']]]);
+  assert.deepEqual(show(quickRepliesFor('封面用红色还是蓝色？')), [['', ['红色', '蓝色']]]);
+  assert.deepEqual(show(quickRepliesFor('这次用做法 1 还是做法 2？')), [['', ['做法 1', '做法 2']]]);
+  assert.deepEqual(show(quickRepliesFor('先用旧版还是先用新版？')), [['', ['先用旧版', '先用新版']]], '两边都带动词的照原样');
+});
+
+test('列完清单客气一句「如果你给我出发地、更喜欢哪种，我可以接着细化」：不是让人挑上面那几条', () => {
+  const list = '## 行前清单\n\n- **订住宿**：先定片区\n- **确认交通**：看末班车\n- **买保险**：出发前一周\n\n';
+  assert.deepEqual(quickRepliesFor(`${list}如果你给我出发地和天数，以及更偏好寺庙、购物、美食哪种，我可以按天排好。`), []);
+  assert.ok(quickRepliesFor('1. 全用新版\n2. 只换封面\n\n你要哪种？').length, '真在问的照出');
 });

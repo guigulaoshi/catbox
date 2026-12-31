@@ -2,7 +2,7 @@
 // 不执行脚本、不长出带事件属性的元素、不长出 javascript: / data: / vbscript: 链接和能嵌东西的标签
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chatPageServer, openBrowser } from './_browser.mjs';
 
 const browser = await openBrowser();
@@ -79,9 +79,11 @@ test('对话页：回复、计划、权限原文、提问、自己发的话里�
 });
 
 test('文档类页面共用的 Markdown（技能、关于、规范、文件预览）和自媒体模板的 Markdown：恶意内容不执行', { skip }, async () => {
-  const cup = readFileSync(new URL('../../templates/media/media/web/md.js', import.meta.url), 'utf8');
+  // 自媒体模板没在（单独的平台仓库）：只验平台自己的
+  const media = new URL('../../templates/media/media/', import.meta.url), withMedia = existsSync(media);
+  const cup = withMedia ? readFileSync(new URL('web/md.js', media), 'utf8') : '';
   // 自媒体模板自己的对话页：它的 Markdown 写在 chat.js 里，截出那一段来用
-  const own = readFileSync(new URL('../../templates/media/media/platform/agent/chat.js', import.meta.url), 'utf8');
+  const own = withMedia ? readFileSync(new URL('platform/agent/chat.js', media), 'utf8') : '';
   const cut = own.slice(own.indexOf('const esc ='), own.indexOf("return out.join('');\n}") + "return out.join('');\n}".length);
   const srv = await chatPageServer(async (req, res, p) => {
     if (p === '/blank') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<!doctype html><body><div id="out"></div>'); }
@@ -89,13 +91,12 @@ test('文档类页面共用的 Markdown（技能、关于、规范、文件预�
   const page = await browser.newPage();
   try {
     await page.goto(`${srv.base}/blank`);
-    await page.addScriptTag({ content: cup });
-    await page.addScriptTag({ content: `${cut}\nwindow.ownMd = md;` });
+    if (withMedia) { await page.addScriptTag({ content: cup }); await page.addScriptTag({ content: `${cut}\nwindow.ownMd = md;` }); }
     await page.evaluate(async list => {
       const { md, inline, fileImgUrl } = await import('/raw/catbox/tabs/context/md.js');
       const out = document.getElementById('out');
       for (const t of [...list, list.join('\n\n')]) {
-        for (const html of [md(t), md(t, fileImgUrl('/tmp/"x'), { github: true }), inline(t), window.cupcatMarkdown(t), window.cupcatMarkdown(t, { img: alt => alt }), window.ownMd(t)]) {
+        for (const html of [md(t), md(t, fileImgUrl('/tmp/"x'), { github: true }), inline(t), ...(window.ownMd ? [window.cupcatMarkdown(t), window.cupcatMarkdown(t, { img: alt => alt }), window.ownMd(t)] : [])]) {
           const d = document.createElement('div'); out.append(d); d.innerHTML = html;
         }
       }

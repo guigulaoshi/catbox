@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/i18n.js"></script>
+<script src="/raw/catbox/web/enter.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>设置</title>
 <link rel="stylesheet" href="settings.css">
@@ -21,11 +22,15 @@
     <div class="gen-group">
       <section class="gen-row gen-stack">
         <div class="gen-label"><h2>皮肤</h2></div>
-        <div class="gen-ctrl"><div id="modes" class="pills" role="radiogroup" aria-label="皮肤"><div class="cb-loading"></div></div></div>
+        <div class="gen-ctrl"><div id="modes" class="pills" role="radiogroup" aria-label="皮肤"><span class="cb-loading inline"></span></div></div>
       </section>
       <section class="gen-row gen-stack">
         <div class="gen-label"><h2>语言</h2></div>
-        <div class="gen-ctrl"><div id="langs" class="pills" role="radiogroup" aria-label="语言"><div class="cb-loading"></div></div></div>
+        <div class="gen-ctrl"><div id="langs" class="pills" role="radiogroup" aria-label="语言"><span class="cb-loading inline"></span></div></div>
+      </section>
+      <section class="gen-row gen-stack">
+        <div class="gen-label"><h2>对话里的回车键</h2></div>
+        <div class="gen-ctrl"><div id="enterkey" class="pills" role="radiogroup" aria-label="对话里的回车键"></div></div>
       </section>
     </div>
 
@@ -33,7 +38,7 @@
       <section class="gen-row">
         <div class="gen-label">
           <h2>存储</h2>
-          <div class="gen-sub"><b id="storage-size" class="storesize" translate="no"></b></div>
+          <div class="gen-sub"><b id="storage-size" class="storesize" translate="no"><span class="cb-loading inline"></span></b></div>
         </div>
         <div class="gen-ctrl"><button id="storage-open" type="button" class="pickbtn">查看</button></div>
       </section>
@@ -47,7 +52,7 @@
       </section>
       <section class="gen-row">
         <div class="gen-label"><h2>提示提交问题</h2></div>
-        <div class="gen-ctrl"><input id="issuecard" type="checkbox" class="toggle" aria-label="提示提交问题"></div>
+        <div class="gen-ctrl"><input id="issuecard" type="checkbox" disabled class="toggle" aria-label="提示提交问题"></div>
       </section>
       <section id="sec-addons" class="gen-row addons">
         <div class="gen-label"><h2>模板和技能</h2></div>

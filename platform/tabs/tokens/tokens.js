@@ -109,7 +109,7 @@ const queuedLoad = queued(async () => { const force = forceNext; forceNext = fal
 function load(force = false) { forceNext ||= force; return queuedLoad(); }
 async function loadOnce(force) {
   const btn = $('refresh');
-  btn.disabled = true;
+  btn.disabled = true; if (force) btn.setAttribute('aria-busy', 'true');
   try {
     const q = new URLSearchParams();
     if (scopeId && scopeId !== 'catbox') q.set('id', scopeId);
@@ -128,7 +128,7 @@ async function loadOnce(force) {
     $('body').textContent = '';
     $('body').append(el('div', 'empty', '没连上，稍后再试'));
   } finally {
-    btn.disabled = false;
+    btn.disabled = false; btn.removeAttribute('aria-busy');
   }
 }
 

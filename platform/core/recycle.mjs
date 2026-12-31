@@ -10,6 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
+import { sameId } from './tree.mjs';
 
 export const TRASH_DAYS = 30;
 
@@ -144,7 +145,7 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     if (!e) throw new Error('归档里没有这一条');
     if (e.gone) throw new Error('本地已经删了，只在备份里有');
     const ids = (await tree.nodes()).map(x => x.id);
-    if (ids.includes(e.id)) throw new Error('原来的位置上已经有一段同名的新对话了，把那段归档后才能恢复这一段');
+    if (ids.some(x => sameId(x, e.id))) throw new Error('原来的位置上已经有一段同名的新对话了，把那段归档后才能恢复这一段');
     // 上级也归档了：先放回下级会建出一个空的上级目录，下级挂不上列表、上级也再恢复不了
     const upId = upOf(e);
     if (upId && upArchived(list, e)) throw new Error('上级对话也在归档里，先恢复上级');
@@ -183,7 +184,8 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     const originalBefore = Number.parseInt(tid.split('-')[0], 36) || e.at;
     const got = await pull(dest, [dest, path.join(path.dirname(dir), 'trash', tid, base), e.trashed], { original: e.was || e.from, originalBefore });
     await change(l => { const x = l.find(y => y.tid === tid); if (x) { delete x.gone; x.at = now(); x.fetched = now(); } });
-    if (got?.refill) await alerts?.report({ key: `refill:${tid}`, title: '取回的设置要重新填密钥', text: `「${e.name}」从备份取回来了。备份里不带密钥，下面几处现在写着 REMOVED-FROM-BACKUP，恢复到原处以后要重新填：\n${got.refill}` }).catch(() => {});
+    if (got?.refill) await alerts?.report({ key: `refill:${tid}`, title: '取回的设置要重新填密钥', text: `「${e.name}」从备份取回来了。备份里不带密钥，下面几处现在写着 REMOVED-FROM-BACKUP，恢复到原处以后要重新填：\n${got.refill}`,
+      en: { title: 'Restored settings need their keys again', text: `"${e.name}" was restored from the backup. Backups do not contain keys: the places below now say REMOVED-FROM-BACKUP and must be filled in again after you put them back:\n${got.refill}` } }).catch(() => {});
     return { ok: true };
   });
   function startFetch(tid) {
@@ -213,7 +215,8 @@ export function createRecycle({ home = '', closeTalk = null, agentHome = undefin
     if (stuck.length) {
       const list = stuck.map(({ e, error }) => `${e.name}（${path.join(dir, e.tid)}）：${error.message}`).join('\n');
       log(`归档：过期的没删掉\n${list}`);
-      await alerts?.report({ key: 'archive-sweep', title: '归档清理没做完', text: `⚠️ 过期的归档有 ${stuck.length} 条没能从本地删掉，下次还会再试。\n${list}\n请查是不是权限不够或正被别的程序占着。` }).catch(() => {});
+      await alerts?.report({ key: 'archive-sweep', title: '归档清理没做完', text: `⚠️ 过期的归档有 ${stuck.length} 条没能从本地删掉，下次还会再试。\n${list}\n请查是不是权限不够或正被别的程序占着。`,
+        en: { title: 'Cleaning up the archive did not finish', text: `⚠️ ${stuck.length} expired archive items could not be deleted from this computer. CatBox will try again next time.\n${list}\nCheck whether permissions are missing or another program is using them.` } }).catch(() => {});
     }
     if (gone.length) log(`归档：过期从本地删掉 ${gone.map(x => x.name).join('、')}（只在备份里有）`);
     return gone.length;

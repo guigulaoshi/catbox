@@ -13,9 +13,8 @@ import { errorKind, explainError } from '../lib/agent/plain.mjs';
 import { createTerm } from '../lib/term/service.mjs';
 import { exitLine, spawnLines } from '../lib/agent/proc.mjs';
 import { fakeCommand } from './_fake.mjs';
+import { until } from './_until.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await ok()) return true; await sleep(30); } return false; };
 
 // 写一个假命令行：读 stdin 一行一条 JSON，按 reply(消息) 回
 async function fakeBin(dir, name, reply) {
@@ -41,12 +40,12 @@ test('额度：Claude 驱动从 rate_limit_event 认出几点恢复，额度用�
   try {
     await d.start();
     d.send('干活');
-    assert.ok(await until(() => got.some(e => e.t === 'turn' && e.phase === 'error')), '这一轮报出错');
+    await until(() => got.some(e => e.t === 'turn' && e.phase === 'error'), '这一轮报出错');
     const limits = got.filter(e => e.t === 'limit');
     assert.deepEqual(limits.map(e => e.resetAt), [reset * 1000, reset * 1000], '每条不是 allowed 的都记下几点恢复');
     const err = got.find(e => e.t === 'turn' && e.phase === 'error').error;
     assert.equal(errorKind(err), 'limit');
-  } finally { d.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { d.close(); await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('额度：Claude 换了说法也认得——照 rate_limit_event rejected 或回话的 error 记号标 kind，别的出错不标', async () => {
@@ -67,12 +66,12 @@ test('额度：Claude 换了说法也认得——照 rate_limit_event rejected �
   const turns = () => got.filter(e => e.t === 'turn' && e.phase === 'error');
   try {
     await d.start();
-    for (const [i, say] of ['一', '二', '三'].entries()) { d.send(say); assert.ok(await until(() => turns().length === i + 1), `第 ${i + 1} 轮报出错`); }
+    for (const [i, say] of ['一', '二', '三'].entries()) { d.send(say); await until(() => turns().length === i + 1, `第 ${i + 1} 轮报出错`); }
     assert.deepEqual(turns().map(e => e.kind || ''), ['limit', 'limit', ''], '前两轮照记号认成额度用完，第三轮只是快满了又普通出错，不算');
     assert.equal(errorKind(turns()[0].error), '', '这句原话本身认不出，全靠记号');
     // 带 error: rate_limit 的那条回话，正文是英文报错原话，不该当正常气泡发出去（额度用完由 result 转成一句中文）
     assert.equal(got.some(e => e.t === 'ai'), false, '被额度拦下的回话正文不当 AI 气泡');
-  } finally { d.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { d.close(); await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('额度：Codex 驱动从 rateLimits 用满的窗口认出几点恢复，没满的不算', async () => {
@@ -97,13 +96,13 @@ test('额度：Codex 驱动从 rateLimits 用满的窗口认出几点恢复，�
   try {
     await d.start();
     d.send('干活');
-    assert.ok(await until(() => got.some(e => e.t === 'turn' && e.phase === 'error')), '这一轮报出错');
+    await until(() => got.some(e => e.t === 'turn' && e.phase === 'error'), '这一轮报出错');
     assert.deepEqual(got.filter(e => e.t === 'limit').map(e => e.resetAt), [reset * 1000], '只有用满的那个窗口算');
     assert.equal(errorKind(got.find(e => e.t === 'err').text), 'limit');
     assert.equal(errorKind(got.find(e => e.t === 'turn' && e.phase === 'error').error), 'limit');
     assert.equal(got.find(e => e.t === 'err').kind, 'limit', '照错误代号标 kind，不靠原话');
     assert.equal(got.find(e => e.t === 'turn' && e.phase === 'error').kind, 'limit');
-  } finally { d.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { d.close(); await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('额度：各家额度用完的原话都认成「额度用完」，一时太忙的不算', () => {
@@ -138,7 +137,7 @@ test('额度：不知道几点恢复的，半小时后试一次；恢复时间�
     sessions[0] = { id: 'p2', phase: 'error', limit: { at: t0 - 9000, resetAt: t0 - 5000 } };
     await limits.check();
     assert.equal(JSON.parse(await readFile(file, 'utf8')).p2.due, t0 + 60e3);
-  } finally { limits.stop(); await rm(dir, { recursive: true, force: true }); }
+  } finally { limits.stop(); await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('额度：整条链路——对话因额度停下，对话服务报给主服务，到点主服务往这段对话里说「接着做」', async () => {
@@ -180,14 +179,14 @@ test('额度：整条链路——对话因额度停下，对话服务报给主�
     await chat.ensure('p1');
     const r = await term('agent/send', { method: 'POST', id: 'p1', body: { text: '干活' } });
     assert.equal(r.status, 200);
-    assert.ok(await until(() => hits === 1), '对话服务报给主服务');
-    assert.ok(await until(() => heard.length === 2, 8000), '到点主服务往对话里说了接着做');
+    await until(() => hits === 1, '对话服务报给主服务');
+    await until(() => heard.length === 2, '到点主服务往对话里说了接着做');
     assert.match(heard[1], /额度应该恢复了/);
     const s = (await (await term('sessions')).json()).sessions.find(x => x.id === 'p1');
     assert.equal(s.limit, null, '接着做以后停下的记号清掉');
     // 再催只会来自又对一遍时把这次停下当新的、重新定时：主动对一遍，落盘的到点时间还是 0（没再定），也没再报
     const due = async () => JSON.parse(await readFile(path.join(top, 'limit-waits.json'), 'utf8')).p1.due;
-    assert.ok(await until(async () => (await due()) === 0), '发出去了就把到点时间清掉');
+    await until(async () => (await due()) === 0, '发出去了就把到点时间清掉');
     await limits.check();
     assert.equal(await due(), 0, '同一次停下不再定时');
     assert.equal(hits, 1);
@@ -196,7 +195,7 @@ test('额度：整条链路——对话因额度停下，对话服务报给主�
     limits?.stop();
     await svc?.close();
     await new Promise(r => main.close(r));
-    await rm(top, { recursive: true, force: true, maxRetries: 3 });
+    await rm(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
@@ -213,7 +212,7 @@ test('没登录：Claude 的英文报错原话不当回复发，按记号说成�
   try {
     await d.start();
     d.send('你好');
-    assert.ok(await until(() => got.some(e => e.t === 'turn' && e.phase === 'error')));
+    await until(() => got.some(e => e.t === 'turn' && e.phase === 'error'), '这一轮报出错');
     const bad = got.find(e => e.t === 'turn' && e.phase === 'error');
     assert.equal(bad.kind, 'auth');
     assert.equal(got.some(e => e.t === 'ai'), false, '英文报错原话不当 AI 气泡');
@@ -221,7 +220,7 @@ test('没登录：Claude 的英文报错原话不当回复发，按记号说成�
     assert.equal(explainError('401 oauth token has expired', { agent: 'Claude' }), 'Claude 登录过期了，需要重新登录');
     // Codex 从没登录过时的原话：不带「not logged in」，也不能说成过期
     assert.equal(explainError('unexpected status 401 Unauthorized: Missing bearer or basic authentication in header', { agent: 'Codex' }), 'Codex 还没登录，需要先登录');
-  } finally { d.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { d.close(); await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }
 });
 
 test('我们自己收掉的 Agent：就算它以退出码 1 走（Windows 强停），也记成平台收掉、不进日志页的错误', async () => {

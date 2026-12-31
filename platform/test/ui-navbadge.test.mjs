@@ -73,3 +73,34 @@ test('手机：点开干完没看的对话，「列表」页签的黄点跟着�
     assert.deepEqual([await page.$eval('.node[data-id="life"]', e => e.hasAttribute('data-under')), await page.isHidden('#navbadge')], [true, false]);
   } finally { await page.close(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
+
+test('手机：发完话切到「列表」等着，开着的那段干完了照样亮黄点，翻回对话栏才算看过', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-badge-')), home = path.join(top, 'home'), life = path.join(top, 'life');
+  await mkdir(path.join(life, '.catbox'), { recursive: true }); await mkdir(home, { recursive: true });
+  await writeFile(path.join(life, '.catbox', 'chat.json'), JSON.stringify({ id: 'life', name: '生活' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'life', dir: life }]));
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  let state = { phase: 'run' };
+  const seen = [];
+  await page.route('**/api/tree', async r => { const res = await r.fetch(), j = await res.json(); for (const n of j.nodes) if (n.id === 'life') Object.assign(n, state); await r.fulfill({ response: res, json: j }); });
+  await page.route('**/api/chat/seen', r => { seen.push(r.request().postDataJSON().id); return r.fulfill({ json: { ok: true } }); });
+  const row = '.node[data-id="life"]';
+  try {
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/?lang=zh`);
+    await page.click('#mtop [data-pane="left"]');
+    await page.tap(`${row} .name`);
+    await page.waitForFunction(() => document.body.dataset.pane === 'mid');
+    await page.click('#mtop [data-pane="left"]');
+    await page.waitForFunction(() => document.body.dataset.pane === 'left');
+    state = { phase: 'done', doneAt: Date.now(), seenAt: 0 };
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));   // 回到前台会重取左栏
+    await page.waitForSelector(`${row}[data-phase="done"]`);
+    assert.equal(await page.isHidden('#navbadge'), false, '页签上也亮');
+    assert.deepEqual(seen, [], '没翻回去：不记成看过');
+    await page.click('#mtop [data-pane="mid"]');
+    await page.waitForSelector(`${row}:not([data-phase])`, { state: 'attached' });
+    assert.deepEqual([...new Set(seen)], ['life'], '翻回对话栏才算看过');
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});

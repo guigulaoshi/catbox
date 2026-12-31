@@ -15,10 +15,10 @@ const reportUiError = (source, error, detail = '') => {
 window.addEventListener('error', e => reportUiError('页面脚本', e.error || e.message, `${e.filename || ''}:${e.lineno || 0}:${e.colno || 0}`));
 window.addEventListener('unhandledrejection', e => reportUiError('异步脚本', e.reason));
 // timeout（毫秒）：到点还没回来就算没连上（网络半断时请求可能一直挂着不回）
-const api = async (path, body, { timeout = 0 } = {}) => {
+const api = async (path, body, { timeout = 0, headers = null } = {}) => {
   let r;
   const lost = e => e instanceof TypeError || e?.name === 'TimeoutError';
-  try { r = await fetch(path, { ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) } : {}), ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}) }); }
+  try { r = await fetch(path, { ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) } : headers ? { headers } : {}), ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}) }); }
   // 连不上（主服务在重启、网断了）不算出错：外壳自己会等它回来，不记进错误日志
   catch (e) { if (path !== '/api/dev/logs/report' && !lost(e)) reportUiError('请求失败', e, path); throw lost(e) ? new Error('没连上，稍后再试') : e; }
   const j = await r.json().catch(e => {
@@ -41,17 +41,45 @@ const talksHolding = () => [...talks.values()].some(f => { try { return !!f.cont
 const reloadHere = () => { clearTimeout(reloadWait); if (talksHolding()) { reloadWait = setTimeout(reloadHere, 2000); return; } try { sessionStorage.setItem('catbox.pane', JSON.stringify({ pane: document.body.dataset.pane || '', at: Date.now() })); } catch { /* 存不了就算了 */ } location.reload(); };
 const paneBefore = (() => { try { const v = JSON.parse(sessionStorage.getItem('catbox.pane') || 'null'); sessionStorage.removeItem('catbox.pane'); return v && Date.now() - v.at < 30000 && ['left', 'mid', 'right'].includes(v.pane) ? v.pane : ''; } catch { return ''; } })();
 const keep = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(`catbox.${k}`)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(`catbox.${k}`, JSON.stringify(v)); } catch { /* 存不了就算了 */ } } };
-// 统一数据事件推送（SSE）：由外壳独占一条 /api/events 长连接，经 BroadcastChannel 分发给所有同源子框，避免占满浏览器 HTTP/1.1 6 条同源连接上限导致发消息卡死
+// 统一数据事件推送（SSE）：同源多个标签页经 Web Locks 选出唯一主标签页独占 1 条 /api/events 长连接，
+// 再经 BroadcastChannel 分发给所有同源标签页与子框，避免多开标签页占满浏览器 HTTP/1.1 6 条同源连接上限导致页面卡死
 const eventBus = 'BroadcastChannel' in window ? new BroadcastChannel('catbox-events') : null;
-let es = null, esOpened = false;
+const TOPICS = ['schedules', 'agents', 'procs', 'devices', 'skills', 'usage', 'agent-update', 'self-update', 'addons', 'android-update', 'maintenance', 'tree', 'todos', 'tests', 'commits', 'inventory', 'logs', 'connections', 'context', 'tools', 'theme', 'sync', 'location', 'relaunch'];
+let es = null, esOpened = false, esLeader = false;
+function onEventReconnect() {
+  void skin({ lang: true });
+  if (booted) void loadTree();
+  void checkTriage();
+  void loadSync();
+  recoverBrokenFrames(document, { onlyVisible: true });
+}
+function handleEvent(topic, d = {}) {
+  if (topic === 'usage') {
+    if (d.agent === 'models') { if (pick) void loadAgent(pick); return; }
+    void tellUsage({ again: true }); return;
+  }
+  // 手机、浏览器里点了「重启猫窝」：电脑上的 Mac 外壳退出再打开（别处问过了，这里不再问）
+  if (topic === 'relaunch') { if (ownRelaunch()) void window.catbox.relaunch(); return; }
+  if (topic === 'procs') void checkShownServiceFrames(d);
+  if (topic === 'tree') void loadTree();
+  if (topic === 'todos') void checkTriage();
+  if (topic === 'sync') void loadSync();
+  // 别的设备改了皮肤、语言：皮肤原地换；语言整个重新载入（地址里带 ?lang= 的照地址）
+  if (topic === 'theme') {
+    if (!adoptLang(d.lang)) void skin();
+  }
+}
 function openEvents() {
   if (typeof EventSource === 'undefined') return;
   es?.close();
   es = new EventSource('/api/events');
   // 连接断过又连上：中间漏掉的事件不会补发，左栏马上对一次，每种事件给各页面补一个，让它们重取
-  const TOPICS = ['schedules', 'procs', 'devices', 'skills', 'usage', 'agent-update', 'self-update', 'addons', 'android-update', 'maintenance', 'tree', 'todos', 'tests', 'commits', 'inventory', 'logs', 'connections', 'context', 'tools', 'theme', 'sync', 'location', 'relaunch'];
   es.addEventListener('open', () => {
-    if (esOpened) { void skin({ lang: true }); if (booted) void loadTree(); void checkTriage(); void loadSync(); recoverBrokenFrames(document, { onlyVisible: true }); for (const topic of TOPICS) if (topic !== 'relaunch') eventBus?.postMessage({ topic, data: { again: true } }); }
+    if (esOpened) {
+      onEventReconnect();
+      eventBus?.postMessage({ topic: '__es_reconnect', data: {} });
+      for (const topic of TOPICS) if (topic !== 'relaunch') eventBus?.postMessage({ topic, data: { again: true } });
+    }
     esOpened = true;
   });
   // SSE 断开（例如本机移除了这台设备）：马上做一次心跳核验，若已失效（403）立刻退回配对页
@@ -61,26 +89,38 @@ function openEvents() {
       let d = {};
       try { d = JSON.parse(e.data || '{}'); } catch { /* 忽略 */ }
       eventBus?.postMessage({ topic, data: d });
-      if (topic === 'usage') {
-        if (d.agent === 'models') { if (pick) void loadAgent(pick); return; }
-        void tellUsage({ again: true }); return;
-      }
-      // 手机、浏览器里点了「重启猫窝」：电脑上的 Mac 外壳退出再打开（别处问过了，这里不再问）
-      if (topic === 'relaunch') { if (ownRelaunch()) void window.catbox.relaunch(); return; }
-      if (topic === 'procs') void checkShownServiceFrames(d);
-      if (topic === 'tree') void loadTree();
-      if (topic === 'todos') void checkTriage();
-      if (topic === 'sync') void loadSync();
-      // 别的设备改了皮肤、语言：皮肤原地换；语言整个重新载入（地址里带 ?lang= 的照地址）
-      if (topic === 'theme') {
-        if (!adoptLang(d.lang)) void skin();
-      }
+      handleEvent(topic, d);
     });
   }
 }
-openEvents();
-// 心跳通了它却还没连上（没网时打开的页面、断久了浏览器越试越慢）：不等它自己试，马上重开一条，漏掉的照断过又连上补
-function reviveEvents() { if (es && es.readyState !== 1) { esOpened = true; openEvents(); } }
+if (eventBus) {
+  eventBus.onmessage = e => {
+    const m = e.data;
+    if (!m?.topic) return;
+    if (m.topic === '__es_revive') { if (esLeader) reviveEvents(); return; }
+    if (m.topic === '__es_reconnect') { if (!esLeader) onEventReconnect(); return; }
+    if (!esLeader) handleEvent(m.topic, m.data || {});
+  };
+}
+if (eventBus && navigator.locks?.request) {
+  const startAt = Date.now();
+  void navigator.locks.request('catbox-events-leader', () => new Promise(() => {
+    esLeader = true;
+    // 等过别的标签页释放才接管的：连上后补一次重连同步，避免交接空档漏事件
+    if (Date.now() - startAt > 1500) esOpened = true;
+    openEvents();
+  })).catch(() => { esLeader = true; openEvents(); });
+} else {
+  esLeader = true;
+  openEvents();
+}
+addEventListener('pagehide', () => { es?.close(); es = null; });
+addEventListener('pageshow', e => { if (e.persisted) reviveEvents(); });
+// 心跳通了它却还没连上（没网时打开的页面、断久了浏览器越试越慢、bfcache 恢复）：不等它自己试，马上重开一条，漏掉的照断过又连上补
+function reviveEvents() {
+  if (!esLeader) { eventBus?.postMessage({ topic: '__es_revive', data: {} }); return; }
+  if (!es || es.readyState !== 1) { esOpened = true; openEvents(); }
+}
 // 确认 / 提示框用页面自己的 <dialog>，不用浏览器原生的 confirm/alert（Mac 外壳里原生弹窗关掉后容易弄丢输入框的键盘焦点）
 // 前一个还开着又来一个：前一个当「否」先了结（不然它那边一直等着），再开新的
 let noticeEnd = null;
@@ -200,7 +240,8 @@ function adoptLang(lang) {
   if ((lang !== 'en' && lang !== 'zh') || new URLSearchParams(location.search).get('lang')) return false;
   try { localStorage.setItem('catbox.lang', lang); } catch {}
   if (lang === window.CATBOX_LANG) return false;
-  reloadHere();
+  // 离线缓存平时按代码版本直出 /i18n.js；切换语言时先带 ?t= 刷一次缓存再重载
+  fetch(`/i18n.js?t=${Date.now()}`, { cache: 'no-store' }).catch(() => {}).finally(reloadHere);
   return true;
 }
 // lang：断过又连上时语言也对一遍。没取到的留着现在的深浅色
@@ -266,14 +307,16 @@ const markSeen = (id, at) => {
   void api('/api/chat/seen', { id, at }).catch(() => {});
 };
 // 左栏状态：干活中（run）只扫光不亮黄点；等用户确认（ask）或后台刚干完、出错停下待看（跨端均未读）才亮黄点
+// 手机上停在「列表」「页面」栏时，开着的那段并没在看：它干完了照样亮黄点，翻回对话栏才算看过
+const awayPane = () => narrow.matches && !!document.body.dataset.pane && document.body.dataset.pane !== 'mid';
 const ended = n => !!n?.doneAt && (n.phase === 'done' || n.phase === 'error');
 const phaseOf = n => {
   if (!n) return '';
   if (n.phase === 'run') return 'run';
-  if (n.id !== pick && ['ask', 'done'].includes(n.phase) && aheadWaiting(n)) return 'run';
+  if (n.id !== pick && ['ask', 'done'].includes(n.phase) && aheadWaiting(n)) return aheadRan.has(n.id) ? 'run' : '';
   if (n.phase === 'ask') return 'ask';
   const readAt = Math.max(seenDone[n.id] || 0, n.seenAt || 0);
-  if (ended(n) && n.doneAt > readAt && n.id !== pick) return 'done';
+  if (ended(n) && n.doneAt > readAt && (n.id !== pick || awayPane())) return 'done';
   return '';
 };
 // 收起的对话下面藏着的子孙在忙：只让个数胶囊动，这一行自己的名字和底色不动（那是留给它自己忙的）。前台在干活 = 胶囊底色流光，只后台忙 = 数字黄色轻轻起伏
@@ -296,6 +339,50 @@ let showHidden = keep.get('showHidden', true) !== false;
 // 手机通知由原生代码带着 cookie 去取（core/phone-notify.mjs），这台藏没藏靠它带过去
 const tellHidden = () => { document.cookie = `catbox_nohidden=${showHidden ? 0 : 1}; Path=/; Max-Age=31536000; SameSite=Strict`; };
 tellHidden();
+// 聊过的话：名字之外，也到各段对话的记录里找（/api/chat/search）。停手一会儿再问，不每个字都问；换了词，晚到的旧结果不要
+let talkHits = { q: '', list: [], busy: false, fail: false, more: false }, talkTimer = 0;
+function findTalk() {
+  const q = treeQ.trim();
+  clearTimeout(talkTimer);
+  if (q.length < 2) { talkHits = { q: '', list: [], busy: false, fail: false, more: false }; return; }
+  if (q === talkHits.q && !talkHits.fail) return;
+  talkHits = { q, list: talkHits.list, busy: true, fail: false, more: false };
+  talkTimer = setTimeout(async () => {
+    const j = await fetch(`/api/chat/search?q=${encodeURIComponent(q)}`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    if (talkHits.q !== q) return;
+    talkHits = { q, list: Array.isArray(j?.hits) ? j.hits.filter(h => byId(h.id)) : [], busy: false, fail: !j, more: !!j?.more };
+    drawTree();
+  }, 250);
+}
+function talkSection() {
+  if (!talkHits.q || (!talkHits.busy && !talkHits.fail && !talkHits.list.length)) return null;
+  const box = el('section', 'talkhits'), h = el('h3', '', '聊过的话');
+  if (talkHits.busy) h.append(el('span', 'cb-loading inline'));
+  box.append(h);
+  if (talkHits.fail) { box.append(el('div', 'noresult', '没连上，稍后再试')); return box; }
+  for (const x of talkHits.list) {
+    const b = el('button', 'talkhit'); b.type = 'button';
+    const top = el('span', 'who'), nm = el('b', '', x.name), d = new Date(x.at), said = el('span', 'said');
+    nm.translate = false; said.translate = false;
+    top.append(nm, el('small', '', d.toDateString() === new Date().toDateString() ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : `${d.getFullYear() === new Date().getFullYear() ? '' : `${d.getFullYear()}/`}${d.getMonth() + 1}/${d.getDate()}`));
+    said.append(x.pre, ...(x.hit ? [el('mark', '', x.hit)] : []), x.post);
+    b.append(top, said);
+    b.onclick = () => jumpTalk(x);
+    box.append(b);
+  }
+  if (talkHits.more) box.append(el('div', 'noresult', '只列最近的 40 句'));
+  return box;
+}
+// 点了一句：打开那段对话，让对话页翻到那一句。对话页可能还没载好：载好了再说一遍
+let jumpWant = null;
+const tellJump = id => { if (jumpWant?.id === id) talks.get(id)?.contentWindow?.postMessage({ catbox: 'jump', at: jumpWant.at, k: jumpWant.k }, '*'); };
+function jumpTalk(x) {
+  jumpWant = x; setTimeout(() => { if (jumpWant === x) jumpWant = null; }, 20000);
+  choose(x.id, true);
+  if (narrow.matches) { treeq.blur(); slide('mid'); }
+  tellJump(x.id);
+  talks.get(x.id)?.addEventListener('load', () => tellJump(x.id), { once: true });
+}
 const foldQ = s => String(s || '').normalize('NFKC').toLowerCase();
 function searchHits() {
   const q = foldQ(treeQ).trim();
@@ -319,7 +406,7 @@ function markLabel(label, name) {
 
 // —— 左栏：树 ——
 // 收起的对话：下面有在等回答、干完没看的，这一行替它亮黄点（data-under）。跟自己的状态分开记：自己在忙、点开自己，都不该把下级的点弄没
-const kidsWait = id => nodes.some(k => k.id !== pick && (showHidden || !k.hidden) && k.id.startsWith(`${id}.`) && ['ask', 'done'].includes(phaseOf(k)));
+const kidsWait = id => nodes.some(k => (k.id !== pick || awayPane()) && (showHidden || !k.hidden) && k.id.startsWith(`${id}.`) && ['ask', 'done'].includes(phaseOf(k)));
 let making = '';   // 正在建的那段的名字（addChat）
 // 左栏长按出菜单：按着时左栏可能重画、这一行换成新的，计时和「抬手了、挪开了」都记在外面，不挂在行上
 const rowHold = { timer: 0, held: false, x: 0, y: 0 };
@@ -398,7 +485,7 @@ function redrawTree() {
       }
       if (narrow.matches) slide('mid');
     };
-    // 展开收起只归右边的小箭头（和菜单里的「展开下级 / 收起下级」）：点名字只管打开，不再一个点击两用
+    // 展开收起只归右边的小箭头：点名字只管打开，不再一个点击两用
     const hc = $('homecaret');
     hc.hidden = !homeKids;
     if (homeKids) { hc.setAttribute('aria-expanded', String(!homeShut)); hc.setAttribute('aria-label', homeShut ? '展开下级' : '收起下级'); }
@@ -475,7 +562,9 @@ function redrawTree() {
     box.append(row);
   }
   // 最底下一行：加一个最上层的对话（搜的时候换成「没有对上的对话」或什么都不放）
-  if (hits && !hits.size) box.append(el('div', 'noresult', '没有对上的对话'));
+  const said = hits && talkSection();
+  if (hits && !hits.size && !said) box.append(el('div', 'noresult', '没有对上的对话'));
+  if (said) box.append(said);
   if (making) { const row = el('div', 'making'), nm = el('span', '', making); nm.translate = false; row.setAttribute('role', 'status'); row.append(el('span', 'cb-loading inline'), el('span', '', '正在建'), nm); box.append(row); }
   if (!hits) { const add = el('button', 'addroot', '+ 新对话'); add.type = 'button'; add.onclick = () => addChat(''); bindTreeTailDrop(add); box.append(add); }
   const foot = document.querySelector('.leftfoot');
@@ -718,7 +807,7 @@ if (offlineOn) {
     const covered = wasCovered;   // 打开时就由它接管的：都经过它了，只补对话页
     const files = covered ? [] : performance.getEntriesByType('resource').map(e => e.name).filter(u => u.startsWith(location.origin) && !new URL(u).pathname.startsWith('/api/') && !new URL(u).pathname.startsWith('/term/api/'));
     const frames = [...document.querySelectorAll('#talks iframe, #views iframe')].map(f => f.src).filter(u => u && u.startsWith(location.origin));
-    const chatCore = ['/term/chat', '/term/chat.css', '/term/chat.js', '/raw/catbox/lib/agent/model-picker.css', '/raw/catbox/lib/agent/model-picker.js', '/raw/catbox/web/vendor/marked.umd.js', '/raw/catbox/web/tables.js', '/raw/catbox/web/headset.js'];
+    const chatCore = ['/term/chat', '/term/chat.css', '/term/chat.js', '/raw/catbox/lib/agent/model-picker.css', '/raw/catbox/lib/agent/model-picker.js', '/raw/catbox/web/vendor/marked.umd.js', '/raw/catbox/web/tables.js', '/raw/catbox/web/math.js', '/raw/catbox/web/vendor/marked-katex-extension.umd.js', '/raw/catbox/web/headset.js', '/raw/catbox/web/enter.js'];
     // 模板清单也存上：离线新建对话要选模板，这台设备上没点开过「新建」也得有
     const urls = covered ? ['/api/templates', ...chatCore] : [...new Set([location.href, '/api/tree', '/api/theme', '/api/templates', ...chatCore, ...files, ...frames])];
     r.active?.postMessage({ catbox: 'keep', urls });
@@ -727,12 +816,13 @@ if (offlineOn) {
   navigator.serviceWorker.addEventListener('message', e => { if (e.data?.catbox === 'net-hint') netHint(); });
   // 离线缓存重起过（换了新版、被系统收过）：把现在的判定再告诉它
   navigator.serviceWorker.addEventListener('controllerchange', () => { tellSw(offNow); codeTold = ''; void tellStamp(codeNow); });   // 第一次打开时清单常常先到、离线层后接管：接管了补报
-  window.addEventListener('online', () => { hostAskAt = hostStep = 0; pingSoon(400); });
-  window.addEventListener('offline', () => pingSoon(0));
-  // 手机切后台/锁屏回来时 WebView 网络栈与 Tailscale 隧道刚唤醒，留 600ms 缓冲再测心跳，避免唤醒第 0ms 撞上休眠断开的旧 socket 误报离线
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) pingSoon(600); });
   setTimeout(() => pingSoon(0));   // 等这个文件跑完（心跳用到的东西在后面）
 }
+// 无论是否启用 Service Worker（含本机桌面断网或休眠唤醒），都要响应浏览器断网/联网与切回前台事件，及时探心跳并恢复 SSE
+window.addEventListener('online', () => { hostAskAt = hostStep = 0; pingSoon(400); });
+window.addEventListener('offline', () => pingSoon(0));
+// 手机切后台/锁屏回来时 WebView 网络栈与 Tailscale 隧道刚唤醒，留 600ms 缓冲再测心跳，避免唤醒第 0ms 撞上休眠断开的旧 socket 误报离线
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { pingSoon(600); holdAhead(); setTimeout(() => { if (!document.hidden) void fetchAhead(); }, 650); } });
 // 对话页代码更新了：露着的那个等它空下来（没在打字、没有正在发的、没在录音）换成新的，藏着的等露出来再换；不用用户点刷新
 // 露着但正忙的：只在还有这样的页时每 2 秒再看一眼，空下来就换（不靠左栏轮询）
 let staleTimer = 0;
@@ -931,7 +1021,8 @@ let bootNeedsSync = new URLSearchParams(location.search).get('boot') === '1';
 async function ping() {
   if (net.busy) return;
   net.busy = true;
-  const pr = navigator.onLine !== false ? await fetch('/api/ping?probe=1', { cache: 'no-store', signal: AbortSignal.timeout(PROBE_MS) }).catch(() => null) : null;
+  // 安卓 WebView 切网后 navigator.onLine 可能卡在 false，一律以真实心跳 /api/ping 结果为准
+  const pr = await fetch('/api/ping?probe=1', { cache: 'no-store', signal: AbortSignal.timeout(PROBE_MS) }).catch(() => null);
   net.busy = false;
   if (pr?.status === 403 && !window.CatboxAndroid) { unpaired(); return; }
   const ok = !!(pr && (pr.ok || pr.status === 403));
@@ -977,7 +1068,7 @@ async function setOffline(on) {
     void drawOffbar(on);
     // 各页（对话页的输入框）也知道：离线时不发
     broadcastNet(on);
-    if (!on) { void loadTree(); void syncUp(); void retryClearLocation(); recoverBrokenFrames(document, { onlyVisible: true }); }
+    if (!on) { if (pick) void loadAgent(pick); void loadTree(); void fetchAhead(); void syncUp(); void retryClearLocation(); recoverBrokenFrames(document, { onlyVisible: true }); }
     if (booted && byId(pick)) drawTabs();
   }
   for (const id of ['mtop-refresh', 'desk-refresh']) {
@@ -1052,9 +1143,10 @@ function redrawLocal() {
   if (document.body.dataset.pane === 'right' || !narrow.matches) drawTabs();
 }
 const docsOn = n => (outbox && n ? outbox.docs(n.uid || outbox.uidOf(n.id)) : []);
-// 刚定下用哪份的：这一页先留着，能撤回；换到别的对话才收
+// 正在写的、刚定下用哪份的：这一页先留着（连上交完了也不收，能接着写、能撤回）；换到别的对话才收
 let writeHold = '';
 window.catboxWriteHold = id => { writeHold = id; };
+window.catboxDirOf = id => byId(id)?.dir || '';   // 对话页把回复里的相对路径接到对话目录上
 const needWrite = n => syncOpen.has(n.id) || writeHold === n.id || (docsOn(n).length > 0 && (offNow || n.local || docsOn(n).some(d => d.text !== d.base.text || d.sent || d.conflict || d.error)));
 function todoText() {
   const both = syncOpen.size, pending = outbox?.waiting().length || 0;
@@ -1119,7 +1211,7 @@ async function addLocal(got) {
 }
 // 对话页：离线时、还没交上去的对话里说的话
 // 安卓 App 里：系统到底给没给麦克风，没给就当场弹系统的授权窗口。回 true / false；不在 App 里回 null
-// 蓝牙耳机收音（headset.js 用）：切过去回 { name, release }，没有耳机回 null。几处同时在录的，最后一处放了才切回手机；录着的、正在切的页面没了也算放了：
+// 蓝牙耳机收音（headset.js 用）：切过去回 { name, release }，没有耳机回 null，不在 App 里回 undefined。几处同时在录的，最后一处放了才切回手机；录着的、正在切的页面没了也算放了：
 // 重载的窗口还是那个，不算关，靠它走时的 pagehide；整个框拿掉的看 closed
 const headsetHolds = new Set();
 let headsetWatch = 0, headsetNow = null;
@@ -1130,7 +1222,8 @@ const headsetFree = hold => {
   clearInterval(headsetWatch); headsetNow = null; nativeSync('mic.headset', { on: false });
 };
 window.catboxHeadset = async win => {
-  if (!nativeHas('mic.headset') || !androidBridge()) return null;
+  if (!androidBridge()) return undefined;
+  if (!nativeHas('mic.headset')) return null;
   const hold = { win, gone: () => headsetFree(hold) }; headsetHolds.add(hold);
   win.addEventListener('pagehide', hold.gone);
   if (headsetHolds.size === 1) {
@@ -1142,6 +1235,15 @@ window.catboxHeadset = async win => {
   if (!headsetHolds.has(hold)) return null;
   return { name: got.name || '', release: () => headsetFree(hold) };
 };
+// 只看连着哪个耳机、不切线路（headset.js 的 catboxHeadsetName 用）：回名字，没连回 ''，老版本 App 说不准回 null，不在 App 里回 undefined
+window.catboxHeadsetPeek = async () => {
+  if (!androidBridge()) return undefined;
+  if (!nativeHas('mic.peek')) return null;
+  try { const got = await nativeCall('mic.peek', {}, 4000); return got ? got.name || 'Bluetooth' : ''; } catch { return null; }
+};
+// 接着哪些麦克风、这一刻真在用哪个（headset.js 的 catboxMics、catboxMicNow 用）：老版本 App、不在 App 里回 null
+const micAsk = (method, ms) => async () => { if (!androidBridge() || !nativeHas(method)) return null; try { return await nativeCall(method, {}, ms) || null; } catch { return null; } };
+window.catboxMicList = micAsk('mic.list', 4000); window.catboxMicUsed = micAsk('mic.now', 4000);
 window.catboxMic = async () => { if (!nativeHas('permission.request')) return null; try { return !!(await nativeCall('permission.request', { name: 'mic' }, 60000))?.granted; } catch { return null; } };
 window.catboxLocalError = id => byId(id)?.error || '';
 window.catboxNoHold = id => isHiddenId(id);   // 无痕对话的话不往设备上存
@@ -1173,7 +1275,8 @@ function loadTree() {
   })();
   return treeJob;
 }
-const BY_ID = ['catbox-draft:', 'catbox-said:', 'catbox-items:', 'catbox.tune.', 'catbox.tab.', 'catbox.set.', 'catbox.todoSeen.', 'catbox-proj-dev-tab:'];
+try { localStorage.removeItem('catbox-sched-fold'); } catch { /* 存不了的不用清 */ }   // 「任务」页不再分组折叠，存着的里面有对话编号
+const BY_ID = ['catbox-draft:', 'catbox-said:', 'catbox-items:', 'catbox-ahead:', 'catbox.tune.', 'catbox.tab.', 'catbox.set.', 'catbox.todoSeen.', 'catbox-proj-dev-tab:'];
 // 移到别的上级下面的对话编号变了（清单里的 renamed：旧编号 → 新编号）：这台设备上按编号存的跟着搬过去，新编号已经有的不盖；
 // 开着旧编号的框收掉。得在 forgetGone 之前跑，不然旧编号的当成没了的清掉。回正看着的那段是不是换了编号
 function adoptRenamed(renamed) {
@@ -1261,7 +1364,7 @@ function purgeChatStorage(list, { keepDraftInSession = false, dropMem = false } 
     if (Array.isArray(storedClosed) && storedClosed.some(id => drop.has(id))) {
       keep.set('closed', storedClosed.filter(id => !drop.has(id)));
     }
-    for (const k of ['catbox.seenDone', 'catbox.lastTpl', 'catbox-sched-fold']) {
+    for (const k of ['catbox.seenDone', 'catbox.lastTpl']) {
       const raw = localStorage.getItem(k);
       if (!raw) continue;
       const obj = JSON.parse(raw);
@@ -1330,7 +1433,7 @@ function forgetGone() {
     const lv = keep.get('lastView', null);
     if (lv?.pick && !ids.has(lv.pick)) gone.add(lv.pick);
     for (const id of keep.get('closed', []) || []) if (id && !ids.has(id)) gone.add(id);
-    for (const k of ['catbox.seenDone', 'catbox.lastTpl', 'catbox-sched-fold']) {
+    for (const k of ['catbox.seenDone', 'catbox.lastTpl']) {
       const obj = JSON.parse(localStorage.getItem(k) || 'null');
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
         for (const id of Object.keys(obj)) if (id && !ids.has(id)) gone.add(id);
@@ -1351,7 +1454,7 @@ function treeFailed() {
 }
 // 左栏最底下固定的「归档」：归档的对话，能恢复；本地还有的才算进个数（跟着左栏取，重画、搜索时不重问）
 const countArchived = () => fetch('/api/trash').then(r => (r.ok ? r.json() : null)).then(j => { const k = (j?.items || []).filter(x => !x.gone).length, c = $('recycle-n'); if (j && c) { c.hidden = !k; c.textContent = String(k); } }, () => {});
-let treeRetry = 0;
+let treeRetry = 0, treeMiss = 0;
 // 这台设备被移除了、登录凭据没了：存着的外壳照样打得开，但什么都取不到。换到配对页（probe 绕过离线缓存），一次打开只换一回；
 // 有没交的稿子和话就留在原页：心跳停下，横条说明白、给去配对的入口
 let left = false;
@@ -1380,17 +1483,17 @@ function tellShape(list) {
 }
 async function loadTreeOnce() {
   // 一次只取一份：这份要是一直挂着不回（手机网络半断），后面的刷新全被挡住、左栏就再也不动了，所以到点不回就放掉，下一轮再取
-  const j = await api('/api/tree', undefined, { timeout: 15000 }).catch(e => { if (e.status === 403) unpaired(); return null; });
+  const j = await api('/api/tree', undefined, { timeout: 15000, headers: nodes.length ? null : { 'X-Catbox-First': '1' } }).catch(e => { if (e.status === 403) unpaired(); return null; });
   // 没取到，或回到一半断了（读出来不是完整的一份）：取到过的留着上一份；一次都没取到的说一声、给个重试，不留一片空白
-  // 有过一份的：过 5 秒自己再取（这一份被放掉时它吃掉的那次变动，不用等 30 秒一次的兜底）
+  // 过 5 秒自己再取，不用等 30 秒一次的兜底（被放掉的这一份可能正好带着一次变动）；一直取不到的越隔越久，最多半分钟
   if (!Array.isArray(j?.nodes)) {
     if (!nodes.length) treeFailed();
-    else if (!treeRetry) treeRetry = setTimeout(() => { treeRetry = 0; if (!document.hidden) void loadTree(); }, 5000);
+    if (!treeRetry) treeRetry = setTimeout(() => { treeRetry = 0; if (!document.hidden) void loadTree(); }, Math.min(30000, 5000 * 2 ** treeMiss++));
     return;
   }
   // 连不上电脑时拿到的是这台设备上存着的旧清单：手上有的更新就不换；头一次打开照画，但不当成「对话没了」去清东西
   if (j.kept && nodes.length) return;
-  clearTimeout(treeRetry); treeRetry = 0;
+  clearTimeout(treeRetry); treeRetry = treeMiss = 0;
   if (j.stamp && !j.kept) {
     const [shellTag, chatTag] = await bootTags;
     await tellStamp(j.code);
@@ -1454,7 +1557,7 @@ async function loadTreeOnce() {
   // 开着的这段文件夹没了（移动硬盘拔了）或又回来了：中栏跟着换
   if (booted && byId(pick) && !!byId(pick).missing !== wasGone) { drawTree(); choose(pick); return; }
   const cur = byId(pick);
-  if (ended(cur) && !document.hidden) markSeen(pick, cur.doneAt);
+  if (ended(cur) && !document.hidden && !awayPane()) markSeen(pick, cur.doneAt);
   for (const n of nodes) {
     if (ended(n) && (seenDone[n.id] || 0) >= n.doneAt && (n.seenAt || 0) < n.doneAt) {
       n.seenAt = seenDone[n.id];
@@ -1462,6 +1565,13 @@ async function loadTreeOnce() {
     }
   }
   noteAhead();
+  if (!j.kept) {
+    const live = new Set(nodes.map(n => n.id));
+    for (const k of [...views.keys()]) {
+      const owner = k.split('|')[0];
+      if (owner && !owner.startsWith('local:') && !live.has(owner)) dropViews(owner);
+    }
+  }
   if (JSON.stringify(nodes) !== before) { drawTree(); drawHead(); syncUiStamps(); }
   void fetchAhead();
   // 当前对话的页加了、删了或改了（比如手改 .catbox/chat.json 的 tabs），右栏页签栏跟着重画，不用切走再切回来
@@ -1514,7 +1624,7 @@ function ask(want, template) {
     };
     let autoName = true;
     // 先把框打开，模板那块转圈等 /api/templates 回来；等的时候能取消，「好」先不能点
-    const tplWait = el('div', 'cb-loading');
+    const tplWait = el('div', 'tplwait'); tplWait.append(el('span', 'cb-loading inline'));
     let quit = false;
     const quitEarly = () => { if (quit) return; quit = true; tplWait.remove(); if (d.open) d.close('no'); resolve(null); };
     $('ask-title').textContent = '新对话'; name.value = defaultName(); name.oninput = () => { autoName = false; };
@@ -1618,7 +1728,12 @@ function ask(want, template) {
     fillTemplates(false);
     const openTarget = () => sk.selectedOptions[0]?.dataset?.open || '';
     const hidWrap = $('ask-hidden-wrap'), hidBox = $('ask-hidden');
-    const dirNow = () => { if (picked) return picked; const b = baseOf(where.value, sk.value, allTemplates); return `${b}${sepOf(b)}${dirStem(name.value) || '…'}`; };
+    const dirNow = () => { if (picked) return picked; const b = baseOf(where.value, sk.value, allTemplates), stem = dirStem(name.value), at = `${b}${sepOf(b)}${stem || '…'}`;
+      // 那里已经是一段对话了：跟真建的时候一样往后编号（core/tree.mjs 的 add）
+      const same = x => slashes(x || '').replace(/\/$/, ''), taken = p => nodes.some(n => same(n.dir) === same(p));
+      if (!stem || !taken(at)) return at;
+      let i = 2; while (taken(`${at} ${i}`)) i++;
+      return `${at} ${i}`; };
     const show = () => {
       const openId = openTarget();
       name.hidden = !!openId;
@@ -1712,12 +1827,15 @@ function talkFrame(id) {
     for (const [k, x] of [...talks].filter(([k, x]) => k !== id && talkFree(x)).sort((a, b) => a[1].at - b[1].at)) { if (talks.size < limit) break; x.remove(); talks.delete(k); }
     f = el('iframe'); f.setAttribute('aria-label', '对话'); f.allow = 'microphone *; camera *; geolocation *; clipboard-read *; clipboard-write *';
     f.src = `/term/chat?${new URLSearchParams({ id, tone: tone(), lang: curLang(), ...(narrow.matches ? { phone: '1' } : {}), ...(isHiddenId(id) ? { hidden: '1' } : {}) })}`;   // 跟外壳同一种语言（外壳地址带 ?lang= 时也一样）
+    { const n = byId(id); if (n && aheadGot.has(id) && aheadGot.get(id) === aheadMark(n)) f.dataset.fresh = '1'; }   // 存着的就是最新的：对话页不用出「正在更新」
     f.dataset.loading = '1';
     f.addEventListener('load', () => {
       delete f.dataset.loading;
       if (frameBroken(f)) { f.dataset.broken = '1'; delete f.dataset.ready; return; }
       delete f.dataset.broken;
       f.dataset.ready = '1';
+      const late = aheadLate.get(id);   // 框还在开的工夫里取到的最新几条
+      if (late) { aheadLate.delete(id); f.contentWindow?.postMessage(late, '*'); }
       if (id === pick) void loadAgent(id);
       const draft = pendingDraft.get(id);
       if (draft) { pendingDraft.delete(id); f.contentWindow?.postMessage({ catbox: 'draft', text: draft }, '*'); }
@@ -1731,69 +1849,143 @@ function talkFrame(id) {
   for (const [k, x] of talks) {
     const on = k === id;
     x.toggleAttribute('data-off', !on);
-    x.contentWindow?.postMessage({ catbox: 'active', on }, '*');
+    const n = on ? byId(k) : null;
+    x.contentWindow?.postMessage({ catbox: 'active', on, ...(ended(n) ? { doneAt: n.doneAt } : {}) }, '*');
   }
   reloadStaleChats();
   return f;
 }
-// 对话出了结果，先把最后几条取来：开着框的送进框里画好，没开的存进这台设备。取到了左栏才亮黄点（最多等 AHEAD_HOLD），
-// 所以看见黄点再点过去，一定已经是最新的。最近的先取，几段一起取；同一次结果只取一回，没取到的过几秒再取。无痕对话不预取
-const AHEAD_ITEMS = 40, AHEAD_CHATS = 12, AHEAD_HOLD = 6000, aheadGot = new Map(), aheadSeen = new Map();
-let aheadBusy = false, aheadAgain = false, aheadTimer = 0, aheadBoot = true;
+// 对话出了结果，先把最后几条取来：开着框的送进框里画好，没开的存进这台设备。取到了左栏才亮黄点（刚打开猫窝时也一样；
+// 最多等 AHEAD_HOLD，离线时不等），所以看见黄点再点过去，一定已经是最新的。取的工夫里点进去的，取到了照样送进去。最近的先取，三段一起取、取到一段亮一段；同一次结果只取一回，没取到的过几秒再取。无痕对话不预取
+const AHEAD_ITEMS = 40, AHEAD_CHATS = 12, AHEAD_MAX = 30, AHEAD_HOLD = 15000, aheadGot = new Map(), aheadSeen = new Map(), aheadRan = new Set(), aheadLate = new Map();
+let aheadTimer = 0, aheadDraw = 0, aheadPaint = 0;
 const aheadMark = n => `${n.phase}:${n.doneAt || 0}`;
-// 这段的结果还在取：左栏先当它还在跑
-const aheadWaiting = n => { const s = aheadSeen.get(n.id); return !!s && s.mark === aheadMark(n) && aheadGot.get(n.id) !== s.mark && performance.now() - s.at < AHEAD_HOLD; };
-async function fetchAhead() {
-  if (aheadBusy) { aheadAgain = true; return; }
+// 上次打开时就取过、内容还存在这台设备上的：不用再取。等回答的没有自己的时刻，认不出是不是同一问，每次都取
+const aheadKept = n => { try { return n.phase === 'done' && !!n.doneAt && localStorage.getItem(`catbox-ahead:${n.id}`) === aheadMark(n) && localStorage.getItem(`catbox-items:${n.id}`) != null; } catch { return false; } };
+const keepAheadMark = (id, mark) => { try { if (!isHiddenId(id)) localStorage.setItem(`catbox-ahead:${id}`, mark); } catch { /* 存不下就下次再取 */ } };
+const aheadOver = new Set();   // 太多了、排不上预取的
+// 这段的结果还在取：左栏先不亮（刚才看着它在跑的，当它还在跑）
+const aheadWaiting = n => { if (offNow || aheadOver.has(n.id)) return false; const s = aheadSeen.get(n.id); return !!s && s.mark === aheadMark(n) && aheadGot.get(n.id) !== s.mark && performance.now() - s.at < AHEAD_HOLD; };
+// 哪几段要预取：没看过的结果、在等回答的，加上正开着的那段。最新的在前，最多 AHEAD_MAX 段（再多的照常亮，点进去再取）
+const aheadUnseen = n => !n.missing && !n.hidden && !n.local && (n.phase === 'ask' || (n.phase === 'done' && Math.max(seenDone[n.id] || 0, n.seenAt || 0) < (n.doneAt || 0)));
+const aheadList = () => nodes.filter(aheadUnseen).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)).slice(0, AHEAD_MAX);
+const aheadFlying = new Set(), aheadBack = new Map(), aheadTries = new Map();
+// 一直有三段在取：取完一段马上亮它、接着取下一段；中途新出的结果排得进来，不用等前面那批全取完
+function fetchAhead() {
   if (document.hidden || offNow) return;
-  const due = nodes.filter(n => !n.missing && !n.hidden && !n.local && ['ask', 'done'].includes(n.phase) && (n.id === pick || Math.max(seenDone[n.id] || 0, n.seenAt || 0) < (n.doneAt || 0) || n.phase === 'ask') && aheadGot.get(n.id) !== aheadMark(n));
-  if (!due.length) return;
-  aheadBusy = true; aheadAgain = due.length > AHEAD_CHATS;
-  let missed = false;
-  due.sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
-  const line = due.slice(0, AHEAD_CHATS), one = async n => {
-    const mark = aheadMark(n), check = n.id === pick;   // 正开着的那段自己连着推送：只拿最后一条核对它有没有悄悄断掉
-    const r = await fetch(`/term/api/agent/snapshot?${new URLSearchParams({ id: n.id, last: n.id === pick ? 1 : AHEAD_ITEMS })}`, { signal: AbortSignal.timeout(15000) }).catch(() => null);
-    if (r?.status === 404) { aheadGot.set(n.id, mark); return; }   // 这段已经收掉了，点开时再读
-    const j = r?.ok ? await r.json().catch(() => null) : null;
-    if (!Array.isArray(j?.items)) { missed = true; return; }
-    aheadGot.set(n.id, mark);
-    if (!j.items.length) return;
-    const f = talks.get(n.id);
-    if (f?.dataset.ready) f.contentWindow?.postMessage({ catbox: 'ahead', check, items: j.items, from: j.from, phase: j.phase, runAt: j.runAt }, '*');
-    else if (!check) storeAhead(n.id, j.items);
-  };
-  try { await Promise.all([0, 1, 2].map(async () => { while (line.length) await one(line.shift()); })); }
-  finally { aheadBusy = false; }
-  if (booted) drawTree();
-  clearTimeout(aheadTimer);
-  // 取的工夫里又有出结果的、一轮没取完的：接着取
-  if (missed) aheadTimer = setTimeout(() => void fetchAhead(), 3000);
-  else if (aheadAgain) void fetchAhead();
+  const list = aheadList(), cur = byId(pick), now = performance.now();
+  if (cur && !list.includes(cur) && !cur.missing && !cur.hidden && !cur.local && ['ask', 'done'].includes(cur.phase)) list.push(cur);
+  keepLit(list);
+  for (const n of list) {
+    if (aheadFlying.size >= 3) return;
+    if (aheadFlying.has(n.id) || aheadGot.get(n.id) === aheadMark(n) || (aheadBack.get(n.id) || 0) > now) continue;
+    aheadFlying.add(n.id);
+    void takeOne(n).catch(() => false).then(ok => {
+      aheadFlying.delete(n.id);
+      if (ok) { aheadTries.delete(n.id); aheadBack.delete(n.id); } else {
+        aheadTries.set(n.id, (aheadTries.get(n.id) || 0) + 1); aheadBack.set(n.id, performance.now() + 2900);
+        clearTimeout(aheadTimer); aheadTimer = setTimeout(fetchAhead, 3000);
+      }
+      paintAhead();
+      fetchAhead();
+    });
+  }
 }
-// 左栏清单到了：刚出结果的记下时刻，等内容到了再亮。打开时就已经有结果的照常亮，不等
+// 几段差不多同时取到的合成一次重画
+function paintAhead() { if (!aheadPaint) aheadPaint = requestAnimationFrame(() => { aheadPaint = 0; if (booted) drawTree(); }); }
+async function takeOne(n) {
+  // 正开着、看着的那段自己连着推送：只拿最后一条核对它有没有悄悄断掉；人在别的栏、框还没开好的要取全
+  const mark = aheadMark(n), check = n.id === pick && !awayPane() && !!talks.get(n.id)?.dataset.ready, last = String(check ? 1 : AHEAD_ITEMS);
+  // 上回取到一半超时的，这回多等一会儿，别在很慢的网上反复从头下
+  const wait = () => ({ signal: AbortSignal.timeout(aheadTries.get(n.id) ? 45000 : 15000) });
+  const r = await fetch(`/term/api/agent/snapshot?${new URLSearchParams({ id: n.id, last })}`, wait()).catch(() => null);
+  if (!r) return false;   // 没连上：过几秒再取，先不亮
+  let j = r.ok ? await r.json().catch(() => null) : null;
+  if (!Array.isArray(j?.items)) {
+    if (r.ok) return false;   // 下到一半断了
+    // 对话进程已空闲回收（404），或对话服务一时答不上来：直接从主服务的磁盘档案补拉最新 40 条纯文字，不拉起进程也不灭黄点（用 MAX_SAFE_INTEGER 避开手机慢钟漏拉）
+    const ar = await fetch(`/api/chat/older?${new URLSearchParams({ id: n.id, before: String(Number.MAX_SAFE_INTEGER), limit: last, probe: 1 })}`, wait()).catch(() => null);   // probe：不拿离线缓存里上一轮的
+    if (ar?.status === 404) { aheadGot.set(n.id, mark); return true; }
+    j = ar?.ok ? await ar.json().catch(() => null) : null;
+    // 电脑答了话、可两边都给不出内容：黄点不再拖着，照样隔几秒再取
+    if (!Array.isArray(j?.items)) { const s = aheadSeen.get(n.id); if (ar && s?.mark === mark) s.at = -Infinity; return false; }
+    j = { items: j.items, from: 0, phase: n.phase };
+  }
+  aheadGot.set(n.id, mark);
+  if (!j.items.length) return true;
+  // 取的工夫里被点开了的照样用：框好了就送进去，框还在开的存下、开好再送
+  const f = talks.get(n.id), msg = { catbox: 'ahead', check, items: j.items, from: j.from, phase: j.phase, runAt: j.runAt };
+  if (f?.dataset.ready) f.contentWindow?.postMessage(msg, '*');
+  else if (!check) { storeAhead(n.id, j.items); if (f) aheadLate.set(n.id, msg); }
+  if (!check) keepAheadMark(n.id, mark);
+  return true;
+}
+// 还没看过的几段记给对话页（同一份存储）：存多了要清时先清看过的，别把刚预取的挤掉
+let litWas = '';
+function keepLit(list) {
+  const v = JSON.stringify(list.filter(n => !isHiddenId(n.id)).map(n => n.id));
+  if (v === litWas) return;
+  litWas = v;
+  try { localStorage.setItem('catbox-lit', v); } catch { /* 存不下就照先后清 */ }
+}
+// 左栏清单到了：有结果的记下时刻，等内容到了再亮；这台设备上已经有内容的直接亮
 function noteAhead() {
   for (const n of nodes) {
-    if (n.phase === 'run') { aheadGot.delete(n.id); aheadSeen.delete(n.id); continue; }
-    if (!n.hidden && !n.missing && !n.local && ['ask', 'done'].includes(n.phase) && aheadSeen.get(n.id)?.mark !== aheadMark(n)) aheadSeen.set(n.id, { mark: aheadMark(n), at: aheadBoot ? -Infinity : performance.now() });
+    if (n.phase === 'run') { aheadGot.delete(n.id); aheadSeen.delete(n.id); aheadRan.add(n.id); continue; }
+    if (n.hidden || n.missing || n.local || !['ask', 'done'].includes(n.phase) || aheadSeen.get(n.id)?.mark === aheadMark(n)) continue;
+    aheadSeen.set(n.id, { mark: aheadMark(n), at: performance.now() });
+    if (aheadKept(n)) aheadGot.set(n.id, aheadMark(n));
   }
-  if (!aheadBoot && nodes.some(aheadWaiting)) setTimeout(() => { if (booted) drawTree(); }, AHEAD_HOLD + 50);
-  aheadBoot = false;
+  const list = new Set(aheadList().map(n => n.id));
+  aheadOver.clear();
+  for (const n of nodes) if (aheadUnseen(n) && !list.has(n.id)) aheadOver.add(n.id);
+  redrawAhead();
+}
+// 等到头了还没取到的也得亮
+function redrawAhead() {
+  clearTimeout(aheadDraw);
+  if (nodes.some(aheadWaiting)) aheadDraw = setTimeout(() => { if (booted) drawTree(); }, AHEAD_HOLD + 50);
+}
+// 在后台时不取：回到前台重新等，别一回来就亮着没内容的点
+function holdAhead() {
+  let some = false;
+  for (const n of nodes) { const s = aheadSeen.get(n.id); if (s && s.mark === aheadMark(n) && aheadGot.get(n.id) !== s.mark) { s.at = performance.now(); some = true; } }
+  if (some && booted) { drawTree(); redrawAhead(); }
 }
 // 无痕对话在这台设备上存着的一律清掉；没发的草稿挪到这次打开为止的 sessionStorage（跟 lib/agent/chat.js 一样）
 function dropKeptChat(id) {
   purgeChatStorage([id], { keepDraftInSession: true });
 }
-// 跟对话页自己存的是同一份（lib/agent/chat.js 的 keepItems）：最多 12 段，存不下就不存；无痕对话一律不存
+function readAheadOrder() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('catbox-items') || '[]');
+    return Array.isArray(parsed) ? parsed.filter(k => typeof k === 'string') : [];
+  } catch { return []; }
+}
+// 跟对话页自己存的是同一份（lib/agent/chat.js 的 keepItems）：看过的最多留 12 段，还没看过的（catbox-lit）不算在内；
+// 存满了先清看过的里最久的，再清没看过的里最久的；无痕对话一律不存
 function storeAhead(id, items) {
   if (isHiddenId(id)) { dropKeptChat(id); return; }
-  const key = `catbox-items:${id}`;
-  try {
-    localStorage.setItem(key, JSON.stringify(items));
-    const order = JSON.parse(localStorage.getItem('catbox-items') || '[]').filter(k => k !== key).concat(key);
-    for (const old of order.splice(0, Math.max(0, order.length - AHEAD_CHATS))) localStorage.removeItem(old);
-    localStorage.setItem('catbox-items', JSON.stringify(order));
-  } catch { /* 存满了：点开时再读 */ }
+  const key = `catbox-items:${id}`, val = JSON.stringify(items), lit = new Set(aheadList().map(n => `catbox-items:${n.id}`));
+  const drop = old => { localStorage.removeItem(old); const was = old.slice(13); localStorage.removeItem(`catbox-ahead:${was}`); };
+  for (;;) {
+    try {
+      localStorage.setItem(key, val);
+      let order = readAheadOrder().filter(k => k !== key).concat(key);
+      const seen = order.filter(k => !lit.has(k)), extra = new Set(seen.slice(0, Math.max(0, seen.length - AHEAD_CHATS)));
+      for (const old of extra) drop(old);
+      order = order.filter(k => !extra.has(k));
+      localStorage.setItem('catbox-items', JSON.stringify(order));
+      return;
+    } catch {
+      const order = readAheadOrder();
+      const all = [...order, ...Object.keys(localStorage).filter(k => k.startsWith('catbox-items:'))].filter(k => k !== key && localStorage.getItem(k) != null);
+      const old = all.find(k => !lit.has(k)) || all[0];
+      if (!old) return;
+      drop(old);
+      try { localStorage.setItem('catbox-items', JSON.stringify(order.filter(k => k !== old))); } catch { /* 下次再记 */ }
+    }
+  }
 }
 const dropTalk = id => { talks.get(id)?.remove(); talks.delete(id); };
 const usageBook = keep.get('usageCache', {}) || {};
@@ -1818,7 +2010,7 @@ function pushCachedUsage(id, j) {
 }
 // 同一段对话的几次请求会乱序回来：只认最后问的那次；被更新请求取代时等最新那次的真实结果，免得顶掉后 503 漏发 pick-over
 let agentRequest = 0, agentPending = null;
-function loadAgent(id) {
+function loadAgent(id, { pickSeq = 0 } = {}) {
   const request = ++agentRequest;
   const run = (async () => {
     const [j, image, slash] = await Promise.all([api(`/api/chat/model?id=${encodeURIComponent(id)}`).catch(() => null), api(`/api/chat/image?options=1&id=${encodeURIComponent(id)}`).catch(() => null), api(`/api/skills/slash?id=${encodeURIComponent(id)}`).catch(() => null)]);
@@ -1826,7 +2018,7 @@ function loadAgent(id) {
     if (request !== agentRequest) return agentPending ? await agentPending : false;
     if (!Array.isArray(j?.models)) return false;
     tuneNow = { ...j, image };
-    talks.get(id)?.contentWindow?.postMessage({ catbox: 'tune', models: j.models, tunes: j.tunes || {}, image, agent: j.agent, model: j.model, effort: j.effort }, '*');
+    talks.get(id)?.contentWindow?.postMessage({ catbox: 'tune', models: j.models, tunes: j.tunes || {}, image, agent: j.agent, model: j.model, effort: j.effort, ...(pickSeq ? { pickSeq } : { fromBackground: true }) }, '*');
     // 对话框打「/」列的技能
     if (Array.isArray(slash?.skills)) talks.get(id)?.contentWindow?.postMessage({ catbox: 'slash', skills: slash.skills }, '*');
     pushCachedUsage(id, tuneNow);
@@ -1915,7 +2107,7 @@ window.addEventListener('message', async e => {
     return;
   }
   if (d?.catbox === 'save-cancel' && typeof d.url === 'string' && saves.get(d.url)?.win === e.source) { nativeSync('save.cancel', { url: d.url }); return; }
-  // 开发 › 后台的背景任务图里点了某段对话：切过去
+  // 开发 › 进行中的任务图里点了某段对话：切过去
   if (d?.catbox === 'go' && d.id && byId(d.id)) { if (typeof d.tab === 'string') { if (![...tabsOf(byId(d.id)), ...allSettingsItems(d.id)].some(t => t.name === d.tab || t.key === d.tab)) await loadTree(); window.catboxGo(d.id, d.tab); } else enter(d.id); return; }   // 刚加的那一页清单里可能还没有：先取一次
   // 右栏页面把草稿填进聊天输入框：必要时切到对应对话，不自动发送
   if (d?.catbox === 'draft' && typeof d.text === 'string' && d.text.trim()) {
@@ -1943,6 +2135,7 @@ window.addEventListener('message', async e => {
   }
   if (d?.catbox === 'open-settings') { openSettings(String(d.tab || 'general'), String(d.at || '')); return; }
   if (d?.catbox === 'want-tune') { void loadAgent(id); return; }
+  if (d?.catbox === 'jumped') { if (jumpWant?.id === id) jumpWant = null; return; }
   if (d?.catbox === 'want-all-usage') { void tellAllUsage(); return; }
   if (d?.catbox === 'sync-location') {
     void syncLocation(true, { id: String(d.id || id || ''), highAccuracy: d.highAccuracy !== false });
@@ -1960,19 +2153,31 @@ window.addEventListener('message', async e => {
   if (d?.catbox === 'image') { await api('/api/chat/image', { id, agent: String(d.agent || '') }).catch(err => sayAlert(err.message)); if (pick === id) void loadAgent(id); return; }
   if (d?.catbox !== 'pick') return;
   const want = { agent: String(d.agent || ''), model: String(d.model || ''), effort: String(d.effort || '') };
+  const pSeq = Number(d.pickSeq) || 0;
   if (j && want.agent === j.agent && want.model === j.model && want.effort === j.effort) {
     // 没变也回发一份当前配置，解开对话页下拉框的禁用态
-    talks.get(id)?.contentWindow?.postMessage({ catbox: 'tune', models: j.models, tunes: j.tunes || {}, image: j.image, agent: j.agent, model: j.model, effort: j.effort }, '*');
+    talks.get(id)?.contentWindow?.postMessage({ catbox: 'tune', models: j.models, tunes: j.tunes || {}, image: j.image, agent: j.agent, model: j.model, effort: j.effort, pickSeq: pSeq }, '*');
     return;
   }
-  const r = await api('/api/chat/model', { id, ...want }).catch(err => { void sayAlert(err.message); return null; });
-  // 框一律不动：同一个 Agent 当场换；要重开的（换了一家、没法当场换），后台收掉重开时对话页收到「我们关的」会静默接回新的那段
-  if (r && !r.live) talks.get(id)?.contentWindow?.postMessage({ catbox: 'active', on: !talks.get(id).hasAttribute('data-off') }, '*');
+  // 电脑记下就算换成了，一个来回；真去换在它后面做（对话页收到「我们关的」会静默接回新的那段，框不动）
+  const r = await api('/api/chat/model', { id, ...want }, { timeout: 15000 }).catch(err => { void sayAlert(err.message); return null; });
+  if (r) talks.get(id)?.contentWindow?.postMessage({ catbox: 'active', on: !talks.get(id).hasAttribute('data-off') }, '*');
   if (pick === id) {
-    if (await loadAgent(id).catch(() => false)) return;
-    // 现在的配置没读到：换成了的照新选的说，没换成的照原来的说；都不知道就只让对话页放开按钮
-    const now = r && j ? { ...j, ...want } : j;
-    talks.get(id)?.contentWindow?.postMessage(now ? { catbox: 'tune', models: now.models, tunes: now.tunes || {}, image: now.image, agent: now.agent, model: now.model, effort: now.effort } : { catbox: 'pick-over' }, '*');
+    if (r && !j) { talks.get(id)?.contentWindow?.postMessage({ catbox: 'pick-over', pickSeq: pSeq, picked: { agent: r.agent, model: r.model, effort: r.effort } }, '*'); void loadAgent(id); return; }
+    if (r) {
+      // 当场照新选的显示、放开按钮；额度、生图、技能清单随后补（换好以后电脑也会再推一次）
+      tuneNow = { ...j, agent: r.agent, model: r.model, effort: r.effort, tunes: { ...j.tunes, [r.agent]: { model: r.model, effort: r.effort } } };
+      talks.get(id)?.contentWindow?.postMessage({ catbox: 'tune', models: tuneNow.models, tunes: tuneNow.tunes, image: tuneNow.image, agent: r.agent, model: r.model, effort: r.effort, pickSeq: pSeq, picked: true }, '*');
+      pushCachedUsage(id, tuneNow);
+      void loadAgent(id);
+      return;
+    }
+    if (await loadAgent(id, { pickSeq: pSeq }).catch(() => false)) return;
+    // 没换成、现在的配置也没读到：照原来的说；原来的也不知道就只让对话页放开按钮
+    talks.get(id)?.contentWindow?.postMessage(j ? { catbox: 'tune', models: j.models, tunes: j.tunes || {}, image: j.image, agent: j.agent, model: j.model, effort: j.effort, pickSeq: pSeq } : { catbox: 'pick-over', pickSeq: pSeq }, '*');
+  } else {
+    // 切换请求发出后用户切到了别的对话：仍回发 pick-over 解锁原对话页的 pickPending 与下拉框
+    talks.get(id)?.contentWindow?.postMessage({ catbox: 'pick-over', pickSeq: pSeq, ...(r ? { picked: { agent: r.agent, model: r.model, effort: r.effort } } : {}) }, '*');
   }
 });
 function iconOf(n) {
@@ -2013,7 +2218,7 @@ function drawHead() {
 }
 // 项目那一行右键或触屏长按弹出的菜单：新建（最上层项目下面加一个；在子项目上就是加一个和它并排的）、改名、删除
 let menuFor = '', menuAt = 0;
-// 展开或收起一段对话下面的对话（左栏的小箭头、菜单里的「展开下级 / 收起下级」都走这里）
+// 展开或收起一段对话下面的对话（左栏的小箭头走这里）
 function foldChat(id) {
   if (closed.has(id)) closed.delete(id); else closed.add(id);
   saveClosed(); drawTree();
@@ -2043,8 +2248,6 @@ function menu(id, x, y) {
   if (!id) return;
   if (id !== 'catbox') tipSeen('menu');
   menuAt = Date.now();
-  $('foldkids').hidden = !kidsOf(id).length || !!searchHits();
-  $('foldkids').textContent = closed.has(id) ? '展开下级' : '收起下级';
   const local = !!byId(id)?.local;   // 还没交上去的：电脑上没有它，改名、置顶都做不了，只能删掉
   $('pin').hidden = id === 'catbox' || local;
   $('pin').textContent = byId(id)?.pinned ? '取消置顶' : '置顶';
@@ -2093,10 +2296,9 @@ function askRename(cur) {
 }
 document.addEventListener('click', e => { if (Date.now() - menuAt < 350 || $('menu').contains(e.target)) return; menu(''); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu').hidden) shutMenu(); });
-// 菜单里的项办完（置顶、收起这类不弹框的）：菜单收起后焦点回到原来那一行
+// 菜单里的项办完（置顶这类不弹框的）：菜单收起后焦点回到原来那一行
 $('menu').addEventListener('click', () => setTimeout(() => { if ($('menu').hidden && !document.querySelector('dialog[open]')) refocusTree(); }));
 $('new').onclick = () => { const n = byId(menuFor); menu(''); if (n) void addChat(n.id); };
-$('foldkids').onclick = () => { const id = menuFor; menu(''); if (id) foldChat(id); };
 $('pin').onclick = async () => {
   const n = byId(menuFor); menu('');
   if (!n) return;
@@ -2107,7 +2309,7 @@ $('pin').onclick = async () => {
 };
 // 左栏搜索：输入法拼字时先不过滤（选好字再过滤）；回车打开第一个对上的，Esc、✕ 清空
 const treeq = $('treeq'), treeqX = $('treeq-x');
-const setTreeQ = v => { if (v === treeQ) return; treeQ = v; treeqX.hidden = !v; if (v) { $('tree').scrollTop = 0; drawTree(); } else { drawTree(); revealPick(); } };
+const setTreeQ = v => { if (v === treeQ) return; treeQ = v; treeqX.hidden = !v; findTalk(); if (v) { $('tree').scrollTop = 0; drawTree(); } else { drawTree(); revealPick(); } };
 const clearTreeQ = () => { treeq.value = ''; setTreeQ(''); };
 treeq.addEventListener('input', e => { if (!e.isComposing) setTreeQ(treeq.value); });
 treeq.addEventListener('compositionend', () => setTreeQ(treeq.value));
@@ -2245,7 +2447,15 @@ function openOutside(url, force = false) {
   return true;
 }
 const popup = $('popup'), popupFrame = $('popup-frame');
+let popupFrom = null;   // 打开弹窗时焦点在哪：关掉还回去，只用键盘的人不用从头再数一遍
+// 焦点在右栏页面里时要一层层进到那页里的那个按钮（跨域的页面到框为止）
+const deepFocus = () => {
+  let e = document.activeElement;
+  try { for (let d; e?.tagName === 'IFRAME' && (d = e.contentDocument)?.activeElement && d.activeElement !== d.body; ) e = d.activeElement; } catch { /* 跨域 */ }
+  return e;
+};
 function openPopup(title, url) {
+  if (!popup.open) popupFrom = deepFocus();
   const pt = $('popup-title');
   pt.textContent = title;
   // 文件预览弹窗的标题是用户本地路径，标 translate="no" 防被翻译或误报英文残留中文
@@ -2272,7 +2482,12 @@ popup.addEventListener('close', () => {
   // 焦点别留在已关闭弹窗的 iframe 上：全屏时同步还给顶层退出钮，确保再按 Esc 立刻退全屏
   try { popupFrame.blur(); } catch {}
   if (fullView) try { $('full-exit').focus({ preventScroll: true }); } catch {}
-  else try { document.body.focus?.(); } catch {}
+  else try {
+    const back = popupFrom?.isConnected && popupFrom !== document.body ? popupFrom : null;
+    if (!back) document.body.focus?.();
+    else { if (back.ownerDocument !== document) back.ownerDocument.defaultView?.focus(); back.focus({ preventScroll: true }); }
+  } catch {}
+  popupFrom = null;
 });
 popup.addEventListener('click', e => { if (e.target === popup) closePopup(); });
 $('popup-x').onclick = closePopup;
@@ -2299,7 +2514,7 @@ const scheduleRight = (ms = 1500) => {
     rightTimer = 0;
     idle(() => {
       if (!rightPending || pick !== target || slideRaf || !byId(target)) return;
-      if ((offNow || navigator.onLine === false) && !navigator.serviceWorker?.controller) return;
+      if (offNow && !navigator.serviceWorker?.controller) return;
       rightPending = false;
       drawTabs();
     }, { timeout: 3000 });
@@ -2365,7 +2580,7 @@ function frameBroken(frame) {
   } catch { return true; }
 }
 function recoverFrame(frame) {
-  if (!frame?.isConnected || frame.tagName !== 'IFRAME' || frame.dataset.loading === '1' || offNow || navigator.onLine === false) return false;
+  if (!frame?.isConnected || frame.tagName !== 'IFRAME' || frame.dataset.loading === '1' || offNow) return false;
   if (frame.dataset.broken !== '1' && !frameBroken(frame)) return false;
   delete frame.dataset.broken;
   if (frame.closest('#talks')) {
@@ -2384,7 +2599,7 @@ function recoverFrame(frame) {
   return true;
 }
 function recoverBrokenFrames(root = document, { onlyVisible = false } = {}) {
-  if (!root || offNow || navigator.onLine === false) return;
+  if (!root || offNow) return;
   for (const frame of root.querySelectorAll('iframe')) {
     if (onlyVisible && (frame.hasAttribute('data-off') || frame.closest('[data-off]'))) continue;
     recoverFrame(frame);
@@ -2539,9 +2754,9 @@ function tabsOf(n) {
   // 每一级都有「系统」，手机上也一样
   return n.local ? tabList : [...tabList, { key: 'settings', name: '系统' }];
 }
-// 右栏末尾带二级菜单的「系统」页签：设置、待办（要用户处理的）、任务（在跑的和定时）、Token、开发（含后台：在跑的 Agent、服务和临时进程），最后是「文档」（子页简介：模板是什么、有哪些页、下级模板、相关技能、文档；子页规范、文件）
+// 右栏末尾带二级菜单的「系统」页签：设置、待办（要用户处理的）、任务（定时）、Token、开发（含进行中：在干活的对话、Agent 和临时进程），最后是「文档」（子页简介：模板是什么、有哪些页、下级模板、相关技能、文档；子页规范、文件）
 function allSettingsItems(id) {
-  const n = byId(id), own = (n?.tabs || n?.ui || []).find(u => u.name === '设置'), hid = isHiddenId(id) ? '&hidden=1' : '';
+  const n = byId(id), own = (n?.tabs || n?.ui || []).find(u => u.name === '设置' && (!narrow.matches || u.mobile !== false)), hid = isHiddenId(id) ? '&hidden=1' : '';
   return [
     ...(own ? [{ key: 'general', name: '设置', url: own.url, keep: own.keep, frame: `cb:${id}|ui:${own.name}` }] : []),
     { key: 'todo', name: '待办', url: `/raw/catbox/tabs/dev/index.html?id=${encodeURIComponent(id)}&view=todo${hid}` },
@@ -2581,12 +2796,33 @@ function paintTriage() {
 }
 async function checkTriage() {
   const id = pick, request = ++triageRequest;
+  // 正在归档/删除或已从对话树移除的对话不再轮询待议，避免控制台报 404
+  if (!id || dropping.has(id) || (nodes.length && !byId(id))) return;
   const j = await fetch(`/api/dev/todos?id=${encodeURIComponent(id)}&scope=1`).then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (id !== pick || request !== triageRequest || !j) return;
   triageLatest = Math.max(0, ...(j.todos || []).filter(t => t.kind && (t.status || 'todo') === 'todo' && (showHidden || !byId(t.owner || id)?.hidden)).map(t => Number(t.updatedAt || t.at) || 0));
   paintTriage();
 }
 let triageFor = '';
+// 打开猫窝时自动回到上次那一页：先记一笔，十秒没事（或好好关掉）就划掉。下次打开发现没划掉，就是那一页把整个外壳卡死了，不再自动回去
+let tabTried = false;
+function tryTab(n, list) {
+  if (tabTried || !tab) return;
+  tabTried = true;
+  if (isHiddenId(n.id)) return;   // 无痕、隐藏的不往这台设备上记
+  const mark = `${n.id}|${tab}`, bad = keep.get('tabTrial', '') === mark, clear = () => keep.set('tabTrial', '');
+  if (tab === 'settings') return clear();
+  if (bad && list.some(t => t.key === 'settings')) {
+    const name = list.find(t => t.key === tab)?.name || '';
+    clear(); tab = 'settings'; setChatKeep('tab', n.id, tab);
+    setTimeout(() => syncNote(`上次打开「${name}」这一页时卡住了，这次没有自动打开它`, 12000, 'todo'), 0);
+    return;
+  }
+  keep.set('tabTrial', mark);
+  setTimeout(clear, 10000);
+  addEventListener('pagehide', clear, { once: true });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clear(); });
+}
 function drawTabs() {
   const n = byId(pick), bar = $('tabs');
   bar.textContent = '';
@@ -2597,6 +2833,7 @@ function drawTabs() {
   if (!list.some(t => t.key === tab)) tab = getChatKeep('tab', n.id, '') || list[0]?.key || '';
   if (tab === 'tasks') tab = 'settings'; // 以前单独的「任务」页签并回了「系统」
   if (!list.some(t => t.key === tab)) tab = list[0]?.key || '';
+  tryTab(n, list);
   $('views').toggleAttribute('data-none', !tab);   // 离线时新建、还没交上去的：右栏没有页面，说一句
   if (!tab) { bar.hidden = true; for (const x of views.values()) x.setAttribute('data-off', ''); return; }
   for (const t of list) {
@@ -2987,7 +3224,12 @@ const setMtopPane = which => {
     b.setAttribute('aria-selected', String(b.dataset.pane === which));
   }
   if (which === 'right') { flushRight(); recoverBrokenFrames($('views'), { onlyVisible: true }); if (changed) paintTriage(); }
-  if (which === 'mid') recoverBrokenFrames($('talks'), { onlyVisible: true });
+  if (which === 'mid') {
+    recoverBrokenFrames($('talks'), { onlyVisible: true });
+    const cur = byId(pick);
+    if (booted && changed && !document.hidden && ended(cur) && cur.doneAt > Math.max(seenDone[pick] || 0, cur.seenAt || 0)) { markSeen(pick, cur.doneAt); drawTree(); }
+  }
+  if (booted && changed) syncDots();   // 开着的这段在等回答、干完了：离开对话栏就亮，回来就灭
   if (which === 'left') setTimeout(() => { glowChars(); syncGlow(); }, 260);   // 翻到左栏：字的位置定了再对一遍，暂停过的光波接回同一个时钟
   if (booted) saveLastView();
 };
@@ -3231,7 +3473,7 @@ function revealPick() {
 function syncDots() {
   const badge = $('navbadge');
   // 「列表」页签的黄点只跟列表里的黄点一致：有在等你回答或干完没看的才亮，在跑的不算；藏起的无痕对话不亮
-  if (badge) badge.hidden = !nodes.some(n => n.id !== pick && (showHidden || !n.hidden) && ['ask', 'done'].includes(phaseOf(n)));
+  if (badge) badge.hidden = !nodes.some(n => (n.id !== pick || awayPane()) && (showHidden || !n.hidden) && ['ask', 'done'].includes(phaseOf(n)));
   // 收起的上级替下级亮的那个点一起算，两处才一致
   for (const row of [$('home'), ...$('tree').querySelectorAll('.node')]) { const id = row.id === 'home' ? 'catbox' : row.dataset.id; row.toggleAttribute('data-under', closed.has(id) && kidsWait(id)); }
 }
@@ -3257,7 +3499,7 @@ function choose(id, byHand = false, { deferMid = false } = {}) {
   if (byHand && id !== pick) picked = { id, at: performance.now() };
   if (id !== pick) writeHold = '';
   pick = id; if (!isHiddenId(id)) keep.set('pick', id);
-  if (cur.doneAt) markSeen(id, cur.doneAt);
+  if (cur.doneAt && (byHand || !awayPane())) markSeen(id, cur.doneAt);
   tuneNow = null;
   if (!markPick(id)) drawTree();
   drawHead();

@@ -4,12 +4,12 @@
 //   GET  /api/talk/read?id=<编号或名字>&limit=8 只读查看目标最近记录（在线读实时快照，休眠读本地缓存，不叫醒目标）
 //   POST /api/talk/send                        { from, to, text, wait?, callback?, timeoutSec?, force?, hops? }
 // 转发跳数由平台自己算：发起方正在处理一条别的对话发来的消息（消息头上写着第几跳），它再发就接着数，超过 MAX_HOPS 拒掉。
-//   GET  /api/talk/relays                      查看最近跨对话派发记录与状态
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { createArchive } from '../lib/agent/archive.mjs';
 import { turnReply } from '../lib/agent/turn-reply.mjs';
+import { isGoOn } from '../lib/agent/go-on.mjs';
 import { clearedOf } from './chats.mjs';
 import { notify as osNotify } from '../lib/os.mjs';
 import { createUidBook } from './uid-book.mjs';
@@ -30,11 +30,11 @@ const macNotify = (title, text) => {
   osNotify(String(title || '').slice(0, 180), String(text || '').slice(0, 180));
 };
 
-export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs = 600000, bgMaxMs = 90 * 60e3, retryMs = 60e3, giveUpMs = GIVE_UP_MS, now = Date.now, notify = macNotify, uids = createUidBook() }) {
+export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs = 600000, bgMaxMs = 90 * 60e3, goneMs = 180e3, retryMs = 60e3, giveUpMs = GIVE_UP_MS, now = Date.now, notify = macNotify, uids = createUidBook() }) {
   const talkArchive = createArchive({ dir: path.join(home, 'relay-history-unused') });   // 只按对话目录读（recent 带 home），不往这里写
   const history = [];
   // 持久化待回传的任务。发起方可休眠，主服务换进程后继续处理回传；带 result 的是对方已经做完（或不再等）、还没送到发起方的。
-  const openFile = path.join(home, 'relays-open.json'), openJobs = new Map(), io = uids.io({ fields: ['from', 'to'] });   // 盘上写 uid
+  const openFile = path.join(home, 'relays-open.json'), openJobs = new Map(), spawned = new Map(), io = uids.io({ fields: ['from', 'to'] });   // 盘上写 uid
   let saving = Promise.resolve();
   const saveOpen = () => (saving = saving.then(() => io.write(openFile, [...openJobs.values()])).catch(e => console.error(`等回传的没记上：${e.message}`)));
   const resend = new Map();   // tag → 隔一会儿再送的定时器
@@ -107,7 +107,8 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     if ((await liveSessions()).get(id)?.phase !== 'run') return 0;
     const snap = await snapshotOf(id);
     if (!snap.live) return 0;
-    const last = snap.items.filter(x => x?.k === 'me').pop();
+    // 还排着没轮到的不算手头这件；平台替它说的「接着做」（重启、额度恢复、换了模型、后台的活）不是新的一件，照原来那条算，不然跳数就归零、能一直转派下去
+    const last = snap.items.filter(x => x?.k === 'me' && !x.queued && !(x.by === 'platform' && isGoOn(x.text))).pop();
     return Number(HOP_HEAD.exec(String(last?.text || ''))?.[1]) || 0;
   }
 
@@ -130,8 +131,15 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     };
   }
 
+  // 没做完就断了的：说清是被停下还是出错，对方最后说到哪附在后面
+  const unfinished = (got, said = '') => {
+    const last = got.reply || said;
+    const why = got.broke === 'stop' ? '对方这一轮被停下了，没做完' : got.note || '目标对话异常结束';
+    return { done: true, ok: false, phase: got.broke === 'stop' ? 'stopped' : 'error', reply: '', error: `${why}${last ? `；对方最后说到：${last}` : ''}` };
+  };
   async function waitDone(targetId, mark, startedAt, maxMs) {
-    let lastPhase = 'run', lastReply = '';
+    let lastPhase = 'run', lastReply = '', idleSince = 0, goneSince = 0;
+    const down = new Set();   // 它为了办这件事又派给别的对话的
     const graceMs = Math.min(10000, Math.max(pollMs * 4, 200));
     while (!stopped) {   // 重启后接着等的可能早就超时了，也至少看一眼做完没有
       const [live, r] = await Promise.all([liveSessions(), chat.term('agent/snapshot', { id: targetId }).catch(() => null)]);
@@ -141,16 +149,41 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
       if (r?.status === 404 || phase === 'gone') {
         const nodes = await tree.nodes().catch(() => null);
         if (nodes && !nodes.some(n => n.id === targetId && !n.missing)) return { done: true, ok: false, phase: 'gone', reply: '', error: `对方对话已经归档或删掉了，这件事可能没做完${lastReply ? `；对方最后说到：${lastReply}` : ''}` };
-        const kept = turnReply((await snapshotOf(targetId)).items, mark).reply || lastReply;
+        const was = turnReply((await snapshotOf(targetId)).items, mark);
+        if (was.ended && was.broke) return unfinished(was, lastReply);
+        // 这一轮没完就没了（对话服务重启、Agent 退出）：重新打开后会接着做，等它一会儿，不当场说没做成
+        goneSince ||= now();
+        if (!was.ended && now() - goneSince < goneMs) { await sleep(pollMs); continue; }
+        const kept = was.reply || lastReply;
         return { done: true, ok: !!kept, phase: 'gone', reply: kept, error: kept ? '' : '目标对话已关闭，结果在对话记录里' };
       }
+      goneSince = 0;
       const j = r?.ok ? await r.json().catch(() => null) : null;
       const got = turnReply(j?.items, mark);
+      idleSince = phase === 'done' || phase === 'idle' ? idleSince || now() : 0;
+      // 还排在它手头那一轮后面：它这会儿说的话、问的问题、出的错都不是这件事的
+      if (got.queued && !idleSince) { if (now() - startedAt >= maxMs) break; await sleep(pollMs); continue; }
       if (got.reply) lastReply = got.reply;
+      // 被停下、出了错：断之前说的半截话不当结论
+      if (got.ended && got.broke) return unfinished(got, lastReply);
+      if (got.ended) for (const [t, x] of spawned) if (x.from === targetId && x.startedAt >= startedAt) down.add(t);
+      // 它又派给别的对话去做：等下级的结果送回来、它处理完了，再把最后的结论送回去，不拿「已经派出去了」当结果
+      if (got.ended && down.size) {
+        const parts = [...down].map(t => ({ open: openJobs.has(t), ...turnReply(j?.items, `【跨对话回复 #${t} `) }));
+        if (parts.every(x => !x.open && (x.ended || (!x.found && idleSince && now() - idleSince >= graceMs))) && [...down].every(t => !openJobs.has(t))) {
+          const bad = parts.findLast(x => x.broke);
+          if (bad) return unfinished(bad, bad.reply);
+          const final = parts.map(x => x.reply).filter(Boolean).pop() || lastReply;
+          return { done: true, ok: !!final, phase: 'done', reply: final, ...(final ? {} : { error: got.note || '目标对话没有给出结果' }) };
+        }
+        if (now() - startedAt >= maxMs) break;
+        await sleep(pollMs); continue;
+      }
       if (got.ended && (lastReply || got.next)) return { done: true, ok: !!lastReply, phase: 'done', reply: lastReply, ...(lastReply ? {} : { error: got.note || '目标对话已进入下一轮且未产出回复' }) };
       if (phase === 'ask') return { done: true, ok: false, phase: 'ask', reply: lastReply, error: '目标对话正在等待用户确认' };
-      if (phase === 'error') return { done: true, ok: !!lastReply, phase, reply: lastReply, error: lastReply ? '' : (got.note || '目标对话异常结束') };
-      if ((phase === 'done' || phase === 'idle') && (lastReply || now() - startedAt >= graceMs)) return { done: true, ok: true, phase, reply: lastReply };
+      if (phase === 'error') return unfinished({ broke: 'error', note: got.note }, lastReply);
+      // 排着却一直没轮到（对话服务重启过，那句并进别的话里补送了）：闲够一分钟就不等了
+      if (idleSince && (got.queued ? now() - idleSince >= Math.max(graceMs, 60e3) : lastReply || now() - idleSince >= graceMs)) return lastReply || got.ended ? { done: true, ok: true, phase, reply: lastReply } : { done: true, ok: false, phase, reply: '', error: got.queued ? '这件事一直没轮到，对方没做' : '目标对话没有给出结果' };
       if (now() - startedAt >= maxMs) break;
       await sleep(pollMs);
     }
@@ -208,10 +241,12 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     await saveOpen();
   }
 
+  // 谁派出去过哪些、什么时候：下级的结果可能先送回来（那时 openJobs 里已经没有了），等的人照样认得出它是派出去过的
+  function noteSpawn({ tag, from, startedAt }) { spawned.set(tag, { from, startedAt }); for (const t of [...spawned.keys()].slice(0, -500)) if (!openJobs.has(t)) spawned.delete(t); }
   function watchBackground({ rec, fromNode, targetNode, tag, mark, startedAt, maxMs = bgMaxMs }) {
     rec.callback = true;
     const job = fromNode ? { tag, from: fromNode.id, to: targetNode.id, toName: targetNode.name, mark, startedAt, hops: rec.hops, agent: rec.agent } : null;
-    if (job) { openJobs.set(tag, job); void saveOpen(); }
+    if (job) { openJobs.set(tag, job); noteSpawn(job); void saveOpen(); }
     void (async () => {
       const res = await waitDone(targetNode.id, mark, startedAt, maxMs).catch(e => ({ done: true, ok: false, reply: '', error: String(e?.message || e) }));
       // 主服务正在退出：没等到结果的留着，起来接着等
@@ -246,7 +281,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
       if (x.result) {
         Object.assign(rec, { status: x.result.timeout ? 'timeout' : x.result.error ? 'error' : 'done', doneAt: x.doneAt || now(), firstLine: firstLine(x.result.reply || x.result.error) });
         const job = { ...x, doneAt: x.doneAt || now() };
-        openJobs.set(x.tag, job);
+        openJobs.set(x.tag, job); noteSpawn(job);
         void handBack(job, rec);
         continue;
       }
@@ -286,7 +321,8 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const liveBefore = await liveSessions();
     const phaseBefore = liveBefore.get(target.id)?.phase || '';
     if (phaseBefore === 'ask') throw Object.assign(new Error(`「${target.name}」正在等用户确认，请稍后再发`), { status: 409 });
-    if (phaseBefore === 'run' && !force) throw Object.assign(new Error(`「${target.name}」正在忙，请稍后再发（或传 force: true 排队送入）`), { status: 409 });
+    // 正忙的：派活排到它这一轮后面、单独一轮（session.mjs），不打断它；要当场等结果的才说忙
+    if (phaseBefore === 'run' && wait && !force) throw Object.assign(new Error(`「${target.name}」正在忙，请稍后再发（或传 force: true 排队送入）`), { status: 409 });
 
     // 叫醒目标对话（自动续接它的原会话，跨 Claude / Codex / Antigravity 通用）；唤醒期间立即标忙，消除冷启动空窗
     waking.add(target.id);
@@ -358,6 +394,19 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
         const got = await talkArchive.recent(id, { home: n.dir, since, before, limit: limit + 1 }).catch(() => []);
         const items = got.slice(-limit).map(x => (x?.k === 'ask' && !x.done ? { ...x, done: true } : x));
         reply(200, { items, more: got.length > limit });
+        return true;
+      }
+      // 左栏搜聊过的话：各段对话自己的档案里现找（清空之前的、无痕和隐藏的不找），新的在前
+      if (req.method === 'GET' && p === '/api/chat/search') {
+        const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
+        if (q.length < 2) { reply(200, { hits: [] }); return true; }
+        const [nodes, book] = await Promise.all([tree.nodes(), talks.all()]), hits = [];
+        for (const n of nodes) {
+          if (!n.dir || n.missing || n.hidden) continue;
+          for (const h of await talkArchive.search(n.id, q, { home: n.dir, since: clearedOf(book[n.id]) }).catch(() => [])) hits.push({ id: n.id, name: n.name, ...h });
+        }
+        hits.sort((a, b) => b.at - a.at);
+        reply(200, { hits: hits.slice(0, 40), more: hits.length > 40 });
         return true;
       }
       if (req.method === 'POST' && p === '/api/chat/send') {

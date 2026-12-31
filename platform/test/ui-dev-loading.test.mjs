@@ -105,7 +105,7 @@ test('开发页：等接口时放转圈，切子页不留着上一页，读失�
     await page.waitForSelector('#body .dep-sec', { timeout: 2000 });
     assert.equal(await page.$('#body .cb-loading'), null);
 
-    // 「系统 › 后台」：服务读到了、Agent 一节还在读时那一节先放转圈
+    // 「开发 › 进行中」：服务读到了、Agent 一节还在读时那一节先放转圈
     mode['/api/procs'] = 'hold'; mode['/api/runs'] = 'hold'; mode['/api/cluster'] = 'hold';
     await page.goto(`${base}/index.html?id=demo&view=procs`);
     assert.ok(await spinning('#body > .cb-loading'), '服务没回来前是转圈');
@@ -114,12 +114,23 @@ test('开发页：等接口时放转圈，切子页不留着上一页，读失�
     release('/api/cluster');
     await page.waitForFunction(() => !document.querySelector('.cluster .cb-loading'), null, { timeout: 4000 });
 
-    // 「系统 › 待办」：定时一节先放转圈
+    // 「系统 › 任务」：定时一节先放转圈
     mode['/api/schedules'] = 'hold';
     await page.goto(`${base}/index.html?id=demo&view=run`);
     await page.waitForSelector('.sched-sec > .cb-loading', { timeout: 3000 });
     release('/api/schedules');
     await page.waitForFunction(() => !document.querySelector('.sched-sec .cb-loading'), null, { timeout: 2000 });
+
+    // 定时列出来以后，对话树变了（归档、改名）又正好读不到开发数据：列表照样在，不换成「没连上」
+    await page.goto(`${base}/tier.html?tier=commit`);
+    const inner = await (await page.evaluateHandle(src => { const f = document.createElement('iframe'); f.src = src; document.body.append(f); return f; }, `${base}/index.html?id=demo&view=run`)).asElement().contentFrame();
+    await inner.waitForSelector('.sched-sec'); await inner.waitForFunction(() => !document.querySelector('.cb-loading'));
+    mode['/api/dev'] = 'fail'; let asked = 0; page.on('request', r => { if (new URL(r.url()).pathname === '/api/schedules') asked++; });
+    await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'chats', data: {} }));
+    for (let i = 0; i < 200 && !asked; i++) await page.waitForTimeout(10);
+    assert.ok(asked, '定时跟着重取'); await inner.waitForFunction(() => !document.querySelector('.cb-loading'));
+    assert.equal(await inner.$('.offline'), null); assert.ok(await inner.$('.sched-sec'));
+    delete mode['/api/dev'];
 
     // 弹窗：没回来前转圈不写字；读失败说没连上，不说「没有这一档」
     mode['/api/dev/test-tier'] = 'hold';
@@ -142,4 +153,20 @@ test('开发页：等接口时放转圈，切子页不留着上一页，读失�
     await page.close();
     server.closeAllConnections?.(); server.close();
   }
+});
+
+test('「进行中」的 Agent 列表英文界面不留中文：平台起的名字、步骤都换，用户的命令照原样', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const { server } = fakeServer(); await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage();
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}/raw/catbox/tabs/dev/index.html?id=demo&lang=en`);
+    await page.evaluate(() => { const d = document.createElement('div'); d.id = 'jobs'; d.translate = false; document.body.append(d); });
+    const rows = await page.evaluate(() => {
+      const job = (id, name, more) => ({ id, name, kind: 'job', parent: 'a', phase: 'run', ...more });
+      window.catboxCrew.draw(null, document.getElementById('jobs'), { nodes: [{ id: 'a', kind: 'talk', name: '甲', busy: 'run' }, job('1', '定时回来', { task: '09:30 回来接着干' }), job('2', '盯着', { task: 'tail 日志' }), job('3', '工作流', { task: 'x' }), job('4', '子 Agent', { task: '查资料', step: '读文件 x.md' })] });
+      return [...document.querySelectorAll('#jobs .job')].map(r => [...r.children].map(c => c.textContent).filter(Boolean).join(' '));
+    });
+    assert.deepEqual(rows.slice(1).map(r => r.replace(/^└ ?/, '')), ['Scheduled return Back at 09:30', 'Monitor tail 日志', 'Workflow x', rows[4].replace(/^└ ?/, '')]);
+    assert.match(rows[4], /查资料 · \w+ x\.md$/);
+  } finally { await page.close(); server.closeAllConnections?.(); await new Promise(r => server.close(r)); }
 });

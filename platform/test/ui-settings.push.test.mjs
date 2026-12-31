@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -119,7 +120,7 @@ test('设置页：Agent 和存储取得慢时，皮肤语言先出来，慢的�
     await page.waitForSelector('#langs .pill[aria-checked="true"]', { timeout: 10000 });
     const waiting = () => page.evaluate(() => ['storage-size', 'pane-agent', 'integrations', 'connections'].filter(id => document.getElementById(id).dataset.wait));
     assert.deepEqual(await waiting(), ['storage-size', 'pane-agent', 'integrations', 'connections'], '慢的几块在转圈');
-    assert.ok(await page.$eval('#storage-size', e => e.getBoundingClientRect().width > 0 && getComputedStyle(e).backgroundImage.includes('loading')), '存储那里看得见转圈');
+    assert.ok(await page.$eval('#storage-size .cb-loading.inline', e => e.checkVisibility()), '存储那里看得见转圈');
     release();
     await page.waitForFunction(() => document.getElementById('storage-size').textContent === '1.0 GB' && !document.getElementById('pane-agent').dataset.wait, null, { timeout: 10000 });
     assert.deepEqual(await waiting(), [], '取到了都不转了');
@@ -504,7 +505,7 @@ test('设置 › 备份：没选时标红；选文件夹挂上猫窝的三条快
     await row().locator('.int-btn').click();
     await page.click('.int-chip:has-text("整机备份")');
     await page.waitForSelector('.int-pick', { state: 'detached' });
-    assert.equal(await row().locator('.int-status').textContent(), '自备份');
+    assert.equal(await row().locator('.int-status').textContent(), '由整机备份负责');
     list = await tasks();
     assert.equal(list.length, 3);
     assert.ok(list.every(t => t.off), '整机备份不拍快照');
@@ -704,11 +705,10 @@ test('停用模型：连点几个都存上，存着的时候晚到的旧清单�
   }
   assert.deepEqual([await boxes.nth(0).isChecked(), await boxes.nth(1).isChecked()], [false, false]);
   broken = true;
-  if (n > 3) {
-    await boxes.nth(2).click();
-    await page.waitForFunction(() => document.querySelectorAll('#chat-models .model-check input')[2].checked);
-    assert.equal(said.length, 1);
-  }
+  await boxes.nth(2).click();
+  await until(() => said.length === 1, '没存上说一声');
+  await page.waitForFunction(() => document.querySelectorAll('#chat-models .model-check input')[2].checked);
+  assert.equal(said.length, 1);
 });
 
 test('备份页没读到：说没连上、给重试，不说「还没选备份存到哪」', { skip: noUi }, async t => {

@@ -107,12 +107,14 @@ export function kindByName(id) {
   if (/qwen|llama|mistral|gemma|phi-?\d|deepseek|glm/.test(n)) return '对话大模型';
   return '';
 }
-export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox/tools'), trash = trashDir(), every = 6 * 3600e3, now = Date.now, onChange = null }) {
+// userHome、execute、find：这台电脑的主目录、跑命令、按名字找命令；测试换成假的，不去扫真机器
+export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox/tools'), trash = trashDir(), every = 6 * 3600e3, now = Date.now, onChange = null, userHome = HOME, execute = runCmd, find = findCommand }) {
+  const h = p => path.join(userHome, p);
   const file = path.join(home, 'inventory.json');
   let last = null, running = null, failedAt = 0;
   // 服务关掉（close）就停下正在数的：du、brew、各项目的 inventory 命令、问 Hugging Face 一起收，不留残留进程
   const halt = new AbortController(), signal = halt.signal;
-  const run = (cmd, args, opts = {}) => runCmd(cmd, args, { ...opts, signal });
+  const run = (cmd, args, opts = {}) => execute(cmd, args, { ...opts, signal });
   // 占多少（软链不跟），数不出来当 0；sizeFollow 跟软链（Hugging Face 共享 blobs 用）
   const sizeOf = p => (signal.aborted ? 0 : dirSize(p, { signal }));
   const sizeFollow = p => (signal.aborted ? 0 : dirSize(p, { follow: true, signal }));
@@ -142,7 +144,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     // 各家 Agent 命令行：装在哪、什么版本
     // 按系统找命令（Windows 上是 npm 的 .cmd，不经 Git Bash，免得拿到 /c/Users/… 这种路径）；批处理也走已定位的路径
     for (const [cmd, name] of AGENTS) {
-      const at = findCommand(cmd) || (IS_WIN ? '' : (await run(`command -v ${cmd}`, [], { shell: true })).trim().split('\n')[0]);
+      const at = find(cmd) || (IS_WIN ? '' : (await run(`command -v ${cmd}`, [], { shell: true })).trim().split('\n')[0]);
       if (!at) continue;
       const real = await realpath(at).catch(() => at);
       const ver = (await agentVersion(cmd, real, run)).trim().split('\n')[0].slice(0, 60);
@@ -182,11 +184,11 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     // 平台的数据不算 tools（共享模型和工具在上面已经按模型/共享工具单列了）
     const homeEntries = (await readdir(home).catch(() => [])).filter(x => x !== 'tools').map(x => path.join(home, x));
     const dataSize = (await limited(homeEntries.map(p => () => sizeOf(p)))).reduce((t, n) => t + n, 0);
-    group(storage, '平台').items.push({ name: '平台的数据', use: tildify(home, HOME), path: home, size: dataSize });
+    group(storage, '平台').items.push({ name: '平台的数据', use: tildify(home, userHome), path: home, size: dataSize });
     // 平台程序（代码连同依赖）和装好的桌面外壳
-    if (codeDir && await exists(codeDir)) group(storage, '平台').items.push({ name: '平台程序', use: tildify(codeDir, HOME), path: codeDir });
+    if (codeDir && await exists(codeDir)) group(storage, '平台').items.push({ name: '平台程序', use: tildify(codeDir, userHome), path: codeDir });
     const app = desktopAppDir();
-    if (app && await exists(app)) group(storage, '平台').items.push({ name: 'CatBox 应用', use: tildify(app, HOME), path: app });
+    if (app && await exists(app)) group(storage, '平台').items.push({ name: 'CatBox 应用', use: tildify(app, userHome), path: app });
     for (const [name, p] of CACHES) if (await exists(h(p))) group(storage, '缓存').items.push({ name, use: `~/${p}`, path: h(p), cache: true });
     return { tools, storage };
   }
@@ -257,7 +259,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
             if (left <= 1 << 20) continue;
             const kids = deep < 1 && left > 1 << 30 ? (await readdir(e.path).catch(() => [])).map(n => ({ path: path.join(e.path, n), size: 0 })) : [];
             if (kids.length > 1) { await limited(kids.map(k => async () => { k.size = await sizeOf(k.path); })); await sort(kids, deep + 1); }
-            else rest.push({ name: path.relative(s.dir, e.path), use: tildify(e.path, HOME), path: e.path, size: left });
+            else rest.push({ name: path.relative(s.dir, e.path), use: tildify(e.path, userHome), path: e.path, size: left });
           }
         };
         await sort(firsts.get(s), 0);
@@ -349,7 +351,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
         if (covered.some(i => inside(e.path, i.path))) continue;
         const left = e.size - covered.filter(i => inside(i.path, e.path)).reduce((t, i) => t + (i.size || 0), 0);
         if (left <= 0) continue;
-        rest.push({ name: e.name, use: tildify(e.path, HOME), path: e.path, size: left });
+        rest.push({ name: e.name, use: tildify(e.path, userHome), path: e.path, size: left });
       }
       rest.sort((a, b) => (b.size || 0) - (a.size || 0));
       if (rest.length) groups.push({ name: groups.length ? '对话文件夹里的其余文件' : '文件', items: rest, size: rest.reduce((t, i) => t + (i.size || 0), 0) });

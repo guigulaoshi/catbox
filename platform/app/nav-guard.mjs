@@ -28,3 +28,6 @@ export function frameNav({ url = '', from = '', main = false, origin = '', insid
   if (main) return redirect && inside(from) ? 'external' : 'allow';
   return isLocalService(url) || EMBEDS.some(re => re.test(url)) ? 'allow' : 'external';
 }
+
+// 麦克风、剪贴板这些只给当前这台主机的页面；起不来那一页只放行写剪贴板（复制报错）
+export const allowPermission = (permission, url, { isActiveOrigin, isStartFail }) => isActiveOrigin(url) || (permission === 'clipboard-sanitized-write' && isStartFail(url));

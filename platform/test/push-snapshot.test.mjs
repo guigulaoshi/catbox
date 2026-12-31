@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SNAPSHOT_ENV, inSnapshot } from '../lib/push-snapshot.mjs';
+import { SNAPSHOT_ENV, inSnapshot, mainSha } from '../lib/push-snapshot.mjs';
 
 test('测的是要推的提交，不掺后来合进来的和没提交的；过没过都收干净，上次留下的先清', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'push-snap-')), home = path.join(root, 'runtime');
@@ -30,4 +30,12 @@ process.exit(7);\n`);
     assert.equal(git('worktree', 'list').split('\n').length, 1); assert.ok(existsSync(root));
     assert.notEqual(git('rev-parse', 'HEAD'), head, '这期间 main 照常往前走');
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('只有推到远端 main 的那个提交测过以后拿去换装实机，推别的分支只测', () => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40), z = '0'.repeat(40);
+  assert.equal(mainSha(`refs/heads/try ${a} refs/heads/try ${z}\nrefs/heads/main ${b} refs/heads/main ${a}\n`), b);
+  assert.equal(mainSha(`refs/heads/try ${a} refs/heads/try ${z}\n`), '');
+  assert.equal(mainSha(`(delete) ${z} refs/heads/main ${a}\n`), '');
+  assert.equal(mainSha(''), null, '手动跑的看不出来');
 });

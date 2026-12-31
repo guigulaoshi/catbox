@@ -216,7 +216,7 @@ test('接口：令牌要带标记；网页登录请求只许发到它自己的�
     assert.equal(ok.access_token, 'fresh-token');
     const H = { 'Content-Type': 'application/json' };
     assert.match((await fetch(`${base}/api/connections/fetch?real=1`, { method: 'POST', headers: H, body: JSON.stringify({ id: 'bilibili', url: 'https://evil.com/x' }) }).then(r => r.json())).error, /只能发到/);
-    assert.match((await fetch(`${base}/api/connections/fetch?real=1`, { method: 'POST', headers: H, body: JSON.stringify({ id: 'bilibili', url: 'https://api.bilibili.com/x' }) }).then(r => r.json())).error, /外壳没开/);
+    assert.match((await fetch(`${base}/api/connections/fetch?real=1`, { method: 'POST', headers: H, body: JSON.stringify({ id: 'bilibili', url: 'https://api.bilibili.com/x' }) }).then(r => r.json())).error, /桌面外壳没开/);
     await fetch(`${base}/api/connections/shell?real=1`, { method: 'POST', headers: H, body: JSON.stringify({ port: shell.address().port, token: 'tk' }) });
     const r = await fetch(`${base}/api/connections/fetch?real=1`, { method: 'POST', headers: H, body: JSON.stringify({ id: 'bilibili', url: 'https://api.bilibili.com/x' }) }).then(x => x.json());
     assert.equal(r.body, 'ok');
@@ -284,13 +284,6 @@ test('还没配 Google 客户端：授权时告诉用户找猫窝配（技能里
     const skill = await readFile(new URL('../../skills/catbox-connections/SKILL.md', import.meta.url), 'utf8');
     assert.match(skill, /runtime\/connections\/google\/client\.json/, '技能里写了客户端放哪');
   } finally { await rm(d, { recursive: true, force: true }); }
-});
-
-test('网页登录要外壳：Windows 上也是同一个桌面外壳，提示不写成「Mac 外壳」', async () => {
-  const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../core/connections.mjs', import.meta.url), 'utf8');
-  assert.ok(!/Error\('Mac 外壳/.test(src));
-  assert.match(src, /Error\('桌面外壳没开/);
 });
 
 test('安全：/api/connections/token 拒绝直接下发 gmail 令牌，且拦截空、大小写与未知 scopes 绕过', async () => {

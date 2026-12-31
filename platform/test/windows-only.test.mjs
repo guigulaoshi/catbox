@@ -8,10 +8,12 @@ import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, wri
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { UPDATE } from '../bin/win-deploy.mjs';
+import { REMOTE_DIR, snapshotBundle } from '../bin/win-check.mjs';
 import { rootPlaced } from '../core/chat-agents.mjs';
 import { createSkills } from '../core/skills.mjs';
 import { selfTls } from '../lib/tls.mjs';
-import { findCommand, psArgs, shellArgv, spawnAway, withPath } from '../lib/os.mjs';
+import { findCommand, ps1File, psArgs, shellArgv, spawnAway, withPath } from '../lib/os.mjs';
 import { createCatbox } from '../server.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -27,6 +29,29 @@ test('重启服务：上一份日志留成 .1.log，不被盖掉', only, async t
   await until(() => { try { spawnAway([script, 'second'], { cwd: dir, log }); return true; } catch { return false; } }, '再起');
   await until(async () => /second/.test(await readFile(log, 'utf8').catch(() => '')), '第二份日志');
   assert.match(await readFile(path.join(dir, 'main.1.log'), 'utf8'), /first/);
+});
+
+// Agent 的命令行多半把自己起的命令放进一个「关掉就一起收」的作业：在对话里重启服务，Agent 闲置被收时新起的服务不能跟着没了
+test('在关掉就一起收的作业里起服务：作业关了服务还在，环境变量、工作目录、日志都带过去', only, async t => {
+  const dir = await temp(t, 'job'), log = path.join(dir, 'main.log'), beat = path.join(dir, 'beat.txt'), stop = path.join(dir, 'stop'), said = path.join(dir, 'said');
+  const q = v => `'${v.replace(/'/g, "''")}'`;
+  await writeFile(path.join(dir, 'svc.mjs'), `import fs from 'node:fs'; console.log(process.env.CB_WORD, process.cwd()); let n = 0; const t = setInterval(() => { fs.writeFileSync(${JSON.stringify(beat)}, String(++n)); if (fs.existsSync(${JSON.stringify(stop)})) { clearInterval(t); process.exit(0); } }, 100);`);
+  await writeFile(path.join(dir, 'caller.mjs'), `import { spawnAway } from ${JSON.stringify(new URL('../lib/os.mjs', import.meta.url).href)}; spawnAway([${JSON.stringify(path.join(dir, 'svc.mjs'))}], { cwd: ${JSON.stringify(dir)}, log: ${JSON.stringify(log)}, env: { ...process.env, CB_WORD: '中文 "引号" 100%' } }); setInterval(() => {}, 1000);`);
+  const probe = `Add-Type 'using System; using System.Runtime.InteropServices; public static class J { [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string n); [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr j, int c, IntPtr p, uint l); [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p); [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h); [StructLayout(LayoutKind.Sequential)] struct E { public long a, b; public uint Flags; public UIntPtr c, d; public uint e; public UIntPtr f; public uint g, h; public ulong i, j, k, l, m, n; public UIntPtr o, p, q, r; } public static IntPtr Make() { IntPtr j = CreateJobObject(IntPtr.Zero, null); E e = new E(); e.Flags = 0x2000; int n = Marshal.SizeOf(e); IntPtr p = Marshal.AllocHGlobal(n); Marshal.StructureToPtr(e, p, false); if (!SetInformationJobObject(j, 9, p, (uint)n)) throw new Exception("job"); return j; } }'
+$job = [J]::Make(); if (-not [J]::AssignProcessToJobObject($job, (Get-Process -Id $PID).Handle)) { exit 1 }; Set-Content -LiteralPath ${q(said)} 'in'; & ${q(process.execPath)} ${q(path.join(dir, 'caller.mjs'))}`;
+  const holder = spawn('powershell.exe', psArgs(probe), { stdio: 'ignore', windowsHide: true });
+  try {
+    await until(async () => Number(await readFile(beat, 'utf8').catch(() => 0)) > 2, '服务起来');
+    assert.equal((await readFile(said, 'utf8')).trim(), 'in', '真放进作业里了');
+    // 作业是调用方自己拿着的：它一没，作业关上，里面的全收
+    const gone = new Promise(r => holder.once('exit', r)); holder.kill(); await gone;
+    const was = Number(await readFile(beat, 'utf8')); await until(async () => Number(await readFile(beat, 'utf8').catch(() => 0)) > was + 3, '作业关了服务还在跑');
+    assert.match(await readFile(log, 'utf8'), /中文 "引号" 100% .*catbox-win-job-/);
+  } finally {
+    // 先让服务自己退、不再写心跳，再删它的工作目录
+    await writeFile(stop, ''); spawnSync('taskkill', ['/PID', String(holder.pid), '/T', '/F'], { stdio: 'ignore' });
+    let last = ''; await until(async () => { const now = await readFile(beat, 'utf8').catch(() => ''); const same = now === last; last = now; return same; }, '服务退了');
+  }
 });
 
 test('无痕对话的文件正被别的程序占着：彻底删除说清原因、清单里留着、还是无痕；放开后删得掉', only, async t => {
@@ -94,6 +119,7 @@ test('同一个目录写成 8.3 短名和长名：认得出是一处（临时目
   if (!/~\d/.test(path.basename(short))) return t.skip('这块盘关掉了 8.3 短名');
   assert.equal(rootPlaced(short, top), true);
   assert.equal(rootPlaced(dir, path.dirname(short)), true);
+  assert.equal(rootPlaced(short, path.join(path.dirname(top), '别处')), false, '不在里面的认得出');
 });
 
 test('Windows Path 键在 withPath 置顶目录后不被 PATH 覆盖丢掉', only, () => {
@@ -129,4 +155,38 @@ test('用户名带中文：自签证书照样生成（openssl 按代码页收参
   const tls = await selfTls(dir);
   assert.match(String(tls.cert), /BEGIN CERTIFICATE/);
   assert.ok(existsSync(path.join(dir, 'tls.key')));
+});
+
+// 换装脚本真跑一遍：脚本里的用户目录整个换成临时目录，碰不到这台电脑上装着的那份
+test('换装脚本：有本地改动先存成补丁、挡路的同名文件留底，换成新代码；没装的跳过', only, async t => {
+  const top = await realpath(await temp(t, 'deploy')), home = path.join(top, 'home'), base = path.join(home, REMOTE_DIR), src = path.join(top, 'src'), dest = path.join(home, 'CatBox');
+  const git = (cwd, ...a) => { const p = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8', windowsHide: true }); assert.equal(p.status, 0, p.stderr); return p.stdout.trim(); };
+  const put = async (dir, f, text) => { await mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await writeFile(path.join(dir, f), text); };
+  await mkdir(src, { recursive: true }); await mkdir(base, { recursive: true });
+  git(src, 'init', '-q', '-b', 'main');
+  await put(src, 'a.txt', 'one\n'); await put(src, 'platform/package.json', '{"name":"demo","version":"1.0.0"}'); await put(src, 'platform/app/main.mjs', '//\n');
+  git(src, 'add', '-A'); git(src, 'commit', '-qm', 'one');
+  git(top, 'clone', '-q', '-c', 'core.autocrlf=false', src, dest);
+  await put(src, 'a.txt', 'two\n'); await put(src, 'new.txt', 'theirs\n'); git(src, 'add', '-A'); git(src, 'commit', '-qm', 'two');
+  await put(dest, 'a.txt', 'mine\n'); await put(dest, 'new.txt', 'mine, untracked\n');
+
+  const [first, ...rest] = UPDATE.split('\n'), body = rest.join('\n').replaceAll('$HOME', () => '$FakeHome');
+  const script = [first, `$FakeHome = '${home.replace(/'/g, "''")}'`, body].join('\n');
+  assert.doesNotMatch(script, /\$HOME\b|\$env:/i, '脚本里还有指着真用户目录的写法，不跑');
+  const file = path.join(top, 'update.ps1');
+  await writeFile(file, ps1File(script));
+  const run = (name, dir) => { const p = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, name, dir], { encoding: 'utf8', windowsHide: true, env: { ...process.env, USERPROFILE: home, HOME: home } }); assert.equal(p.status, 0, p.stdout + p.stderr); return p.stdout; };
+
+  assert.match(run('travelcat', 'CatBox\\templates\\none'), /NOT INSTALLED/);
+  snapshotBundle(src, path.join(base, 'catbox.bundle'));
+  const out = run('catbox', 'CatBox');
+  assert.match(out, /UPDATED /, out);
+  assert.match(out, /APP CHANGED/, '没打过包：外壳要重打');
+  assert.doesNotMatch(out, /FAILED/, out);
+  assert.equal(await readFile(path.join(dest, 'a.txt'), 'utf8'), 'two\n');
+  assert.equal(await readFile(path.join(dest, 'new.txt'), 'utf8'), 'theirs\n');
+  const kept = path.join(base, 'local-changes'), saved = await readdir(kept, { recursive: true });
+  assert.match(await readFile(path.join(kept, saved.find(f => f.endsWith('.patch'))), 'utf8'), /^\+mine$/m);
+  assert.equal(await readFile(path.join(kept, saved.find(f => f.endsWith('new.txt'))), 'utf8'), 'mine, untracked\n');
+  assert.equal(existsSync(path.join(base, 'catbox.bundle')), false);
 });

@@ -27,10 +27,10 @@ import { waitingProbe } from '../chat-server.mjs';
 import { createAgentHost } from '../lib/agent/host.mjs';
 import { processTable } from '../lib/os.mjs';
 import { sendFile } from '../lib/send-file.mjs';
+import { until } from './_until.mjs';
 
 const put = (f, text = '') => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, typeof text === 'string' ? text : JSON.stringify(text)); };
 const temp = t => { const d = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'catbox-guard-'))); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })); return d; };
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 10)); } };
 const reply = res => (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
 const js = o => ({ ok: true, status: 200, json: async () => o });
 // 权限挡得住读的只有普通用户的 Mac、Linux
@@ -434,23 +434,21 @@ test('待办、定时文件坏了：接口报出是哪段对话，不当成空�
 });
 
 test('跨对话任务在运行期间被 forget：不再写回结果、不再回传、不再弹窗', async t => {
-  const home = temp(t), state = relayState();
+  const home = temp(t), state = { ...relayState(), c: [] };
+  state.nodes.push({ id: 'c', name: '丙', dir: '/z' });
   const relay = relayRig(home, state);
   try {
     await relay.send({ from: 'a', to: 'b', text: '去干活', force: true });
     assert.equal(relay.isOpen('b'), true);
     await relay.forget(['a']);
     assert.equal(openBook(home).length, 0);
+    // 后派的另一件当记号：它的结果送到了，先派的那件要是还会回传，早就回传了
+    await relay.send({ from: 'c', to: 'b', text: '另一件', force: true });
     state.b.push({ k: 'ai', text: '做完了' });
     state.done = true;
-    // 等 waitDone 的下一轮 poll 跑完
-    let polls = 0;
-    const orig = state.nodes;
-    state.nodes = orig;
-    await until(() => ++polls >= 5, '等后台轮询结束');
-    assert.equal(openBook(home).length, 0, 'forget 后不再落盘');
+    await until(() => relay.relays().every(r => r.doneAt) && state.c.length && !openBook(home).length && state.notes.length, '后派的那件送回去并弹窗');
     assert.equal(state.a.length, 0, 'forget 后不再回传发起方');
-    assert.equal(state.notes.length, 0, 'forget 后不再弹窗通知');
+    assert.equal(state.notes.length, 1, '只为后派的那件弹窗');
   } finally { relay.stopAll(); }
 });
 

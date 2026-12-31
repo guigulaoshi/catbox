@@ -13,6 +13,9 @@ import { HANDS, readState as upgradeState, upgradeView } from './upgrade.mjs';
 import { githubSlug, latestVersion, tagHeads } from './release.mjs';
 
 export const OFFICIAL = 'guigulaoshi/catbox';
+// 更新没做成时记进「待办」页的待议标题（第一条是 button-jobs 照任务名拼的）
+const FAILED_TITLES = ['更新猫窝失败', '更新猫窝没做完', '更新猫窝，有件事要你定'], LATER_TITLES = ['猫窝更新好了，还有几步没做完', '猫窝更新好了，桌面外壳还是旧的'];
+const FAILED_EN = ['Update CatBox failed', 'Updating CatBox did not finish', 'Updating CatBox: one thing needs your decision'], LATER_EN = ['CatBox is updated, but a few steps are left', 'CatBox is updated, but the desktop app is still the old one'];
 export const UPDATE_INTERVAL = 6 * 3600e3;
 export const runFile = home => path.join(home, 'self-update-run.json');
 // 只读地问 Git：不弹登录、不等输入；出错回 null
@@ -39,7 +42,7 @@ export async function latestTag(dir, remote) {
 export const contains = async (dir, sha) => (await git(dir, ['merge-base', '--is-ancestor', sha, 'HEAD'])) != null;
 export const localVersion = async dir => await git(dir, ['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', 'HEAD']) || '';
 
-export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow, startedAt = startedNow, onChange = () => {}, report = async () => {} }) {
+export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow, startedAt = startedNow, onChange = () => {}, report = async () => {}, settle = async () => {} }) {
   const file = path.join(home, 'self-update.json');
   // 主服务起来时是哪个提交：代码换过、还没重启的看得出来
   const bootAt = now(), boot = git(root, ['rev-parse', 'HEAD']);
@@ -95,15 +98,21 @@ export function createSelfUpdate({ root, home, now = Date.now, alive = aliveNow,
   // 收尾没做成的报进猫窝，只报一次；主服务起来时和收尾脚本叫它时都看一眼
   async function reportFailure() {
     const run = await readJson(runFile(home), null);
+    // 换成新版了：那之前没做成时记的几条待议了结掉（之后又记的是新的一次，留着）；外壳、后几步也都好了的，那两条一起
+    if (['done', 'app'].includes(run?.phase)) await settle([...FAILED_TITLES, ...FAILED_EN, ...(run.phase === 'done' ? [...LATER_TITLES, ...LATER_EN] : [])], run.at).catch(e => console.error(`旧的更新待议没了结：${e.message}`));
     if (!['failed', 'app'].includes(run?.phase) || run.reported) return;
     await writeJson(runFile(home), { ...run, reported: true });
     onChange();
     const undone = (await upgradeState(home))?.saved;
-    const log = `日志：${path.join(home, 'logs', 'self-update.log')}`;
-    if (run.ask) return void await report({ title: '更新猫窝，有件事要你定', text: ['更新还没做，猫窝照常能用。Agent 查完这台电脑的情况，有一件事要你定：', '', run.error].join('\n'), ask: `用户回了怎么定以后，接着把猫窝更新做完：先读 ${path.join(home, 'upgrade', 'plan.md')}（上次写的方案）和 INSTALL.md 的「升级」，照用户定的改好方案再做。用户还没说怎么定，就先问清楚，不要动手。` });
-    if (run.phase === 'app' && /^重启以后/.test(run.error)) return void await report({ title: '猫窝更新好了，还有几步没做完', text: ['猫窝已经是新版，能照常用。重启以后要做的几步没做成：', run.error, '到「设置 › 通用 › 版本」点「重试」接着做。', log].join('\n'), ask: `照 ${path.join(home, 'upgrade', 'plan.md')} 和 state.json 里的 after 把剩下几步做完。不要强行打断正在干活的对话。` });
-    if (run.phase === 'app') return void await report({ title: '猫窝更新好了，桌面外壳还是旧的', text: ['猫窝已经更新好，能照常用。只有桌面外壳没换新，不急着处理。', `原因：${run.error}`, '想换新的：到「设置 › 通用 › 版本」点「重试」。', log].join('\n'), ask: '请诊断桌面外壳为什么没打成并修好（node platform/scripts/build-app.mjs）。不要强行打断正在干活的对话。' });
-    await report({ title: '更新猫窝没做完', text: [`⚠️ 更新猫窝没做完：${run.error}`, log, ...(undone?.length ? [`换到一半的样子（连同那阵子别处的改动）留在分支里：${undone.join('、')}`] : []), '', '在猫窝里点「执行」没反应时，把下面这段发给你平时用的命令行 Agent（Claude Code、Codex 这类）：', rescueText({ problem: `更新猫窝没做完：${run.error}`, root, home })].join('\n'), ask: '请诊断原因并接着做完。不要强行打断正在干活的对话，遇到需要用户决定的问题就汇报。' });
+    const log = `日志：${path.join(home, 'logs', 'self-update.log')}`, logEn = `Log: ${path.join(home, 'logs', 'self-update.log')}`, plan = path.join(home, 'upgrade', 'plan.md');
+    if (run.ask) return void await report({ title: FAILED_TITLES[2], text: ['更新还没做，猫窝照常能用。Agent 查完这台电脑的情况，有一件事要你定：', '', run.error].join('\n'), ask: `用户回了怎么定以后，接着把猫窝更新做完：先读 ${path.join(home, 'upgrade', 'plan.md')}（上次写的方案）和 INSTALL.md 的「升级」，照用户定的改好方案再做。用户还没说怎么定，就先问清楚，不要动手。`,
+      en: { title: FAILED_EN[2], text: ['CatBox has not been updated yet and works as usual. The Agent checked this computer and needs one decision from you:', '', run.error].join('\n'), ask: `Once the user has decided, finish the CatBox update: read ${plan} (the plan from last time) and "Upgrade" in INSTALL.md, change the plan to match the decision, then do it. If the user has not decided yet, ask first and do not start.` } });
+    if (run.phase === 'app' && /^重启以后/.test(run.error)) return void await report({ title: LATER_TITLES[0], text: ['猫窝已经是新版，能照常用。重启以后要做的几步没做成：', run.error, '到「设置 › 通用 › 版本」点「重试」接着做。', log].join('\n'), ask: `照 ${path.join(home, 'upgrade', 'plan.md')} 和 state.json 里的 after 把剩下几步做完。不要强行打断正在干活的对话。`,
+      en: { title: LATER_EN[0], text: ['CatBox is on the new version and works as usual. A few steps after the restart did not work:', run.error, 'Click "Retry" in Settings › General › Version to finish them.', logEn].join('\n'), ask: `Finish the remaining steps listed in ${plan} and in "after" in state.json. Do not interrupt chats that are working.` } });
+    if (run.phase === 'app') return void await report({ title: LATER_TITLES[1], text: ['猫窝已经更新好，能照常用。只有桌面外壳没换新，不急着处理。', `原因：${run.error}`, '想换新的：到「设置 › 通用 › 版本」点「重试」。', log].join('\n'), ask: '请诊断桌面外壳为什么没打成并修好（node platform/scripts/build-app.mjs）。不要强行打断正在干活的对话。',
+      en: { title: LATER_EN[1], text: ['CatBox is updated and works as usual. Only the desktop app was not replaced; there is no hurry.', `Reason: ${run.error}`, 'To replace it, click "Retry" in Settings › General › Version.', logEn].join('\n'), ask: 'Find out why the desktop app could not be built and fix it (node platform/scripts/build-app.mjs). Do not interrupt chats that are working.' } });
+    await report({ title: FAILED_TITLES[1], text: [`⚠️ 更新猫窝没做完：${run.error}`, log, ...(undone?.length ? [`换到一半的样子（连同那阵子别处的改动）留在分支里：${undone.join('、')}`] : []), '', '在猫窝里点「执行」没反应时，把下面这段发给你平时用的命令行 Agent（Claude Code、Codex 这类）：', rescueText({ problem: `更新猫窝没做完：${run.error}`, root, home })].join('\n'), ask: '请诊断原因并接着做完。不要强行打断正在干活的对话，遇到需要用户决定的问题就汇报。',
+      en: { title: FAILED_EN[1], text: [`⚠️ Updating CatBox did not finish: ${run.error}`, logEn, ...(undone?.length ? [`The half-updated state (with other changes made meanwhile) is kept in these branches: ${undone.join(', ')}`] : []), '', 'If "Run" does nothing in CatBox, send the text below to the command-line Agent you normally use (Claude Code, Codex and so on):', rescueText({ problem: `Updating CatBox did not finish: ${run.error}`, root, home }, 'en')].join('\n'), ask: 'Find the cause and finish the update. Do not interrupt chats that are working; report anything the user has to decide.' } });
   }
   return { check, view, reportFailure, leftover, takeFinish };
 }

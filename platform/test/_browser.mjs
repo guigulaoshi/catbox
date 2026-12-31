@@ -45,10 +45,12 @@ export const playwright = () => {
 // args：浏览器启动参数；给了就单独起一个，共用的那个加不了参数
 export async function openBrowser({ own = false, args } = {}) {
   const pw = playwright();
-  if (!pw) return null;
+  if (!pw) return missing('没装 Playwright（装：node platform/bin/tools.mjs install playwright）');
   if (process.env.CATBOX_PW_WS && !own && !args) { const b = await pw.chromium.connect(process.env.CATBOX_PW_WS).catch(() => null); if (b) return b; }
-  return pw.chromium.launch({ executablePath: headlessShell(), headless: true, args }).catch(() => null);
+  return pw.chromium.launch({ executablePath: headlessShell(), headless: true, args }).catch(e => missing(`无头浏览器起不来：${e.message}`));
 }
+// 平时缺浏览器就跳过界面测试；推送档（CATBOX_NEED_BROWSER）里算没过，不能整批没测还说全过
+function missing(why) { if (process.env.CATBOX_NEED_BROWSER === '1') throw new Error(why); return null; }
 export async function launchSharedBrowser() {
   const pw = playwright();
   if (!pw) return null;
@@ -94,3 +96,22 @@ export async function chatPageServer(handle = () => false) {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   return { server, base: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections?.(); server.close(); } };
 }
+
+// 对话页假服务常用的几个接口：打开成功、事件流先给 items 这些条目（空闲）。handle 先接，它没写回应的才走这里
+export const chatStubs = (items = [], handle) => async (req, res, p) => {
+  await handle?.(req, res, p);
+  if (res.headersSent || res.writableEnded) return;
+  const json = v => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
+  if (p === '/api/chat/list') return json({ chats: [{ id: 'x', name: 'x' }] });
+  if (p === '/term/api/open') return json({ kind: 'chat' });
+  if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items, phase: 'idle', now: Date.now() })}\n\n`); }
+};
+
+// 拦住一个接口，返回放行函数（不给 body 就照常转给服务器）；spinning 看这一块是不是在转圈
+export function holdRoute(page, pattern) {
+  let open;
+  const gate = new Promise(r => { open = r; });
+  const ready = page.route(pattern, async route => { const how = await gate; if (how?.abort) await route.abort(); else if (how?.body != null) await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(how.body) }); else await route.continue(); });
+  return { ready, release: how => open(how) };
+}
+export const spinning = (page, sel) => page.$eval(sel, e => !!e.querySelector('.cb-loading') || e.matches('.cb-loading')).catch(() => false);

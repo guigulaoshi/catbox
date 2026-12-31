@@ -54,7 +54,7 @@ for (const dir of pkgs) {
   const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length;
   if (deps && !existsSync(path.join(dir, 'node_modules'))) {
     const lock = existsSync(path.join(dir, 'package-lock.json'));
-    const r = spawnSync(...command('npm', [lock ? 'ci' : 'install', '--ignore-scripts', '--no-audit', '--no-fund']), { cwd: dir, stdio: 'ignore' });
+    const r = spawnSync(...command('npm', [lock ? 'ci' : 'install', '--ignore-scripts', '--no-audit', '--no-fund']), { cwd: dir, stdio: 'ignore', timeout: 10 * 60000 });
     if (r.status !== 0) { suites.push({ name: `${path.relative(top, dir) || '.'} 装依赖`, fail: 1, pass: 0, skips: [], out: '' }); continue; }
   }
   for (const n of names) suites.push({ dir, name: `${path.relative(top, dir) || '.'} npm run ${n}`, cmd: command('npm', ['run', n, '--silent']) });
@@ -71,7 +71,9 @@ let failed = 0;
 for (const s of suites) {
   if (s.cmd) {
     // 被信号杀掉、起不来、输出太多时 status 是 null：也算挂
-    const r = spawnSync(s.cmd[0], s.cmd[1], { cwd: s.dir, encoding: 'utf8', maxBuffer: 256 << 20, env });
+    // 卡住的不能一直等：一套最多 20 分钟，到点收掉、算挂，已经打出来的照样留着
+    const r = spawnSync(s.cmd[0], s.cmd[1], { cwd: s.dir, encoding: 'utf8', maxBuffer: 256 << 20, env, timeout: 20 * 60000, killSignal: 'SIGKILL' });
+    if (r.error?.code === 'ETIMEDOUT') console.log(`    ${s.name} 跑了 20 分钟还没完，收掉了`);
     const out = `${r.stdout || ''}${r.stderr || ''}`;
     // 默认的 spec 输出：最后的「ℹ pass N」等是汇总；跳过的那一行是「﹣ 名字 (耗时) # 原因」
     // Node 22 往管道里打的是 TAP（「# pass N」「ok 1 - 名字 # SKIP 原因」「not ok 1 - 名字」），新版是 spec，两种都认；Windows 的行尾带 \r

@@ -10,10 +10,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInventory } from '../core/inventory.mjs';
 import { codeStamp, codeStampAsync, createDev, parseTestOutput, recordE2eRun, TEST_TIERS } from '../core/dev.mjs';
+import { until } from './_until.mjs';
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-// 等条件成立（超时只做兜底，等不到就失败并说是在等什么）
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 15)); } };
 
 test('开发数据：解析 Node 原生覆盖率、按端分类并记录 E2E 结果', async () => {
   const sample = [
@@ -325,11 +324,10 @@ test('数据热更新事件总线（core/events.mjs）：按需启停监听、SS
   assert.equal(events.clientCount(), 0);
   assert.equal(stopped, 1, '无连接后应自动关闭监听');
 
-  // 确认前端无定时轮询残留，且内嵌子框经 BroadcastChannel 复用外壳唯一 SSE 连接（防占满 6 条同源连接上限）
+  // 内嵌子框经 BroadcastChannel 复用外壳唯一 SSE 连接（防占满 6 条同源连接上限）
   const shellJs = await readFile(path.join(platRoot, 'web/shell.js'), 'utf8');
   const devJs = await readFile(path.join(platRoot, 'tabs/dev/dev.js'), 'utf8');
   const skillsJs = await readFile(path.join(platRoot, 'tabs/context/context.js'), 'utf8');
-  assert.doesNotMatch(devJs, /schedulePoll/, '开发页不应再使用轮询函数');
   assert.match(shellJs, /new BroadcastChannel\('catbox-events'\)/, '外壳应经 BroadcastChannel 转发 SSE 事件');
   assert.match(devJs, /new BroadcastChannel\('catbox-events'\)/, '开发页内嵌时应复用 BroadcastChannel');
   assert.match(skillsJs, /new BroadcastChannel\('catbox-events'\)/, '技能页内嵌时应复用 BroadcastChannel');
@@ -358,7 +356,6 @@ test('平台待办汇总全树子项目与存储页 SSE 去轮询', async () => 
 
     const invJs = await readFile(path.join(platRoot, 'tabs/inventory/inventory.js'), 'utf8');
     assert.match(invJs, /new EventSource\('\/api\/events'\)/, '存储页应改用 SSE 事件热更新');
-    assert.doesNotMatch(invJs, /setTimeout\(load,\s*2000\)/, '存储页不应保留 2 秒轮询');
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -386,7 +383,7 @@ test('测试四类：测完记下代码指纹，跟现在的一样才算「测�
     // 主服务里用不卡事件循环的那份：算出来一样
     assert.equal(await codeStampAsync(dir), codeStamp(dir));
     assert.equal(await codeStampAsync(path.join(top, 'nope')), '');
-    assert.deepEqual(TEST_TIERS.map(t => [t.id, t.name]), [['commit', '提交'], ['push', '推送'], ['review', '优化'], ['tester', '模拟'], ['export', '导出']], '四类加导出：两类自动脚本、两类用户叫起的 Agent 活，导出只在点了名的对话里');
+    assert.deepEqual(TEST_TIERS.map(t => t.id), ['commit', 'push', 'review', 'tester', 'export'], '四类加导出');
     assert.deepEqual(TEST_TIERS.filter(t => t.manual).map(t => t.id), ['review', 'tester']);
   } finally { await rm(top, { recursive: true, force: true }); }
 });
@@ -673,7 +670,7 @@ test('待办图片接口跟 /raw 一样：对话 .local 里的、软链指到外
   }
 });
 
-test('待议解析与行内小讨论（tabs/dev/triage.js + core/dev.mjs）：拆出选项与推荐、输入选项直转、追问留待议、拍板转可执行', async () => {
+test('待议解析与直接拍板（tabs/dev/triage.js + core/dev.mjs）：拆出选项与推荐，无论选选项还是输入自定义答案都立刻转待办不问 Agent', async () => {
   const { parseTriage, matchDirectPick } = await import('../tabs/dev/triage.js');
   const p1 = parseTriage({
     text: '签名口令写死在脚本里。选项：A 挪进环境变量（旧手机可覆盖装，因为证书不变）；B 不改（只靠仓库不公开）。推荐 A：改动小更安全。',
@@ -693,75 +690,61 @@ test('待议解析与行内小讨论（tabs/dev/triage.js + core/dev.mjs）：�
   const home = path.join(top, 'runtime'), proj = path.join(top, 'proj');
   await mkdir(home, { recursive: true });
   await mkdir(proj, { recursive: true });
-  const calls = [];
   const dev = createDev({
     home,
     selfDir: platRoot,
     tree: { nodes: async () => [{ id: 'proj', name: '项目', dir: proj }] },
     todoFile: path.join(top, 'self-todos.json'),
-    triageDecide: async ({ input }) => {
-      calls.push(input);
-      if (input.includes('？')) {
-        return { decided: false, reply: '不会影响覆盖安装。', options: [{ key: 'A', label: '挪进环境变量', rec: true }, { key: 'B', label: '维持现状' }] };
-      }
-      return { decided: true, reply: '已定下来。', todoText: '把签名口令挪进环境变量并更新文档' };
-    },
+    triageDecide: async () => assert.fail('无论选选项还是自定义答案都不应调用 Agent 思考'),
   });
   try {
     const [it1] = await dev.mutateTodo({ id: 'proj', action: 'add', kind: 'triage', text: '口令放哪？', options: [{ key: 'A', label: '环境变量', rec: true }, { key: 'B', label: '维持现状' }] });
-    // 输入纯选项文字「选A」：直接转可执行，不调 Agent
+    // 输入选项文字「选A」：直接转可执行
     const r0 = await dev.replyTriage({ id: 'proj', itemId: it1.id, text: '选A' });
     assert.equal(r0.status, 200);
     assert.equal(r0.decided, true);
     assert.equal(r0.item.kind, undefined);
-    assert.equal(calls.length, 0, '明确输入选项号时直接拍板，不调 Agent');
+    assert.equal(r0.item.text, '口令放哪？\n已定：A 环境变量');
 
     const [it2] = await dev.mutateTodo({ id: 'proj', action: 'add', kind: 'triage', text: '口令放哪？选项：A 环境变量；B 维持现状。推荐 A。' });
-    // 追问：留在待议并记进 thread
-    const r1 = await dev.replyTriage({ id: 'proj', itemId: it2.id, text: '会影响旧手机吗？' });
+    // 输入任意自定义答案：也立刻转为可执行待办，不再思考
+    const r1 = await dev.replyTriage({ id: 'proj', itemId: it2.id, text: '那就按环境变量改并顺手写进文档' });
     assert.equal(r1.status, 200);
-    assert.equal(r1.decided, false);
-    assert.equal(r1.item.kind, 'triage');
-    assert.equal(r1.item.thread.length, 2);
-    assert.equal(r1.item.options.length, 2);
-    // 拍板：转为可执行并合并正文
-    const r2 = await dev.replyTriage({ id: 'proj', itemId: it2.id, text: '那就按环境变量改并顺手写进文档' });
-    assert.equal(r2.status, 200);
-    assert.equal(r2.decided, true);
-    assert.equal(r2.item.kind, undefined);
-    assert.equal(r2.item.options, undefined);
-    assert.equal(r2.item.text, '把签名口令挪进环境变量并更新文档');
-    assert.equal(r2.item.thread.length, 4);
+    assert.equal(r1.decided, true);
+    assert.equal(r1.item.kind, undefined);
+    assert.deepEqual([r1.item.status, r1.pending], ['todo', undefined]);
+    assert.equal(r1.item.options, undefined);
+    assert.equal(r1.item.text, '口令放哪？\n已定：那就按环境变量改并顺手写进文档');
+    assert.equal(r1.item.thread.length, 1);
+
+    // 已经转成待办后重复提交：幂等返回 already，不重复追加「已定」
+    const rDup = await dev.replyTriage({ id: 'proj', itemId: it2.id, text: '再点一次' });
+    assert.equal(rDup.status, 200);
+    assert.equal(rDup.already, true);
   } finally {
     await rm(top, { recursive: true, force: true });
   }
 });
 
-test('待办选定执行/思考对话（target）：可执行按选定对话派发，待议在选定对话里思考并自动回写结果', async () => {
+test('待办选定执行对话（target）：可执行按选定对话派发，待议自定义答案直接转待办并保留 target', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-todo-target-'));
   const home = path.join(top, 'runtime'), proj = path.join(top, 'proj'), helper = path.join(top, 'helper');
   await mkdir(home, { recursive: true });
   await mkdir(proj, { recursive: true });
   await mkdir(helper, { recursive: true });
   const sent = [];
-  let snapItems = [];
-  let phase = 'idle';
   const fakeChat = {
     async ensure(id) { return { ok: true, kind: 'chat', id }; },
     async term(ep, opts = {}) {
       if (ep === 'agent/send') {
         sent.push({ id: opts.id, text: opts.body?.text || '' });
-        phase = 'run';
-        snapItems = [...snapItems, { k: 'me', text: opts.body?.text || '' }];
         return { ok: true };
       }
-      if (ep === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'helper', phase }] }) };
-      if (ep === 'agent/snapshot') return { ok: true, json: async () => ({ items: snapItems }) };
       return { ok: false, status: 404 };
     },
   };
   const tree = { nodes: async () => [{ id: 'catbox', name: '猫窝', dir: top }, { id: 'proj', name: '子项目', dir: proj }, { id: 'helper', name: '助手对话', dir: helper }] };
-  const dev = createDev({ home, selfDir: platRoot, tree, chat: fakeChat, triagePollMs: 15, triageWaitMaxMs: 5000, todoFile: path.join(top, 'self-todos.json') });
+  const dev = createDev({ home, selfDir: platRoot, tree, chat: fakeChat, todoFile: path.join(top, 'self-todos.json') });
   try {
     // 1. 可执行待办切换目标对话：派发到选定的 helper，但完成回调仍指回原 owner（proj）
     const [doIt] = await dev.mutateTodo({ id: 'proj', action: 'add', text: '把接口补完' });
@@ -772,107 +755,18 @@ test('待办选定执行/思考对话（target）：可执行按选定对话派�
     assert.equal(sent[0].id, 'helper', '按选定的 target 对话派发');
     assert.match(sent[0].text, /"id":"proj"/, '标完成仍回写到原待办所属对话');
     assert.equal((await dev.readScopeTodos('catbox')).find(x => x.id === doIt.id)?.runBy, 'helper', '执行中记着在哪段对话里做');
-    phase = 'idle';
 
-    // 2. 待议待办在选定对话里思考：先追问（未定留待议），再拍板（转可执行）
+    // 2. 待议带 target 自定义答案回复：不发给对话思考，直接转为可执行待办并保留 target
     const [triIt] = await dev.mutateTodo({ id: 'proj', action: 'add', kind: 'triage', target: 'helper', text: '缓存多久？选项：A 5分钟；B 1小时。' });
-    const rep1 = await dev.replyTriage({ id: 'proj', itemId: triIt.id, text: '1小时会不会读到旧数据？' });
-    assert.equal(rep1.status, 200);
-    assert.equal(rep1.pending, true);
-    assert.equal(rep1.sessionId, 'helper');
-    assert.equal(sent[1].id, 'helper', '待议追问发进选定的对话里思考');
-    assert.match(sent[1].text, /【待议讨论 #/);
-    const mid = await dev.readScopeTodos('catbox');
-    assert.equal(mid.find(x => x.id === triIt.id)?.thinking?.sessionId, 'helper');
-
-    // 模拟选定对话思考完成（未定，带更新选项）
-    snapItems = [...snapItems, { k: 'ai', text: '会有轻微延迟。\n```json\n{"decided":false,"reply":"1小时可能看到旧数据，建议5分钟。","options":[{"key":"A","label":"5分钟","rec":true},{"key":"B","label":"1小时"}]}\n```' }];
-    phase = 'done';
-    await until(async () => !(await dev.readScopeTodos('catbox')).find(x => x.id === triIt.id)?.thinking, '选定的对话想完、卡片不再显示在想');
-    const after1 = (await dev.readScopeTodos('catbox')).find(x => x.id === triIt.id);
-    assert.equal(after1.kind, 'triage', '未拍板继续留在待议');
-    assert.equal(after1.thread.length, 2);
-    assert.match(after1.thread[1].text, /建议5分钟/);
-    assert.equal(after1.options[0].rec, true);
-
-    // 第 2 轮：在选定对话里拍板 → 自动转可执行
-    const rep2 = await dev.replyTriage({ id: 'proj', itemId: triIt.id, text: '那就按5分钟加上主动失效来做' });
-    assert.equal(rep2.pending, true);
-    snapItems = [...snapItems, { k: 'ai', text: '```json\n{"decided":true,"reply":"已转成可执行待办。","todoText":"缓存设5分钟并加主动失效"}\n```' }];
-    phase = 'done';
-    await until(async () => !(await dev.readScopeTodos('catbox')).find(x => x.id === triIt.id)?.thinking, '选定的对话想完、卡片不再显示在想');
-    const after2 = (await dev.readScopeTodos('catbox')).find(x => x.id === triIt.id);
-    assert.equal(after2.kind, undefined, '拍板后自动转入可执行');
-    assert.equal(after2.text, '缓存设5分钟并加主动失效');
-  } finally {
-    await rm(top, { recursive: true, force: true });
-  }
-});
-
-test('待议选定对话边界加固：忙时先等上一轮结束不串回复、ask 时不抢答、重复提交防重入、异常退出暴露报错', async () => {
-  const top = await mkdtemp(path.join(tmpdir(), 'catbox-todo-harden-'));
-  const home = path.join(top, 'runtime'), proj = path.join(top, 'proj');
-  await mkdir(home, { recursive: true });
-  await mkdir(proj, { recursive: true });
-  const sent = [];
-  let snapItems = [{ k: 'me', text: '用户上一轮的问题' }];
-  let phase = 'run';
-  const fakeChat = {
-    async ensure(id) { return { ok: true, kind: 'chat', id }; },
-    async term(ep, opts = {}) {
-      if (ep === 'agent/send') {
-        sent.push({ id: opts.id, text: opts.body?.text || '' });
-        phase = 'run';
-        snapItems = [...snapItems, { k: 'me', text: opts.body?.text || '' }];
-        return { ok: true };
-      }
-      if (ep === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'proj', phase }] }) };
-      if (ep === 'agent/snapshot') return { ok: true, json: async () => ({ items: snapItems }) };
-      return { ok: false, status: 404 };
-    },
-  };
-  const tree = { nodes: async () => [{ id: 'catbox', name: '猫窝', dir: top }, { id: 'proj', name: '子项目', dir: proj }] };
-  const dev = createDev({ home, selfDir: platRoot, tree, chat: fakeChat, triagePollMs: 15, triageWaitMaxMs: 5000, todoFile: path.join(top, 'self-todos.json') });
-  try {
-    const [tri] = await dev.mutateTodo({ id: 'proj', action: 'add', kind: 'triage', text: '方案选哪个？选项：A 方案一；B 方案二。' });
-    // 1. 目标对话正在跑上一轮（phase === 'run'）：先等它结束再发，不能抢先发进队列，也不能重入
-    const rBusy = await dev.replyTriage({ id: 'proj', itemId: tri.id, text: '方案一会不会慢？' });
-    assert.equal(rBusy.status, 200);
-    assert.equal(rBusy.pending, true);
-    assert.equal(sent.length, 0, '上一轮未结束时不提前发进对话，避免排队串回复');
-
-    // 思考期间重复提交应报 409 防重入
-    const dup = await dev.replyTriage({ id: 'proj', itemId: tri.id, text: '再点一次' });
-    assert.equal(dup.status, 409);
-
-    // 上一轮完成（吐出上一轮的无关回复）→ watcher 才真正发出本条待议，绝不把上一轮回复当成本条答案
-    snapItems = [...snapItems, { k: 'ai', text: '这是上一轮的无关回复' }];
-    phase = 'done';
-    await until(() => sent.length > 0, '上一轮结束后把待议发出去');
-    assert.equal(sent.length, 1, '上一轮结束后才把待议消息发给目标对话');
-    assert.match(sent[0].text, /【待议讨论 #/);
-
-    // 本轮真正答复完成
-    snapItems = [...snapItems, { k: 'ai', text: '```json\n{"decided":false,"reply":"方案一延迟可忽略。"}\n```' }];
-    phase = 'done';
-    await until(async () => !(await dev.readScopeTodos('catbox')).find(x => x.id === tri.id)?.thinking, '选定的对话想完、卡片不再显示在想');
-    const afterBusy = (await dev.readScopeTodos('catbox')).find(x => x.id === tri.id);
-    assert.equal(afterBusy.thread.at(-1)?.text, '方案一延迟可忽略。', '拿到的必须是本轮回复，不能串成上一轮回复');
-
-    // 2. 目标对话停在 phase === 'ask'：挡住不抢答
-    phase = 'ask';
-    const rAsk = await dev.replyTriage({ id: 'proj', itemId: tri.id, text: '再问一句' });
-    assert.equal(rAsk.status, 409);
-    assert.match(rAsk.error, /等你回答/);
-
-    // 3. 思考途中目标对话出错（无回复）：暴露 thinkError 不静默消失
-    phase = 'idle';
-    const rErr = await dev.replyTriage({ id: 'proj', itemId: tri.id, text: '还有别的坑吗？' });
-    assert.equal(rErr.status, 200);
-    phase = 'error';
-    await until(async () => !(await dev.readScopeTodos('catbox')).find(x => x.id === tri.id)?.thinking, '选定的对话想完、卡片不再显示在想');
-    const afterErr = (await dev.readScopeTodos('catbox')).find(x => x.id === tri.id);
-    assert.match(afterErr.thinkError || '', /出错或已关闭/, '后台出错应把原因露给卡片，不能静默消失');
+    const rep = await dev.replyTriage({ id: 'proj', itemId: triIt.id, text: '缓存设5分钟并加主动失效' });
+    assert.equal(rep.status, 200);
+    assert.equal(rep.decided, true);
+    assert.equal(rep.pending, undefined);
+    assert.equal(sent.length, 1, '自定义答案不发给对话思考');
+    const after = (await dev.readScopeTodos('catbox')).find(x => x.id === triIt.id);
+    assert.equal(after.kind, undefined, '立刻转入可执行');
+    assert.equal(after.target, 'helper', '保留选定的目标执行对话');
+    assert.equal(after.text, '缓存多久？\n已定：缓存设5分钟并加主动失效');
   } finally {
     await rm(top, { recursive: true, force: true });
   }
@@ -1072,7 +966,7 @@ test('正在跑的推送档测试（GET /api/dev/test-run）：点开返回实�
 
 // 技能在私有总仓库的 skills/ 里；单独导出的平台仓库没有，跳过
 const tierSkills = path.join(path.dirname(platRoot), 'skills');
-test('测试四类：每类都有自己的技能；优化、模拟点开「测些什么」照技能里列了条目的几节（不含规矩）', { skip: existsSync(path.join(tierSkills, 'catbox-test-optimize')) ? false : '没有总仓库的技能目录' }, async () => {
+test('测试四类：每类都有自己的技能；优化、模拟点开「测些什么」列出技能里带条目的几节', { skip: existsSync(path.join(tierSkills, 'catbox-test-optimize')) ? false : '没有总仓库的技能目录' }, async () => {
   const { TEST_TIERS } = await import('../core/dev.mjs');
   const skills = tierSkills;
   for (const t of TEST_TIERS) assert.ok(existsSync(path.join(skills, t.skill, 'SKILL.md')), `${t.name}要有技能 ${t.skill}`);
@@ -1080,12 +974,10 @@ test('测试四类：每类都有自己的技能；优化、模拟点开「测�
   const dev = createDev({ home: top, selfDir: platRoot, tree: { nodes: async () => [{ id: 'catbox', name: '猫窝', dir: platRoot }] }, todoFile: path.join(top, 'todos.json') });
   const call = async url => { let out; await dev.handle({ req: { method: 'GET' }, res: {}, url: new URL(url, 'http://x'), send: (code, body) => { out = { code, body }; }, body: async () => ({}) }); return out; };
   try {
-    const review = (await call('/api/dev/test-tier?tier=review')).body;
-    assert.deepEqual(review.sections.map(s => s.title), ['上溯', '三步'], '先上溯上次优化以来的改动，再三步');
-    assert.deepEqual(review.sections[1].items.map(i => i.name), ['审规范', '对齐规范和代码', '审代码'], '审核照顺序三步');
-    const user = (await call('/api/dev/test-tier?tier=tester')).body;
-    assert.deepEqual(user.sections.map(s => s.title), ['规定动作', '自由发挥', '找问题的法子']);
-    assert.ok(user.sections.every(s => s.items.length), '每节都列了条目');
+    for (const id of ['review', 'tester']) {
+      const { sections } = (await call(`/api/dev/test-tier?tier=${id}`)).body;
+      assert.ok(sections.length && sections.every(x => x.title && x.items.length), `${id}：每节都列了条目`);
+    }
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 

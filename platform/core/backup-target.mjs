@@ -67,6 +67,17 @@ export async function targetStatus({ dataDir, driveAuthorized }) {
   return { ...t, configured, repo: repoOf(t) };
 }
 
+// 上一次备份到底怎么样：snapshot-status.json 只有脚本自己跑到底才写，定时没跑起来、半路被收掉的要看定时那边的记录（task 是「每小时快照」那条）；
+// 都没报错、可两天没拍成一张的，也不算好。last 是脚本写的，since 是选定这个地方的时间。回 { ok, at, error } 或 null（刚选，还没到点）
+const STALE_MS = 48 * 3600e3;
+export function backupHealth({ last = null, task = null, since = 0, now = Date.now() }) {
+  const at = last ? +new Date(last.at) || 0 : 0, run = task?.last;
+  if (run && run.ok === false && run.at > Math.max(at, since)) return { ...(last || {}), ok: false, at: new Date(run.at).toISOString(), error: '快照这次没跑起来，去「系统 › 任务」看这条定时的运行记录' };
+  const from = Math.max(at, since);
+  if ((!last || last.ok) && from && now - from > STALE_MS) return { ...(last || {}), ok: false, stale: true, at: last?.at || '', error: at ? `${Math.floor((now - at) / 864e5)} 天没拍成快照了` : '选好以后一张快照都没拍成' };
+  return last;
+}
+
 // 选一种：写 backup.json，挂上或关掉猫窝的快照定时
 // schedules：core/schedules.mjs；catboxDir：猫窝的目录；platformDir：平台程序目录
 export async function applyTarget({ dataDir, root, extraRoots = [], schedules, catboxDir, platformDir, kind, folder = '' }) {
@@ -79,12 +90,16 @@ export async function applyTarget({ dataDir, root, extraRoots = [], schedules, c
   }
   await writeJson(targetFile(dataDir), t, { pretty: true, mode: 0o644 });
   const on = kind === 'drive' || kind === 'folder';
-  const script = path.relative(catboxDir, path.join(platformDir, 'bin', 'snapshot.mjs')).split(path.sep).join('/');
+  // 命令写相对猫窝目录的路径（整个 CatBox 挪走也能用）；跑的时候在真实目录里，经过软链的先解开再算，不然 ../ 会数错
+  const real = p => { try { return realpathSync.native(p); } catch { return path.resolve(p); } }, base = real(catboxDir);
+  const script = path.relative(base, real(path.join(platformDir, 'bin', 'snapshot.mjs'))).split(path.sep).join('/');
+  // 以前写下的命令指着的脚本找不到：换成对的；用户自己改成别的命令的不动
+  const lost = cmd => { const m = /^node\s+"?([^"]*snapshot\.mjs)"?\s/.exec(cmd || ''); return !!m && !existsSync(path.resolve(base, m[1])); };
   const have = await schedules.list('catbox').catch(() => []);
   for (const s of SNAPSHOT_TASKS) {
     const had = have.find(x => x.owner === 'catbox' && x.id === s.id);
     if (!on && !had) continue;
-    await schedules.save('catbox', { id: s.id, name: had?.name || s.name, when: had?.when || s.when, command: had?.command || `node "${script}" ${s.op}`, until: had?.until || '', off: !on });
+    await schedules.save('catbox', { id: s.id, name: had?.name || s.name, when: had?.when || s.when, command: had?.command && !lost(had.command) ? had.command : `node "${script}" ${s.op}`, until: had?.until || '', off: !on });
   }
   return t;
 }

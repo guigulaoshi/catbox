@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { reapStale } from '../lib/agent/proc.mjs';
 import { IS_WIN, killTree, startedAt } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const gone = async p => { for (let i = 0; i < 40 && p.exitCode === null && p.signalCode === null; i++) await sleep(50); return p.exitCode !== null || p.signalCode !== null; };
+const gone = p => until(() => p.exitCode !== null || p.signalCode !== null, '登记过的进程收掉');
 
 test('Agent 进程账本：号被登记以后才起的程序占着的不收，登记时起的照收', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'pidbook-'));
@@ -24,7 +24,7 @@ test('Agent 进程账本：号被登记以后才起的程序占着的不收，�
       [mine.pid]: { cmd: process.execPath, at: Date.now() },
     }));
     assert.equal(reapStale(book), 1, '只收一个');
-    assert.ok(await gone(mine), '登记时起的那个收了');
+    await gone(mine);
     assert.equal(later.exitCode, null, '后来拿到同一个号的没收');
     assert.equal(later.signalCode, null, '后来拿到同一个号的没收');
   } finally {

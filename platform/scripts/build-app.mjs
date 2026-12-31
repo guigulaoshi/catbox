@@ -4,12 +4,14 @@
 // - Windows：打成 CatBox.exe，装到 %LOCALAPPDATA%\Programs\CatBox，开始菜单和桌面各放一个快捷方式；不要管理员权限
 // app/ 的依赖（Electron 和打包器）没装就先 npm install（要下载一百多兆）。应用里记着这份程序在哪、用哪个 node 起服务（Resources/repo.json），程序挪了地方要重新打。
 // --platform 只用来在别的系统上试打（不装、不放快捷方式），打出来的放在 --out。
+import '../lib/help.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { IS_WIN, command, psArgs } from '../lib/os.mjs';
+import { PACK_IGNORE, packResources } from '../lib/pack-opts.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(plat, 'app');
@@ -57,8 +59,8 @@ try {
     dir: appDir, name: 'CatBox', executableName: 'CatBox', platform: 'win32', arch: 'x64', out: path.join(tmp, 'out'), overwrite: true, prune: true, quiet: true,
     icon: path.join(tmp, 'icon.ico'), appVersion: '0.2.1', appCopyright: 'CatBox contributors',
     win32metadata: { CompanyName: 'CatBox', FileDescription: 'CatBox', ProductName: 'CatBox', InternalName: 'CatBox', OriginalFilename: 'CatBox.exe' },
-    extraResource: [...(cross ? [] : [path.join(tmp, 'repo.json')]), path.join(tmp, 'icon.png'), path.join(tmp, 'icon.ico')],
-    ignore: [/^\/node_modules\/\.cache/, /^\/node_modules\/\.package-lock\.json$/, /^\/\.gitignore$/, /^\/icon-render\.mjs$/],
+    extraResource: packResources(tmp, cross),
+    ignore: PACK_IGNORE,
   });
   if (cross) {
     const out = path.resolve(opt('--out') || path.join(plat, '..', 'runtime', 'app-build'));

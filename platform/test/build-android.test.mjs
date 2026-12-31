@@ -75,7 +75,8 @@ test('签名失败时上一个好包和它的元数据还在；参数写错直�
     assert.equal(r.code, 1, r.text);
     assert.deepEqual(readFileSync(t.apk), t.official);
     assert.equal(readFileSync(`${t.apk}.json`, 'utf8'), meta);
-    const bad = await t.build('--help');
+    const help = await t.build('--help'); assert.equal(help.code, 0); assert.match(help.text, /--apk-only/);
+    const bad = await t.build('--nope');
     assert.equal(bad.code, 1);
     assert.match(bad.text, /用法/);
   } finally { rmSync(top, { recursive: true, force: true }); }

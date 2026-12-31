@@ -12,6 +12,7 @@
 //       node bin/export-oss.mjs --list                         列出所有清单
 // 目标目录已存在时保留其中的 .git（方便在已克隆的公开仓库里看 diff），其余内容整体替换；
 // 单个技能的目标目录可能是任何地方：里面有不是上次导出的东西就停下，不删。
+import '../lib/help.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, readlinkSync, symlinkSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';

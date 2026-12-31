@@ -97,7 +97,8 @@ for dev in $devs; do
     }
     ws.close();
     if (!r) throw new Error("页面或对话 iframe 未就绪");
-    if (!r.mtopVisible || r.topTabs.join(",") !== "列表,对话,页面" || !r.hasRefresh) throw new Error("手机顶栏异常: " + JSON.stringify(r));
+    const topKey = r.topTabs.join(",");
+    if (!r.mtopVisible || (topKey !== "列表,对话,页面" && topKey !== "Chats,Chat,Tabs") || !r.hasRefresh) throw new Error("手机顶栏异常: " + JSON.stringify(r));
     if (!r.dataPhone || !r.mmodelVisible || r.visibleDesktopPicks !== 0) throw new Error("手机底栏未正确进入单胶囊模式: " + JSON.stringify(r));
 
     if (mode !== "--staging") {

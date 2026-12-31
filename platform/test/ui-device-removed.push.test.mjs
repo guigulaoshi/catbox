@@ -47,7 +47,15 @@ for (const unsent of [false, true]) test(`设备被移除，${unsent ? '有没�
     await page.waitForFunction(() => !document.getElementById('off-repair').hidden && document.getElementById('off-repair').checkVisibility());
     assert.match(await page.textContent('#offbar-text'), /已被移除/);
     // 心跳停了：网络恢复、切回来都不再约下一次
-    const booked = await page.evaluate(() => { const ms = [], real = window.setTimeout; window.setTimeout = (f, t, ...a) => { ms.push(t); return real(f, t, ...a); }; dispatchEvent(new Event('online')); document.dispatchEvent(new Event('visibilitychange')); window.setTimeout = real; return ms.filter(t => t === 400 || t === 600); });
+    const booked = await page.evaluate(async () => {
+      const asked = [], real = window.setTimeout, get = window.fetch, frame = () => new Promise(r => requestAnimationFrame(r));
+      window.fetch = (u, ...a) => { if (String(u).includes('/api/ping')) asked.push(String(u)); return get(u, ...a); };
+      window.setTimeout = (f, _t, ...a) => real(f, 0, ...a);   // 约好以后再问的马上跑，看它到底问不问
+      dispatchEvent(new Event('online')); document.dispatchEvent(new Event('visibilitychange'));
+      for (let i = 0; i < 6; i++) await frame();
+      window.setTimeout = real; window.fetch = get;
+      return asked;
+    });
     assert.deepEqual(booked, []);
     assert.equal(loads, 0);
     assert.ok(refused >= 1);

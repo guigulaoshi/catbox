@@ -29,6 +29,18 @@ test('旁边正常的', () => {});
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('死循环的测试：自己的时限轮不到执行，整批照样停得下来，报出是哪个文件', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'catbox-spin-'));
+  try {
+    const file = path.join(dir, 'spin.test.mjs');
+    writeFileSync(file, "import test from 'node:test';\ntest('转不停', async () => { for (;;) await null; });\n");
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const r = spawnSync(process.execPath, ['bin/test.mjs', file], { cwd: plat, encoding: 'utf8', timeout: 60000, env: { ...env, CATBOX_TEST_NO_RECORD: '1', CATBOX_TEST_TIMEOUT_MS: '500' } });
+    assert.equal(r.signal, null, '自己停的，不是被外面收掉的'); assert.notEqual(r.status, 0); // Node 22 / Windows 上外层 runner 自己按整份超时杀掉子文件（timed out），Node 26 由看门狗收掉（卡死了）
+    assert.match(r.stdout, /spin\.test\.mjs/); assert.match(r.stdout, /卡死了|timed out/);
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
 test('测试里 git 检出不改换行：就算全局开着 core.autocrlf，检出的文件也照原样是 LF', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'catbox-crlf-'));
   try {

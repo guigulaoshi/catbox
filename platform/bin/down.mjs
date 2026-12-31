@@ -4,11 +4,12 @@
 // 试用版，以及没人认领的残留（父进程已是 1、目录或脚本在 CatBox 下面的，和无头模拟器）。adb、ollama 这类共用工具不收；USB 真手机不碰。
 // 用法：node bin/down.mjs（bin/start.mjs down 调它；boot 先调它再起）
 //       node bin/down.mjs --own（start.mjs stop / restart 调它）：只收这一套自己的（两个服务、按需服务、临时进程），不碰试用版和没人认领的
+import '../lib/help.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { alive, ancestors, cwdMap, descendants, killTree, portPids, processRows } from '../lib/os.mjs';
+import { cwdMap, portPids } from '../lib/os.mjs';
 import { findOrphans } from '../core/runs.mjs';
-import { askChatQuit, bookedPids, ownDirs, pruneBook, runsFrom, serviceTargets } from '../core/down-plan.mjs';
+import { askChatQuit, bookedPids, createReaper, ownDirs, pruneBook, runsFrom, serviceTargets } from '../core/down-plan.mjs';
 import { ownPids } from '../lib/own-port.mjs';
 import net from 'node:net';
 import { homeDir, defaultHome } from '../lib/home.mjs';
@@ -17,29 +18,12 @@ const here = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.dirname(here);
 const home = homeDir(here);
 const PORT = Number(process.env.CATBOX_PORT) || 4500, CHAT = Number(process.env.CATBOX_CHAT_PORT) || 4501;
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// 进程表这一轮共用一份，收过进程再重新拿：Windows 上拿一次要起一个 PowerShell，忙的时候一次就要好几秒
-let table = null;
-const rowsNow = () => (table ||= processRows());
-// 自己和一路上级（start.sh、外壳）不收
-const mine = async () => {
-  return new Set([process.pid, ...ancestors(await rowsNow(), process.pid)]);
-};
-// 收一批：连同下面的子进程先 SIGTERM，等一会儿还在的 SIGKILL
-let keep = null;
+const reaper = createReaper(), rowsNow = reaper.rows;
 async function kill(pids, why) {
-  keep ||= await mine();
-  const rows = await rowsNow(), all = new Set();
-  for (const p of pids) if (Number(p) > 1) for (const k of [Number(p), ...descendants(rows, Number(p))]) if (!keep.has(k)) all.add(k);
-  const list = [...all].filter(alive);
-  if (!list.length) return 0;
-  for (const p of list) killTree(p, 'SIGTERM');
-  for (let i = 0; i < 40 && list.some(alive); i++) await sleep(150);
-  for (const p of list) if (alive(p)) killTree(p, 'SIGKILL');
-  table = null;
-  console.log(`${why}：收了 ${list.length} 个进程`);
-  return list.length;
+  const n = await reaper.reap(pids);
+  if (n) console.log(`${why}：收了 ${n} 个进程`);
+  return n;
 }
 // 登记过的：只收还对得上的（进程号会被系统复用，见 core/proc-id.mjs）
 const booked = async file => bookedPids({ home, file, rows: await rowsNow() });

@@ -55,7 +55,7 @@ test('手机：在列表里选了别的对话，立刻切到对话那一栏；�
     await page.waitForFunction(() => document.querySelector('.mtop-tabs button[data-pane="mid"]')?.getAttribute('aria-selected') === 'true');
     const rightImmediate = await page.evaluate(() => [...document.querySelectorAll('#views > *')].filter(v => !v.hasAttribute('data-off')).length);
     assert.equal(rightImmediate, 0, '切栏瞬间不抢占主线程渲染右栏');
-    await page.waitForFunction(() => [...document.querySelectorAll('#views > *')].filter(v => !v.hasAttribute('data-off')).length > 0, null, { timeout: 3000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('#views > *')].filter(v => !v.hasAttribute('data-off')).length > 0);
     const check = await page.evaluate(() => ({
       at: Math.abs(document.getElementById('mid').getBoundingClientRect().left - document.getElementById('cols').getBoundingClientRect().left),
       sameNode: document.querySelector('.node[data-id="bb"]') === window.__bbEl,
@@ -274,7 +274,7 @@ test('对话页：样式没加载好只显示加载点；加载失败自动重�
     // 等页面脚本跑起来、样式表已经失败重取过两轮（每轮都失败）：这时候还该是加载点
     for (const end = Date.now() + 15000; !((dead.hits['/term/chat.css'] || 0) >= 3 && await p2.evaluate(() => !!window.catboxCss && document.readyState === 'complete')); await p2.waitForTimeout(50)) if (Date.now() > end) assert.fail('等不到样式表重取两轮');
     const st = await p2.evaluate(() => ({ booted: document.documentElement.classList.contains('booted'), boot: getComputedStyle(document.getElementById('boot')).display, say: getComputedStyle(document.getElementById('say')).visibility }));
-    assert.deepEqual(st, { booted: false, boot: 'grid', say: 'hidden' }, '一直取不到样式就一直是加载点，不露出白底输入框');
+    assert.deepEqual(st, { booted: false, boot: 'block', say: 'hidden' }, '一直取不到样式就一直是加载点，不露出白底输入框');
   } finally {
     await p2.context().close();
     dead.server.close();

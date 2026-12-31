@@ -73,7 +73,7 @@ async function alive({ port, token }) {
     return r.ok;
   } catch { return false; }
 }
-export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onLimit = () => {}, uidOf = null, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
+export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onHandoffDone = () => {}, onLimit = () => {}, uidOf = null, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
   const voice = transcribe ? null : createVoiceTranscriber({ env: () => sessionEnv(process.env) });
   const doTranscribe = transcribe || voice.transcribe;
   await mkdir(runtimeDir, { recursive: true });
@@ -83,7 +83,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
   const token = /^[0-9a-f]{32,}$/.test(saved.token || '') ? saved.token : randomBytes(24).toString('hex');
   const sessions = new Map(), fails = new Map(), whys = new Map();   // whys：上一次没起来的原因
   // 对话（不是终端）的会话：见 platform/agent/host.mjs。一条要么是终端、要么是对话
-  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onLimit, stillWaiting, locationFor, uidOf, refresh: id => resolve(id).catch(() => null), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
+  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onHandoffDone, onLimit, stillWaiting, locationFor, uidOf, refresh: id => resolve(id).catch(() => null), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
   const ptyOpen = id => { const s = sessions.get(id); return !!s && !s.exited; };
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
@@ -304,13 +304,13 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
         // 终端页来开、这一条却是对话：叫它跳到对话页（终端页开着时别人换成了对话）
         if (chat && size.page === 'term') return send(409, { chat: true });
         // 还在起的：不是界面接上（bg）的要等它真起来，起不来得让调用方知道（换 Agent 靠这个退回原来的）
-        if (chat && had && had.phase !== 'gone' && (size.bg || !had.warming)) return send(200, { id, kind: 'chat', startedAt: had.startedAt, warming: !!had.warming, cached: had.cachedCount || 0 });
+        if (chat && had && had.phase !== 'gone' && (size.bg || size.lazy || !had.warming)) return send(200, { id, kind: 'chat', startedAt: had.startedAt, warming: !!had.warming, lazy: !!had.asleep, cached: had.cachedCount || 0 });
         if (!chat && had && !had.exited) return send(200, { id, kind: 'term', startedAt: had.startedAt });
         // 两分钟里起来就结束了三次：不再自己重开，页面上让人点「再试一次」（retry）
         if (size.retry) fails.delete(id);
         if ((fails.get(id) || []).filter(t => Date.now() - t < 120000).length >= 3) return send(503, { stuck: true, why: whys.get(id) || '' });
         let where;
-        try { where = await resolve(id); } catch (e) { if (!e?.main) throw e; return send(503, { main: true, error: e.message }); }
+        try { where = await resolve(id); } catch (e) { if (!e?.main) throw e; return send(503, { main: true, error: e.message, ...(e.noAgent ? { noAgent: true, win: !!e.win } : {}) }); }
         if (!where) return send(404, { error: '清单里没有这一条' });
         // 这段对话刚刚还在 Claude 应用里聊着：同一段对话不能两边同时聊，等人点「接过来」（take）再接
         if (where.busy && !size.take) return send(409, { busy: true });
@@ -319,7 +319,8 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
           if (!agents.canChat(where.spec.agent)) await agents.setMode(id, 'term');
           else {
             if (ptyOpen(id)) close(id);
-            try { const s = await agents.open(id, where, { background: !!size.bg }); return send(200, { id, kind: 'chat', startedAt: s.startedAt, warming: !!s.warming, cached: s.cachedCount || 0 }); }
+            const wantLazy = size.lazy === undefined ? (!!size.bg && !!where.spec?.handoff && !where.spec?.prompt) : !!size.lazy;
+            try { const s = await agents.open(id, where, { background: !!size.bg, lazy: wantLazy }); return send(200, { id, kind: 'chat', startedAt: s.startedAt, warming: !!s.warming, lazy: !!s.asleep, cached: s.cachedCount || 0 }); }
             catch (e) { fails.set(id, [...(fails.get(id) || []).filter(t => Date.now() - t < 120000), Date.now()]); whys.set(id, explainError(e?.message || e, { agent: NAMES[where.spec.agent] || where.spec.agent })); return send(502, { error: String(e?.message || e).slice(0, 300), why: whys.get(id) }); }
           }
           if (size.page === 'chat') return send(409, { term: true });
@@ -346,16 +347,22 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
         return send(200, { mode });
       }
       if (req.method === 'POST' && url.pathname === '/api/close') {
-        let clearCache = false, whenFree = false, whenIdle = false, dry = false, archive = false, label = '';
-        try { const j = JSON.parse((await readBody(req, 2000)).toString() || '{}'); clearCache = !!j.clearCache; whenFree = !!j.whenFree; whenIdle = !!j.whenIdle; dry = !!j.dry; archive = !!j.archive; label = String(j.label || ''); } catch { /* 可选参数 */ }
+        let clearCache = false, whenFree = false, whenIdle = false, dry = false, archive = false, wantSnap = false, label = '';
+        try { const j = JSON.parse((await readBody(req, 2000)).toString() || '{}'); clearCache = !!j.clearCache; whenFree = !!j.whenFree; whenIdle = !!j.whenIdle; dry = !!j.dry; archive = !!j.archive; wantSnap = !!j.snapshot; label = String(j.label || ''); } catch { /* 可选参数 */ }
         // 平台自己要收（换 Agent、换模型重开）：正在干活（whenIdle）或后台还等着东西就先不收，不打断当前对话和后台任务
         const reason = whenFree ? await agents.holdForBackground(id, { idle: whenIdle, label }) : false;
         if (reason) return send(200, { held: true, reason });
         if (dry) return send(200, { held: false });
+        // 原子抓取快照并关掉旧会话：换 Agent 时不留「查完空闲 → 写交接稿 → 关旧会话」之间的竞态空窗
+        let snapshot = null;
+        if (wantSnap) {
+          const cur = agents.get(id);
+          if (cur && cur.phase !== 'gone') snapshot = { agent: cur.agent, native: cur.native(), phase: cur.phase, items: cur.snapshot().items };
+        }
         close(id); agents.close(id, { clear: clearCache, note: archive ? '归档时停下了，这一轮没做完' : '' });
         if (archive) await agents.flush();   // 接着就要挪走对话目录：先等最后几条记进档案
         if (clearCache) await agents.clearCache(id);
-        return send(200, {});
+        return send(200, snapshot ? { held: false, snapshot } : {});
       }
       if (req.method === 'POST' && url.pathname === '/api/voice') {
         // 边说边认：正在说的那段先认一遍，认不了就回 skip，等说完那次

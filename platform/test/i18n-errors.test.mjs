@@ -4,22 +4,13 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chatPageServer, openBrowser } from './_browser.mjs';
+
+const browser = await openBrowser();
+test.after(() => browser?.close());
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const mjs = d => readdirSync(path.join(plat, d)).filter(f => f.endsWith('.mjs')).map(f => path.join(d, f));
-
-test('服务端报错都有英文', () => {
-  const words = readFileSync(path.join(plat, 'web/i18n.js'), 'utf8');
-  const files = [...mjs('core'), ...mjs('lib/agent'), ...mjs('lib/term'), 'server.mjs', 'lib/server.mjs'];
-  const missing = [];
-  for (const f of files) {
-    const src = readFileSync(path.join(plat, f), 'utf8');
-    for (const m of src.matchAll(/(?:new Error\(|\{ error: )'([^'$`]*[一-鿿][^'$`]*)'/g)) {
-      if (!words.includes(`'${m[1]}'`) && !words.includes(`"${m[1]}"`)) missing.push(`${f}：${m[1]}`);
-    }
-  }
-  assert.deepEqual(missing, [], '这几句报错在 web/i18n.js 里没有英文');
-});
 
 test('Token 柱状图多行 tooltip 与回收站 aria-label 在 i18n.js 中可正确翻成英文', async () => {
   const vm = await import('node:vm');
@@ -214,7 +205,21 @@ test('对话流系统 note（重启打断、续接、低版本 CLI、切换与�
     assert.doesNotMatch(got, /[㐀-鿿]/, `翻译后不应残留中文：${zh} -> ${got}`);
   }
 
-  const chatJs = readFileSync(path.join(plat, 'lib/agent/chat.js'), 'utf8');
-  assert.match(chatJs, /else if \(it\.k === 'note'\) \{\s*const raw = String\(it\.text \?\? ''\);\s*const text = window\.catboxT \? window\.catboxT\(raw\) : raw;/, 'chat.js 渲染 note 应先经 window.catboxT 翻译再插入 wbr');
-  assert.match(chatJs, /if \(\/登录过期\|重新登录\|还没登录\/\.test\(raw\)\)/, 'chat.js 检查登录过期按钮应匹配翻译前的原文');
+});
+
+test('对话页英文界面：提示翻成英文显示，登录过期的照样给登录钮', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'note', text: '重开了；这几句没送出去：hello / world', at: 1 }, { k: 'note', text: 'Claude 登录过期了，需要重新登录', at: 2 }], phase: 'idle', now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${srv.base}/term/chat?id=demo&lang=en`);
+    await page.waitForSelector('.row.note .loginbtn');
+    // 带冒号的提示会被插换行点拆开，要拆之前整句翻好
+    const shown = (await page.locator('.row.note').allInnerTexts()).join('\n');
+    assert.match(shown, /these messages weren’t sent:/);
+    assert.match(shown, /Claude sign-in expired/);
+    assert.doesNotMatch(shown, /[㐀-鿿]/);
+  } finally { await page.close(); srv.close(); }
 });

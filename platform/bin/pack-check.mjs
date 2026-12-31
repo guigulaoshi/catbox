@@ -3,6 +3,7 @@
 //   node platform/bin/pack-check.mjs <模板>                 静态查：card.json 写全了、包里只引用自己的文件和 Node 自带的、别处不引用包里的文件
 //   node platform/bin/pack-check.mjs <本机写的包所在的目录>   同样静态查（对话的 .catbox/my-packs/<页>/）
 //   node platform/bin/pack-check.mjs <模板> -- <测试命令>    再逐个当它不存在，各跑一遍测试命令（在模板目录里跑，一次两个）
+import '../lib/help.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

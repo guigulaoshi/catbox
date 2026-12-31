@@ -137,6 +137,8 @@ test('busySessions：服务没在跑才算没人忙；卡住、出错、问不�
     await writeFile(path.join(home, 'run', 'term.json'), JSON.stringify({ port: chat.address().port, token: 't' }));
     const gone = main.address().port; main.closeAllConnections(); await new Promise(r => main.close(r));
     assert.deepEqual(await busySessions({ home, port: gone, self: 'me', tries: 2, waitMs: 80 }), ['a', 'b']);
+    // 已经试过、确认主服务起不来：只看对话服务自己报的，闲着的不算忙，不然永远重启不了
+    assert.deepEqual(await busySessions({ home, port: gone, self: 'me', tries: 2, waitMs: 80, mainDead: true }), ['a']);
   } finally { for (const s of [chat, main]) { s.closeAllConnections(); s.close(); } await rm(home, { recursive: true, force: true }); }
 });
 

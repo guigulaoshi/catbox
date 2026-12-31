@@ -87,7 +87,7 @@ function draw(j) {
   }
   const again = $('again'); again.disabled = !!j.scanning; scanning(again, !!j.scanning);
   const box = $('body'); box.textContent = '';
-  if (!parts.length && !others.length) { box.append(j.scanning ? el('div', 'cb-loading') : el('p', 'wait', j.failed ? '没数成，点「重新数」再试' : '还没有占空间的文件')); return; }
+  if (!parts.length && !others.length) { box.append(j.scanning ? el('div', 'cb-loading cb-page') : el('p', 'wait', j.failed ? '没数成，点「重新数」再试' : '还没有占空间的文件')); return; }
   // 有别处装的才分两大段
   const part = (title, bytes) => { const h = el('h2', 'part'); h.append(el('span', '', title), el('small', '', size(bytes))); box.append(h); };
   if (others.length && parts.length) part('CatBox', total);
@@ -114,18 +114,17 @@ function groupBox(g) {
     row.append(what, i.keep ? el('span', 'keep', i.keep) : el('span'), el('span', 'size', size(i.size)));
     if (i.cache) {
       const b = el('button', 'drop', '删除'); b.type = 'button'; b.setAttribute('aria-label', `把「${i.name}」挪进废纸篓`);
-      b.onclick = async () => { if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = window.catboxT ? window.catboxT('确认') : '确认'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = window.catboxT ? window.catboxT('删除') : '删除'; } }, 4000); return; } b.disabled = true; try { await post('/api/inventory/trash', { path: i.path }); await load(); } catch (e) { alert(e.message); b.disabled = false; } };
+      b.onclick = async () => { if (!b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = window.catboxT ? window.catboxT('确认') : '确认'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = window.catboxT ? window.catboxT('删除') : '删除'; } }, 4000); return; } b.disabled = true; b.setAttribute('aria-busy', 'true'); try { await post('/api/inventory/trash', { path: i.path }); await load(); } catch (e) { alert(e.message); b.disabled = false; b.removeAttribute('aria-busy'); } };
       row.append(b);
     } else row.append(el('span'));
     grp.append(row);
   }
   return grp;
 }
-// 正在数：按钮里转圈（字留着占住宽度、看不见），数完换回「重新数」
+// 正在数：按钮自己转圈，数完停
 function scanning(b, on) {
   b.textContent = '重新数';
-  b.classList.toggle('busy', on);
-  if (on) b.append(el('span', 'cb-loading inline'));
+  if (on) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy');
 }
 // 没起起来（连不上、服务在重启）：按钮回到「重新数」并说一声，不一直卡在转圈
 $('again').onclick = async () => {

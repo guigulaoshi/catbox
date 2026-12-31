@@ -20,17 +20,19 @@ test('打外壳装依赖不写 package-lock.json，万一写了 git 也不管', 
   if (inGit) assert.doesNotThrow(() => execFileSync('git', ['check-ignore', '-q', 'app/package-lock.json'], { cwd: plat, stdio: 'ignore' }), 'app/package-lock.json 被 git 忽略');
 });
 
-test('os-shell：node 为相对命令名时不把当前目录 "." 拼进 PATH 首位', () => {
-  const src = readFileSync(path.join(plat, 'app/os-shell.mjs'), 'utf8');
-  assert.match(src, /path\.isAbsolute\(node\)\s*\?\s*path\.dirname\(node\)\s*:\s*''/);
+test('os-shell：node 是不带目录的命令名时，不把当前目录放进 PATH', async () => {
+  const { nodeEnv } = await import('../app/os-shell.mjs');
+  const env = nodeEnv({ node: 'node', base: { PATH: '/usr/bin' }, hasElectron: false });
+  assert.ok(!env.PATH.split(path.delimiter).includes('.'), env.PATH);
 });
 
-test('交叉打包桌面外壳不把宿主机路径写进 repo.json，并忽略 .gitignore 与 .package-lock.json', () => {
-  const src = readFileSync(path.join(plat, 'scripts/build-app.mjs'), 'utf8');
-  assert.match(src, /if \(!cross\) writeFileSync\([^)]*repo\.json/);
-  assert.match(src, /cross \? \[\] : \[path\.join\(tmp, 'repo\.json'\)\]/);
-  assert.match(src, /\\\.gitignore\$/);
-  assert.match(src, /\\\.package-lock\\\.json\$/);
+test('交叉打包桌面外壳不带 repo.json（里面是构建机目录），.gitignore 这些不打进包', async () => {
+  const { PACK_IGNORE, packResources } = await import('../lib/pack-opts.mjs');
+  const names = cross => packResources('/tmp/x', cross).map(f => path.basename(f));
+  assert.deepEqual([names(false), names(true)], [['repo.json', 'icon.png', 'icon.ico'], ['icon.png', 'icon.ico']]);
+  const skipped = f => PACK_IGNORE.some(re => re.test(f));
+  for (const f of ['/.gitignore', '/node_modules/.package-lock.json', '/node_modules/.cache/x', '/icon-render.mjs']) assert.ok(skipped(f), f);
+  for (const f of ['/main.mjs', '/package.json', '/node_modules/x/index.js']) assert.ok(!skipped(f), f);
 });
 
 // 外壳只把 app/ 这一个文件夹打进 app.asar（devDependencies 也被 --prune 剪掉）：app/ 里的程序引到 app/ 外面的文件、
@@ -81,8 +83,6 @@ test('Windows 托盘与通知弹窗图标：打包携带多分辨率 icon.ico，
   const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { makeTray } = await import('../app/os-shell.mjs');
-  const buildSrc = readFileSync(path.join(plat, 'scripts/build-app.mjs'), 'utf8');
-  assert.match(buildSrc, /extraResource:[\s\S]*icon\.ico/, 'Windows 打包把多分辨率 icon.ico 放进 resources');
 
   const dir = mkdtempSync(path.join(tmpdir(), 'tray-icon-'));
   try {

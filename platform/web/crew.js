@@ -1,5 +1,5 @@
 // 背景任务图：只画幕后的（对话派出的子 Agent、对话在后台起的别家命令行、对话挂着的后台任务和定时），挂在派它的对话下面，几层就画几圈。
-// 在跑的发光脉动；下面按树列每个幕后 Agent 在干什么。对话页读取画面和「开发 › 后台」共用：
+// 在跑的发光脉动；下面按树列每个幕后 Agent 在干什么。对话页读取画面和「开发 › 进行中」共用：
 // window.catboxCrew.draw(图的容器, 列表容器, GET /api/cluster 的结果, 点了某段对话的回调?)
 (() => {
   const NS = 'http://www.w3.org/2000/svg';
@@ -26,6 +26,9 @@
     place(roots, -Math.PI / 2, Math.PI * 1.5, 0);
     return { W, H, pos };
   }
+  // 整块标着不翻译（里面多是用户的内容），平台自己的字在这里换语言
+  const T = s => (window.catboxT ? window.catboxT(s) : s), FIXED = new Set(['后台命令', '子 Agent', '盯着', '工作流', '定时回来']);
+  const taskOf = n => (n.name === '定时回来' ? T(n.task) : n.task);   // 「几点回来接着干」是平台写的，别的是用户的命令、说明
   const sigs = new WeakMap();
   function draw(box, jobs, { nodes = [] } = {}, onPick = null) {
     const sig = JSON.stringify(nodes.map(n => [n.id, n.parent, n.phase]));
@@ -47,7 +50,7 @@
         if (pick) { g.append(svgEl('circle', { cx: a.x, cy: a.y, r: a.r + 8, fill: 'transparent' })); g.addEventListener('click', () => onPick(n.id)); }
         if (n.name) {
           const t = svgEl('text', { x: a.x, y: a.y + a.r + 11, 'text-anchor': 'middle' }, 'lbl');
-          t.textContent = n.kind !== 'talk' && n.task ? n.task.slice(0, 12) + (n.task.length > 12 ? '…' : '') : n.name;
+          t.textContent = n.kind !== 'talk' && n.task ? taskOf(n).slice(0, 12) + (taskOf(n).length > 12 ? '…' : '') : n.name;
           g.append(t);
         }
         svg.append(g);
@@ -67,14 +70,16 @@
     jobs.replaceChildren(...rows.map(([n, d]) => {
       const row = el('div', `job p-${live(n) ? n.phase || 'run' : 'idle'}${onPick ? ' go' : ''}`);
       if (d) { const tw = el('u', 'tw', '└'); tw.style.marginLeft = `${(d - 1) * 18}px`; row.append(tw); }
-      const b = el('b', '', n.name); b.translate = false;
+      const b = el('b', '', n.kind !== 'talk' && FIXED.has(n.name) ? T(n.name) : n.name); b.translate = false;
       if (n.kind === 'talk') {
         row.append(el('i'), b);
-        if (n.busy) row.append(el('span', '', n.busy === 'ask' ? '等你回答' : '对话在跑'));
+        if (n.busy) row.append(el('span', '', T(n.busy === 'ask' ? '等你回答' : '对话在跑')));
         if (onPick) row.onclick = () => onPick(n.id);
         return row;
       }
-      row.append(el('i'), b, el('span', '', [n.task, n.step].filter(Boolean).join(' · ')));
+      const say = el('span', '', taskOf(n) || '');
+      if (n.step) { if (n.task) say.append(' · '); if (window.catboxStep) window.catboxStep(say, n.step); else say.append(n.step); }
+      row.append(el('i'), b, say);
       const owner = talkOf(n);
       if (onPick && owner) row.onclick = () => onPick(owner.id);
       return row;

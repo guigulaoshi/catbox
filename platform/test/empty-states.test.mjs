@@ -2,7 +2,7 @@
 // 所有模板的 tabs.file 都必须声明 empty，且文件存在。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,11 +24,14 @@ test('规范：模板的生成型页面（tabs.file）都带默认空白页 empt
 
 test('缺文件：页面给应用空白页或平台说明页，接口给 JSON', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'empty-'));
-  const dir = path.join(root, 'trip'), blank = path.join(root, 'empty.html');
-  await mkdir(dir, { recursive: true });
+  const dir = path.join(root, 'trip'), tpl = path.join(root, 'tpl'), blank = path.join(tpl, 'empty.html');
+  await mkdir(dir, { recursive: true }); await mkdir(tpl);
+  await writeFile(path.join(root, 'outside.txt'), '模板外面的东西');
+  const linked = await symlink('../outside.txt', path.join(tpl, 'out.html')).then(() => true, () => false);   // Windows 上没权限建就不验这一样
   await writeFile(blank, '<html><body><h1>{{name}}</h1></body></html>');
   const nodes = {
-    t: { id: 't', name: "京都<之旅>'s", dir, tabs: [{ name: '行程', url: '/raw/t/site/dist/index.html', emptyFile: blank }] },
+    v: { id: 'v', name: '软链', dir, templateDir: tpl, tabs: [{ name: '页', url: '/raw/v/site/index.html', emptyFile: path.join(tpl, 'out.html') }] },
+    t: { id: 't', name: "京都<之旅>'s", dir, templateDir: tpl, tabs: [{ name: '行程', url: '/raw/t/site/dist/index.html', emptyFile: blank }] },
     u: { id: 'u', name: '没空白页', dir, tabs: [{ name: '页', url: '/raw/u/site/index.html' }] },
   };
   const files = createFiles({ tree: { find: async id => nodes[id] || null } });
@@ -45,6 +48,7 @@ test('缺文件：页面给应用空白页或平台说明页，接口给 JSON', 
     assert.match(a.body, /<h1>京都&lt;之旅&gt;&#39;s<\/h1>/, '空白页里的 {{name}} 换成转义过的项目名（单引号也转，模板脚本里放在单引号字符串里不坏）');
     assert.match(a.body, /catbox-events/, '空白页带上文件有了就换真页面的脚本');
     assert.equal(a.headers['X-Catbox-Missing'], '1');
+    if (linked) { const v = await call('/raw/v/site/index.html', 'text/html'); assert.equal(v.status, 404); assert.doesNotMatch(v.body, /模板外面的东西/, '空白页是指到模板外面的软链：不给'); }
     const b = await call('/raw/u/site/index.html', 'text/html');
     assert.equal(b.status, 404);
     assert.match(b.body, /页面还没生成/);

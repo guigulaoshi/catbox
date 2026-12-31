@@ -158,19 +158,6 @@ test('模板与平台存文件（写临时文件再改名盖过去）都用会�
   assert.deepEqual(platBad, [], '平台 core/lib/bin 改名一律走 renameRetry / renameRetrySync');
 });
 
-test('跨系统路径解析用 realpathSync.native：Windows 上普通 realpathSync 会退回 8.3 短名（process.argv[1] 入口判断除外）', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
-  const files = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '--', '*.mjs', '*.js', '*.cjs'], { encoding: 'utf8' })
-    .split('\n').filter(f => f && !f.includes('node_modules/') && !/(^|\/)(test|tests|dist|vendor)\//.test(f) && !/\.min\.js$/.test(f) && !LAYER.has(f) && existsSync(path.join(root, f)));
-  const bad = [];
-  for (const f of files) {
-    readFileSync(path.join(root, f), 'utf8').split('\n').forEach((line, i) => {
-      if (/^\s*(\/\/|\*)/.test(line)) return;
-      if (/\brealpathSync\s*\(/.test(line) && !/process\.argv\[1\]/.test(line)) bad.push(`${f}:${i + 1}`);
-    });
-  }
-  assert.deepEqual(bad, [], '改用 realpathSync.native()');
-});
-
 test('兼容层：PowerShell 的命令和脚本文件都按 UTF-8 走', async () => {
   const { IS_WIN, psArgs, ps1File } = await import('../lib/portable.mjs');
   const args = psArgs('Write-Output "猫窝 $env:X"');

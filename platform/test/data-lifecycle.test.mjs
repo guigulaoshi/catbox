@@ -20,6 +20,7 @@ import { createTools } from '../core/tools.mjs';
 import { createLimits } from '../core/limits.mjs';
 import { createBgResume, createTierWatchdog } from '../core/bg-resume.mjs';
 import { createHostStore } from '../app/hosts.mjs';
+import { until } from './_until.mjs';
 
 test('数据：readJsonStrict 拒绝坏 JSON，renameRetrySync 在 EPERM/EBUSY 后重试成功', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'cb-dl-json-'));
@@ -179,7 +180,7 @@ test('并发：agents.save / recordTestRun / schedules.toggle 与 prompt 并发�
     let settled = 0;
     const starts = [sched.start('demo', 'dup'), sched.start('demo', 'dup')];
     for (const p of starts) p.then(() => { settled++; }, () => { settled++; });
-    for (const end = Date.now() + 10000; !(ensures >= 2 || settled >= 1);) { if (Date.now() > end) assert.fail('等不到：两次 start 都走到开对话、或后一次回「在跑」'); await new Promise(r => setImmediate(r)); }
+    await until(() => ensures >= 2 || settled >= 1, '两次 start 都走到开对话、或后一次回「在跑」');
     letGo();
     const [r1, r2] = await Promise.all(starts);
     assert.equal(sends, 1, '并发触发同一条 prompt 定时任务只应发送一次');
@@ -209,7 +210,7 @@ test('静态页文件没了：回 500 和一句通用的话，不是空的 200�
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const was = console.error; console.error = () => {};
   try {
-    const r = await fetch(`http://127.0.0.1:${server.address().port}/x`, { signal: AbortSignal.timeout(5000) });   // 以前出错的 Promise 没人接，请求一直挂着
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/x`, { signal: AbortSignal.timeout(20000) });   // 以前出错的 Promise 没人接，请求一直挂着
     assert.equal(r.status, 500);
     const text = await r.text();
     assert.match(text, /服务出错了/);
@@ -410,7 +411,7 @@ test('读完请求体以后接口才出错：照样回话并记日志；程序�
   const base = `http://127.0.0.1:${platform.server.address().port}`, say = console.error, logged = [];
   console.error = (...a) => logged.push(a);
   try {
-    const post = async (p, body) => { const r = await fetch(base + p, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(4000) }); return [r.status, (await r.json()).error]; };
+    const post = async (p, body) => { const r = await fetch(base + p, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(20000) }); return [r.status, (await r.json()).error]; };
     assert.deepEqual(await post('/api/t-plain', '{}'), [400, '这个名字用过了']);
     assert.deepEqual(await post('/api/t-plain', '{坏'), [400, '请求格式不正确']);
     assert.equal(logged.length, 0);

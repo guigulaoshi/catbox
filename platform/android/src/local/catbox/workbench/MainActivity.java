@@ -57,6 +57,8 @@ import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -128,6 +130,8 @@ public class MainActivity extends Activity {
   private final ExecutorService pool = Executors.newCachedThreadPool();
   private final ExecutorService headsetLine = Executors.newSingleThreadExecutor();   // 切耳机、切回来排着做：先放再切的不会颠倒
   private Headset headset;
+  private final ExecutorService micLook = Executors.newSingleThreadExecutor();   // 看麦克风的单独排：等登记上的那一秒不耽误切耳机
+  private Mics mics;
   private final Handler main = new Handler(Looper.getMainLooper());
   private SharedPreferences prefs;
   private FrameLayout shell;
@@ -137,8 +141,8 @@ public class MainActivity extends Activity {
   private ProgressBar saveProgress;
   private int saveInsetTop;
   private WebView web;
-  private String pin = "";
-  private String activeUrl = "";
+  private volatile String pin = "";
+  private volatile String activeUrl = "";
   private ValueCallback<Uri[]> fileCb;
   private PermissionRequest pendingPerm;
   private boolean dark;
@@ -165,8 +169,10 @@ public class MainActivity extends Activity {
     prefs = getSharedPreferences("catbox", MODE_PRIVATE);
     updater = new Updater(this, pool, main, this::tellUpdate);
     headset = new Headset(this);
+    mics = new Mics(this);
     migrate();
     setRequestedOrientation(defaultOrientation());
+    LocalMedia.get(this);
     dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
     shell = new FrameLayout(this);
     root = new FrameLayout(this);
@@ -187,7 +193,10 @@ public class MainActivity extends Activity {
     pool.shutdown();   // 正在存的文件让它存完
     dropWeb();
     headsetLine.shutdown();
+    micLook.shutdown();
     if (Uploads.listener == uploadEvents) Uploads.listener = null;
+    if (LocalMedia.listener == localEvents) LocalMedia.listener = null;
+    try { ServiceWorkerController.getInstance().setServiceWorkerClient(null); } catch (Throwable ignored) { }
     if (front == this) front = null;
     super.onDestroy();
   }
@@ -219,6 +228,7 @@ public class MainActivity extends Activity {
   @Override protected void onResume() {
     super.onResume();
     Notify.visible = true;
+    UploadService.seen(this); SaveService.seen(this);
     resumed = true;
     watchNetwork();
     // 猫窝回到前台：提词浮窗收起，不盖在猫窝上（页面上再点一下浮出来）；刚去开了浮窗权限的接着浮
@@ -241,6 +251,7 @@ public class MainActivity extends Activity {
     tellNotify();
     // 进程被收掉时没传完的接着传
     Uploads.listener = uploadEvents;
+    LocalMedia.listener = localEvents;
     pool.execute(() -> { if (Uploads.get(this).busy()) UploadService.start(this, null); });
   }
 
@@ -250,6 +261,15 @@ public class MainActivity extends Activity {
     main.post(() -> {
       if (web == null || !host.equals(uploadHost()) || !ours(web.getUrl())) return;
       web.evaluateJavascript("(function(d){function go(w){try{w.dispatchEvent(new w.CustomEvent('catbox-upload',{detail:JSON.parse(d)}))}catch(e){}"
+        + "for(var i=0;i<w.frames.length;i++)try{go(w.frames[i])}catch(e){}}go(window)})(" + JSONObject.quote(detail) + ")", null);
+    });
+  };
+  // 本地素材下载的进度和结果推给页面（同源的框都收得到 catbox-local 事件）
+  private final LocalMedia.Listener localEvents = e -> {
+    final String detail = LocalMedia.view(e).toString(), host = e.host;
+    main.post(() -> {
+      if (web == null || !host.equals(uploadHost()) || !ours(web.getUrl())) return;
+      web.evaluateJavascript("(function(d){function go(w){try{w.dispatchEvent(new w.CustomEvent('catbox-local',{detail:JSON.parse(d)}))}catch(e){}"
         + "for(var i=0;i<w.frames.length;i++)try{go(w.frames[i])}catch(e){}}go(window)})(" + JSONObject.quote(detail) + ")", null);
     });
   };
@@ -508,10 +528,11 @@ public class MainActivity extends Activity {
     for (int i = 0; i < a.length(); i++) { JSONObject h = a.optJSONObject(i); if (h != null && h.optString("pin").equals(id)) return h; }
     return null;
   }
-  // 换到哪台：都走这里，通知跟着换（那台的提醒收掉，不混着记）
+  // 换到哪台：都走这里，通知跟着换（那台的提醒收掉，不混着记）；同步刷新 pin 避免切电脑窗口期错位
   private void setCurrent(String id) {
     boolean moved = !id.equals(prefs.getString("current", ""));
-    prefs.edit().putString("current", id).apply();
+    pin = id == null ? "" : id;
+    prefs.edit().putString("current", pin).apply();
     if (moved) Notify.hostChanged(this);
   }
   private JSONObject cur() { return host(prefs.getString("current", "")); }
@@ -607,6 +628,7 @@ public class MainActivity extends Activity {
   private void dropHost(String id) {
     outbox().drop(id);
     Uploads.get(this).dropHost(id);
+    LocalMedia.get(this).dropHost(id);
     JSONObject h = host(id);
     if (h != null) for (String l : parseLinks(h.optString("links"))) CookieManager.getInstance().setCookie(originOf(l), "catbox_dev=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict");
     CookieManager.getInstance().flush();
@@ -1124,9 +1146,12 @@ public class MainActivity extends Activity {
     saveBar.bringToFront();
   }
 
-  // 现在这个界面：存的时候界面可能重建过，进度交给新的那个
+  // 现在这个界面：存的时候界面可能重建过，进度交给新的那个；无前台界面时回 null，不操作已销毁实例
   private static volatile MainActivity front;
-  private MainActivity face() { final MainActivity a = front; return a == null ? this : a; }
+  private static MainActivity face() {
+    final MainActivity a = front;
+    return (a == null || a.isFinishing() || a.isDestroyed()) ? null : a;
+  }
 
   // 报给要自己显示的那一页（web/shell.js 的 catboxSave 转过去）。那一页没了、外壳没应：改由 App 自己说
   private void tellSave(final SaveService.Task t, final String state) {
@@ -1163,12 +1188,13 @@ public class MainActivity extends Activity {
     }
     final boolean ours = inline || sameSite(Uri.parse(url), activeUrl == null || activeUrl.isEmpty() ? null : Uri.parse(activeUrl));
     final String p = pin;
-    if (!inline) { SaveService.start(this); if (here) tellSave(t, "downloading"); else drawSaveBar(); }
+    final android.content.Context appCtx = getApplicationContext();
+    if (!inline) { SaveService.start(appCtx); if (here) tellSave(t, "downloading"); else drawSaveBar(); }
     pool.execute(() -> {
       String state = "done";
       try {
-        final Saver.Progress cb = inline ? null : (done, total) -> { t.done = done; t.total = total; SaveService.changed(); face().tellSave(t, "downloading"); };
-        final Saver.Saved got = Saver.save(this, url, mime, disposition, ours, p, cb, t.stop);
+        final Saver.Progress cb = inline ? null : (done, total) -> { t.done = done; t.total = total; SaveService.changed(); final MainActivity cur = face(); if (cur != null) cur.tellSave(t, "downloading"); };
+        final Saver.Saved got = Saver.save(appCtx, url, mime, disposition, ours, p, cb, t.stop);
         if (got.existed) t.said = got.image ? Saver.t("相册里已有这张图", "Already in Photos") : got.video ? Saver.t("相册里已有这份视频：", "Video already in Photos: ") + got.name : Saver.t("「下载」里已有这份文件：", "Already in Downloads: ") + got.name;
         else t.said = got.image ? Saver.t("已存到相册", "Saved to Photos") : got.video ? Saver.t("视频已存到相册：", "Video saved to Photos: ") + got.name : Saver.t("已存到「下载」：", "Saved to Downloads: ") + got.name;
       } catch (Saver.Stopped e) { state = "cancelled"; }
@@ -1177,10 +1203,12 @@ public class MainActivity extends Activity {
         android.util.Log.w("CatBox", "存到手机没成", e);
         state = "failed";
       }
-      SaveService.end(this, t, inline || "cancelled".equals(state) ? "" : "done".equals(state) ? t.said : Saver.t("没存上", "Couldn't save"));
+      SaveService.end(appCtx, t, inline || "cancelled".equals(state) ? "" : "done".equals(state) ? t.said : Saver.t("没存上", "Couldn't save"));
       final MainActivity a = face();
-      a.tellSave(t, state);
-      a.main.post(a::drawSaveBar);
+      if (a != null) {
+        a.tellSave(t, state);
+        a.main.post(a::drawSaveBar);
+      }
     });
   }
 
@@ -1254,12 +1282,13 @@ public class MainActivity extends Activity {
     "clipboard.read", "clipboard.write",
     "share.open", "share.takePending", "intent.open",
     "camera.capture",
-    "mic.headset", "location.get", "device.info",
+    "mic.headset", "mic.peek", "mic.list", "mic.now", "location.get", "device.info",
     "kv.get", "kv.set", "kv.remove",
     "host.list", "host.use", "host.add", "host.remove", "host.rename", "host.choose", "host.pair", "host.reconnect", "host.retry", "host.offlineReady",
     "outbox.all", "outbox.host", "outbox.put", "outbox.del", "outbox.count",
     "save.here", "save.cancel",
     "upload.picked", "upload.start", "upload.list", "upload.cancel", "upload.retry", "upload.remove",
+    "local.keep", "local.open", "local.drop", "local.fetch", "local.cancel", "local.list", "local.net",
     "web.debugGet", "web.debugSet",
     "update.state", "update.install", "update.allowInstall"
   };
@@ -1349,6 +1378,7 @@ public class MainActivity extends Activity {
       NetworkCapabilities nc = cm != null ? cm.getNetworkCapabilities(cm.getActiveNetwork()) : null;
       String net = nc == null ? "offline" : nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "wifi" : nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "cellular" : "other";
       o.put("network", net);
+      o.put("metered", cm != null && cm.isActiveNetworkMetered());
     } catch (Exception ignored) { }
     return o;
   }
@@ -1546,6 +1576,8 @@ public class MainActivity extends Activity {
       }
       case "upload.picked": case "upload.start": case "upload.list": case "upload.cancel": case "upload.retry": case "upload.remove":
         return uploadBridge(method, p);
+      case "local.keep": case "local.open": case "local.drop": case "local.fetch": case "local.cancel": case "local.list": case "local.net":
+        return localBridge(method, p);
       // 页面说这个地址的进度它自己显示：一分钟内开始存的，App 不弹进度和提示，一路报给 window.catboxSave
       case "save.here": {
         final String at = p.optString("url", "");
@@ -1857,6 +1889,24 @@ public class MainActivity extends Activity {
         });
         return null;
       }
+      // 只看连着哪个蓝牙耳机，不切线路：回 { name }，没有回 null
+      case "mic.peek": {
+        if (asyncReqId == null || asyncReqId.isEmpty()) return errRes("async only");
+        headsetLine.execute(() -> {
+          try { String name = headset.peek(); replyBridge(asyncReqId, okRes(name == null ? null : new JSONObject().put("name", name))); } catch (Exception e) { replyBridge(asyncReqId, errRes("unavailable")); }
+        });
+        return null;
+      }
+      // 接着哪些麦克风（[{ kind, name }]）、这一刻真在用哪个（{ kind, name }，说不出回 null），见 Mics.java
+      case "mic.list":
+      case "mic.now": {
+        if (asyncReqId == null || asyncReqId.isEmpty()) return errRes("async only");
+        boolean all = "mic.list".equals(method);
+        micLook.execute(() -> {
+          try { replyBridge(asyncReqId, okRes(all ? mics.list() : mics.now())); } catch (Exception e) { replyBridge(asyncReqId, errRes("unavailable")); }
+        });
+        return null;
+      }
       case "kv.get": {
         String key = p.optString("key", "");
         if (key.isEmpty()) return errRes("missing key");
@@ -2018,7 +2068,18 @@ public class MainActivity extends Activity {
       CookieManager cm = CookieManager.getInstance();
       cm.setAcceptCookie(true);
       cm.setAcceptThirdPartyCookies(web, true);
+      try {
+        ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+          @Override public WebResourceResponse shouldInterceptRequest(WebResourceRequest req) {
+            return interceptLocalMedia(req);
+          }
+        });
+      } catch (Throwable ignored) { }
       web.setWebViewClient(new WebViewClient() {
+        @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+          WebResourceResponse local = interceptLocalMedia(req);
+          return local != null ? local : super.shouldInterceptRequest(view, req);
+        }
         // 主页面只留配过的电脑：别的网址交给系统应用或浏览器打开
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
           Uri u = req.getUrl();
@@ -2384,6 +2445,74 @@ public class MainActivity extends Activity {
           } else if (!uploads.remove(t)) return errRes("still running");
           return okRes(new JSONObject().put("task", Uploads.view(t)));
         }
+      }
+    } catch (Exception e) { return errRes(e.getMessage()); }
+  }
+
+  private WebResourceResponse interceptLocalMedia(WebResourceRequest req) {
+    if (req == null || req.getUrl() == null) return null;
+    Uri u = req.getUrl();
+    String path = u.getPath();
+    if (path == null || !path.startsWith(LocalMedia.PATH_PREFIX)) return null;
+    if (!ours(u.toString())) return null;
+    String token = path.substring(LocalMedia.PATH_PREFIX.length());
+    if (token.isEmpty() || token.indexOf('/') >= 0) return null;
+    return LocalMedia.get(this).serve(token, uploadHost(), req.getMethod(), req.getRequestHeaders());
+  }
+
+  private String activeOrigin() {
+    String a = activeUrl;
+    if (a == null || a.isEmpty()) return "";
+    try {
+      Uri u = Uri.parse(a);
+      int port = u.getPort();
+      return u.getScheme() + "://" + u.getHost() + (port > 0 ? ":" + port : "");
+    } catch (Exception e) { return ""; }
+  }
+
+  private JSONObject localBridge(String method, JSONObject p) {
+    try {
+      LocalMedia lm = LocalMedia.get(this);
+      if ("local.net".equals(method)) return okRes(lm.netState());
+      String host = uploadHost();
+      if (host.isEmpty()) return errRes("bad host");
+      switch (method) {
+        case "local.keep":
+          return okRes(lm.keep(host, p.optString("id", ""), p.optString("key", "")));
+        case "local.open": {
+          String origin = activeOrigin();
+          if (origin.isEmpty()) return errRes("bad url");
+          return okRes(lm.open(host, p.optString("key", ""), origin));
+        }
+        case "local.drop":
+          return okRes(new JSONObject().put("dropped", lm.drop(host, p.optString("key", ""))));
+        case "local.list":
+          return okRes(lm.list(host));
+        case "local.cancel": {
+          JSONObject res = lm.cancel(host, p.optString("key", ""));
+          return res == null ? errRes("not found") : okRes(res);
+        }
+        case "local.fetch": {
+          String key = p.optString("key", "");
+          String url = p.optString("url", "");
+          String mime = p.optString("mime", "");
+          boolean wifiOnly = p.optBoolean("wifiOnly", true);
+          if (!LocalMediaEngine.validKey(key)) return errRes("bad key");
+          Uri u = Uri.parse(url);
+          if (url.isEmpty() || url.length() > 4000 || u.getEncodedUserInfo() != null || !ours(url) || activeUrl == null || !sameSite(u, Uri.parse(activeUrl))) {
+            return errRes("bad url");
+          }
+          try { new java.net.URL(url).toURI(); } catch (Exception e) { return errRes("bad url"); }
+          List<String> origins = new ArrayList<>();
+          origins.add(UploadEngine.originOf(new java.net.URL(url)));
+          if (!pin.isEmpty()) for (String o : pairOrigins()) {
+            String origin = UploadEngine.originOf(new java.net.URL(o));
+            if (!origins.contains(origin)) origins.add(origin);
+          }
+          return okRes(lm.fetch(host, pin, origins, key, url, mime, wifiOnly));
+        }
+        default:
+          return errRes("unknown method: " + method);
       }
     } catch (Exception e) { return errRes(e.getMessage()); }
   }

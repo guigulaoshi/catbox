@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { createRpc, exitLine } from '../proc.mjs';
 import { splitCommand, windowFlags } from '../agents.mjs';
-import { strangeAsk } from '../plain.mjs';
+import { strangeAsk, exitWhy } from '../plain.mjs';
 
 const cut = (t, n) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 // 外面包的那层壳去掉，只留真正跑的命令：Mac/Linux 的 zsh -lc '…'，Windows 的 "…\powershell.exe" -Command "…" 和 cmd.exe /c …
@@ -50,9 +50,15 @@ const stamp = text => createHash('sha1').update(text).digest('hex');
 export function createCodexDriver({ cwd, resume = '', last = false, model, effort, window = 0, askBeforeAct = false, notes = '', noteBook = null, bin = 'codex', env } = {}, emit) {
   const asks = new Map(), seen = new Set();
   let rpc = null, threadId = resume, turnId = '', loaded = [];
+  // starting：发出去了、它还没报这一轮的编号；stopSoon：这当口点了停下，编号一到就停
+  let starting = false, stopSoon = false;
+  const began = id => { if (!id || ended.has(id)) return; turnId = id; starting = false; if (stopSoon) { stopSoon = false; halt(); } };
+  const halt = () => { const mine = new Set(cmds.keys()); rpc?.call('turn/interrupt', { threadId, turnId }).catch(() => {}).then(() => mine.size && endCommands(mine)); };
   const ended = new Set();
   // 改文件的确认请求只带条目编号，要改哪些文件在它先发来的 item/started 里：记下来写进权限卡
   const changing = new Map();
+  // 这一轮起了、还没跑完的命令（条目编号 → 写进记录的那一步）：轮次先完了的，先把这几步记上，回头它自己完了不再记一遍
+  const cmds = new Map(), told = new Set();
   // 额度用完它给的是代号 codexErrorInfo: usageLimitExceeded（也可能包成对象），照代号认，不看那句话怎么写；full：它报的额度窗口这会儿有用满的
   let full = false;
   const limitKind = err => { const i = err?.codexErrorInfo; return i === 'usageLimitExceeded' || (i && typeof i === 'object' && 'usageLimitExceeded' in i) || full ? { kind: 'limit' } : {}; };
@@ -87,13 +93,16 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
   }
   function onNotify(method, p) {
     if (p.threadId && threadId && p.threadId !== threadId) return;
-    if (method === 'turn/started') { const id = p.turn?.id; if (id && !ended.has(id)) turnId = id; return; }
+    if (method === 'turn/started') { began(p.turn?.id); return; }
     if (method === 'item/started' && p.item?.type === 'fileChange') changing.set(p.item.id, Object.fromEntries((p.item.changes || []).map(c => [c.path, c])));
-    if (method === 'item/completed') { changing.delete(p.item?.id); const it = codexItem(p.item); if (it && it.k !== 'me') emit(it.k === 'tool' ? { t: 'tool', label: it.label } : { t: 'ai', text: it.text }); return; }
+    if (method === 'item/started' && p.item?.type === 'commandExecution') cmds.set(p.item.id, codexItem(p.item).label);
+    if (method === 'item/completed') { changing.delete(p.item?.id); cmds.delete(p.item?.id); if (told.delete(p.item?.id)) return; const it = codexItem(p.item); if (it && it.k !== 'me') emit(it.k === 'tool' ? { t: 'tool', label: it.label } : { t: 'ai', text: it.text }); return; }
     if (method === 'serverRequest/resolved') { const id = `codex-${p.requestId}`; if (asks.delete(id)) emit({ t: 'asked', id }); return; }
     if (method === 'turn/completed') {
       if (p.turn?.id) ended.add(p.turn.id);
-      turnId = '';
+      turnId = ''; starting = stopSoon = false;
+      for (const [id, label] of cmds) { told.add(id); emit({ t: 'tool', label }); }
+      cmds.clear();
       const err = p.turn?.error;
       emit(err ? { t: 'turn', phase: 'error', error: cut(`${err.message || JSON.stringify(err)} ${JSON.stringify(err.codexErrorInfo || '')}`, 1000), ...limitKind(err) } : { t: 'turn', phase: 'done' });
       return;
@@ -116,12 +125,22 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
     if (!seen.has(method)) { seen.add(method); emit({ t: 'log', text: `没处理的通知 ${method}` }); }
   }
 
+  async function endCommands(ids) {
+    try {
+      for (let cursor = null; ;) {
+        const r = await rpc.call('thread/backgroundTerminals/list', { threadId, ...(cursor ? { cursor } : {}) });
+        for (const t of r?.data || []) if (ids.has(t.itemId)) await rpc.call('thread/backgroundTerminals/terminate', { threadId, processId: t.processId });
+        if (!(cursor = r?.nextCursor)) return;
+      }
+    } catch (e) { emit({ t: 'log', text: `停下时没结束掉正在跑的命令：${e.message}` }); }   // 旧版 Codex 没有这个接口
+  }
+
   return {
     kind: 'codex',
     id: () => threadId,
     async start() {
-      rpc = createRpc({ command: bin, args: ['app-server', ...splitCommand(windowFlags('codex', window, model))], cwd, env, jsonrpc: false, onNotify, onRequest, onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }), onExit: info => { emit({ t: 'log', text: exitLine(info) }); emit({ t: 'exit', error: info.code ? (info.stderr || '').trim().split('\n').pop()?.slice(0, 300) || `退出码 ${info.code}` : info.error || '' }); } });
-      await rpc.call('initialize', { clientInfo: { name: 'catbox', title: 'CatBox', version: '1' } });
+      rpc = createRpc({ command: bin, args: ['app-server', ...splitCommand(windowFlags('codex', window, model))], cwd, env, jsonrpc: false, onNotify, onRequest, onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }), onExit: info => { emit({ t: 'log', text: exitLine(info) }); emit({ t: 'exit', error: info.code || info.error ? exitWhy(info) : '' }); } });
+      await rpc.call('initialize', { clientInfo: { name: 'catbox', title: 'CatBox', version: '1' }, capabilities: { experimentalApi: true } });   // 停下时结束后台命令的接口要它
       rpc.notify('initialized');
       if (!threadId && last) {
         const list = await rpc.call('thread/list', { cwd, limit: 5, sortKey: 'updated_at' }).catch(() => null);
@@ -156,9 +175,10 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
       // 插不进去（那一轮刚好完了）：这句话另起一轮送，不丢
       if (turnId) { rpc.call('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text: String(text) }] }).catch(e => { emit({ t: 'log', text: `插话没成：${e.message}` }); if (!turnId) this.send(text); else emit({ t: 'err', text: e.message }); }); return; }
       emit({ t: 'turn', phase: 'run' });
+      starting = true;
       rpc.call('turn/start', { threadId, input: [{ type: 'text', text: String(text) }], ...(model ? { model } : {}), ...(effort ? { effort } : {}) })
         // 「这一轮完了」可能比 turn/start 的回复先到：完了的那轮不再记成正在跑，不然下一句话会插进一个已经完了的轮次、没有回音
-        .then(r => { const id = r?.turn?.id; if (id && !ended.has(id)) turnId = id; }, e => emit({ t: 'turn', phase: 'error', error: cut(e.message, 300) }));
+        .then(r => began(r?.turn?.id), e => { starting = stopSoon = false; emit({ t: 'turn', phase: 'error', error: cut(e.message, 300) }); });
     },
     answer(id, reply = {}) {
       const got = asks.get(id);
@@ -170,7 +190,11 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
     },
     // 换模型强度：下一轮开的时候带上（Codex 每一轮都能换）
     retune(t) { model = t.model || model; effort = t.effort; return true; },
-    interrupt() { if (threadId && turnId) rpc?.call('turn/interrupt', { threadId, turnId }).catch(() => {}); },
+    // 停下：turn/interrupt 只停它往下想，正在跑的命令会转到后台接着跑，得另外结束；以前几轮让它开着的（开发服务这类）不动
+    interrupt() {
+      if (!threadId) return;
+      if (turnId) halt(); else if (starting) stopSoon = true;
+    },
     close() { for (const [id, a] of asks) { a.resolve(a.reply({ option: 'cancel' })); asks.delete(id); } rpc?.kill(); },
   };
 }

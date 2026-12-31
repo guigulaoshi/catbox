@@ -77,9 +77,10 @@ function createGuard({ max, now, later }) {
   return { left, turn, miss, ok: from => by.delete(from), reset: () => by.clear() };
 }
 
+const LEAVE_MS = 10 * 60e3;   // 移除最后一台设备后，外面的口再留这么久
 export function createDevices({ file, now = Date.now, later = setTimeout, onChange = null, onCode = null }) {
   const codes = new Map();
-  let book = null, loading = null, corrupt = false;
+  let book = null, loading = null, corrupt = false, leftAt = 0;
   let writeQ = Promise.resolve();
   const inLine = fn => {
     const next = writeQ.catch(() => {}).then(fn);
@@ -151,16 +152,18 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
     return pair(hit.code, name, opts);
   }
   // 网页版固定访问密码：默认关闭，在本机「设置 › 连接 › 网页版」开启、查看、复制、重置或关闭；
-  // 同一个来源密码连错 5 次锁定 1 分钟防撞库；校验通过后发与配对一致的设备凭据（Cookie），并记入设备列表可随时单独移除。
+  // 同一个来源密码连错 5 次锁定 1 分钟防撞库；校验通过后发与配对一致的设备凭据（Cookie），并记入设备列表可随时单独移除；换了密码，用密码登录的设备全部退出。
   const pwGuard = createGuard({ max: PW_MAX_MISSES, now, later });
-  async function issueToken(name, { fp = '', oldToken = '' } = {}) {
+  // pw：用哪个密码登录的（用配对码的没有）；排到时密码已经换了的不发
+  async function issueToken(name, { fp = '', oldToken = '', pw = '' } = {}) {
     return inLine(async () => {
       const token = randomBytes(32).toString('hex');
       const b = await load({ strict: true });
+      if (pw && !(b.web?.enabled && b.web.password === pw)) return '';
       const label = String(name || '设备').slice(0, 60);
       const oldHash = /^[0-9a-f]{64}$/.test(oldToken || '') ? sha(oldToken).toString('hex') : '';
       const idx = oldHash ? b.devices.findIndex(x => x.hash === oldHash) : -1;
-      const rec = { id: idx >= 0 ? b.devices[idx].id : randomBytes(4).toString('hex'), name: label, ...(fp ? { fp } : {}), hash: sha(token).toString('hex'), at: now(), seen: now() };
+      const rec = { id: idx >= 0 ? b.devices[idx].id : randomBytes(4).toString('hex'), name: label, by: pw ? 'pw' : 'code', ...(fp ? { fp } : {}), hash: sha(token).toString('hex'), at: now(), seen: now() };
       if (idx >= 0) b.devices[idx] = rec; else b.devices.push(rec);
       await save();
       onChange?.();
@@ -172,7 +175,8 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
     const w = b.web && typeof b.web === 'object' ? b.web : {};
     return { enabled: !!(w.enabled && w.password), password: String(w.password || ''), at: Number(w.at || 0) };
   }
-  async function setWeb({ enabled, reset = false, password } = {}) {
+  // 换了密码：用密码登录的设备全部退出，keep（正在换密码的那台）留着。回 out：退出的编号；unsure：以前连的、没记是怎么连上的有几台，不动
+  async function setWeb({ enabled, reset = false, password, keep = '' } = {}) {
     return inLine(async () => {
       const b = await load({ strict: true });
       const prev = b.web && typeof b.web === 'object' ? b.web : {};
@@ -185,11 +189,14 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
       } else if (reset || (nextEnabled && !nextPw)) {
         nextPw = genPassword();
       }
+      const changed = !!prev.password && nextPw !== prev.password, others = changed ? b.devices.filter(d => d.id !== keep) : [];
+      const out = others.filter(d => d.by === 'pw').map(d => d.id), unsure = others.filter(d => !d.by).length;
+      if (out.length) { b.devices = b.devices.filter(d => !out.includes(d.id)); leftAt = now(); }
       b.web = { enabled: nextEnabled, password: nextPw, at: now() };
       pwGuard.reset();
       await save();
       onChange?.();
-      return { enabled: !!(b.web.enabled && b.web.password), password: String(b.web.password || ''), at: Number(b.web.at || 0) };
+      return { enabled: !!(b.web.enabled && b.web.password), password: String(b.web.password || ''), at: Number(b.web.at || 0), ...(changed ? { out, unsure } : {}) };
     });
   }
   async function pairPassword(input, name, { from = '', ...opts } = {}) {
@@ -206,7 +213,8 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
       return locked() || { ok: false };
     }
     pwGuard.ok(from);
-    return { ok: true, token: await issueToken(name, opts) };
+    const token = await issueToken(name, { ...opts, pw: info.password });
+    return token ? { ok: true, token } : { ok: false };
   }
   // 设备拿配对码来换凭据：对、没过期就给一把新的（回凭据），不然回空。
   // 同一设备重配对（带旧 cookie 或同一浏览器指纹）时原地替换旧记录，不再堆积重复条目。
@@ -236,14 +244,15 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
       const b = await load({ strict: true });
       const n = b.devices.length;
       b.devices = b.devices.filter(d => d.id !== id);
-      if (b.devices.length !== n) { await save(); onChange?.(); }
+      if (b.devices.length !== n) { leftAt = now(); await save(); onChange?.(); }
       return n !== b.devices.length;
     });
   }
-  // 外面的口要不要开：有配过对的设备、开着网页版、或有没过期的配对码
+  // 外面的口要不要开：有配过对的设备、开着网页版、有没过期的配对码，或刚移除过设备（留 LEAVE_MS，让那台看到要重新配对，不是以为这边没开）
   async function needSite() {
     sweep();
     if (codes.size) return true;
+    if (leftAt && now() - leftAt < LEAVE_MS) return true;
     if ((await webInfo()).enabled) return true;
     return (await load()).devices.length > 0;
   }

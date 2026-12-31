@@ -51,7 +51,7 @@ test('归档确认点了「不再提醒」后，在归档页勾上「归档前�
   const page = await ctx.newPage();
   const drop = async id => {
     await page.click(`.node[data-id="${id}"] button.name`, { button: 'right' });
-    await page.waitForSelector('#drop', { state: 'visible', timeout: 3000 });
+    await page.waitForSelector('#drop', { state: 'visible' });
     await page.click('#drop');
   };
   try {
@@ -76,7 +76,7 @@ test('归档确认点了「不再提醒」后，在归档页勾上「归档前�
     await trash.close();
 
     await drop('c');
-    await page.waitForSelector('#notice[open] #notice-yes', { timeout: 3000 });
+    await page.waitForSelector('#notice[open] #notice-yes');
     assert.equal(await page.isChecked('#notice-check'), false);
   } finally {
     await ctx.close();

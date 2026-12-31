@@ -38,7 +38,8 @@ test('导出仓库 README 的标题图标直接指向唯一那份图标，docs/i
       if (!src) continue;
       const real = mapBack(include, src);
       assert.ok(real, `${repo} ${name}：标题图标 ${src} 在导出里找不到`);
-      assert.match(path.relative(root, real), /^(platform\/web\/logo\.svg|(templates|skills)\/[^/]+\/icon\.svg)$/, `${repo} ${name}：标题图标要指向图标本身，现在是 ${path.relative(root, real)}`);
+      const rel = path.relative(root, real).replaceAll('\\', '/');
+      assert.match(rel, /^(platform\/web\/logo\.svg|(templates|skills)\/[^/]+\/icon\.svg)$/, `${repo} ${name}：标题图标要指向图标本身，现在是 ${rel}`);
       const tpl = path.join(path.dirname(real), 'template.json');
       const declared = existsSync(tpl) && JSON.parse(readFileSync(tpl, 'utf8')).icon;
       if (declared) assert.equal(path.join(path.dirname(real), declared), real, `${repo}：标题图标就是 template.json 的 icon`);

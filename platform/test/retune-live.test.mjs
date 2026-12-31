@@ -15,11 +15,12 @@ after(() => browser?.close());
 const until = async (ok, what) => { for (const end = Date.now() + 10000; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await new Promise(r => setTimeout(r, 10)); } };
 
 // 假 Claude：收到的一行行记进 got.txt；说「完」这一轮才完；old 是不认当场换的旧版
+// 真实 Claude CLI 收到 set_model 时会在 control_response 之前回显一条 isReplay + local_command_run 的 user 消息
 const fake = old => `const fs = require('fs'), out = m => process.stdout.write(JSON.stringify(m) + '\\n'), got = x => fs.appendFileSync('got.txt', x + '\\n');
 got('起 ' + process.argv.slice(2).filter((x, i, a) => /^--(model|effort)$/.test(a[i - 1])).join(' '));
 let buf = '';
 process.stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); if (!l.trim()) continue; const m = JSON.parse(l), r = m.request;
-  if (r) { if (r.subtype !== 'initialize') got(r.subtype + ' ' + (r.model || JSON.stringify(r.settings))); const bad = ${old} && r.subtype !== 'initialize'; out({ type: 'control_response', response: { request_id: m.request_id, subtype: bad ? 'error' : 'success', ...(bad ? { error: 'unknown subtype' } : {}) } }); }
+  if (r) { if (r.subtype !== 'initialize') got(r.subtype + ' ' + (r.model || JSON.stringify(r.settings))); const bad = ${old} && r.subtype !== 'initialize'; if (!bad && r.subtype === 'set_model') out({ type: 'user', message: { role: 'user', content: '<local-command-stdout>Set model to ' + r.model + '</local-command-stdout>' }, parent_tool_use_id: null, isReplay: true, local_command_run: { command: 'model', args: r.model } }); out({ type: 'control_response', response: { request_id: m.request_id, subtype: bad ? 'error' : 'success', ...(bad ? { error: 'unknown subtype' } : {}) } }); }
   else { got('话 ' + m.message.content); if (/完$/.test(m.message.content)) out({ type: 'result', subtype: 'success', is_error: false }); }
 } });`;
 async function rig(t, { old = false } = {}) {
@@ -56,6 +57,8 @@ test('换模型：干着活时等这一轮完了，在同一个进程里换，�
   s.retune({ model: 'sonnet', effort: 'high', label: 'Sonnet' });
   s.send('乙完');
   await until(() => s.phase === 'done' && !s.snapshot().switching, '这一轮完');
+  await until(async () => (await got()).some(x => x.startsWith('set_model sonnet')), 'set_model 送到');
+  assert.equal(s.phase, 'done', 'set_model 回显的 isReplay user 消息不得把状态重新置为 run');
   s.send('丙');
   await until(async () => (await got()).includes('话 丙'), '丙送到');
   const all = await got();
@@ -92,7 +95,8 @@ test('对话页：点了换强度马上说话，话等换好了才送；同一�
       await page.evaluate(t => postMessage(t, '*'), tune('high'));
       await page.waitForFunction(() => !document.querySelector('.under').hidden);
       await page.evaluate(() => choose({ agent: 'claude', model: 'a', effort: 'low' }));
-      assert.match(await page.textContent('#switching'), /切换中/);
+      assert.match(await page.textContent('#switching'), /正在换成 甲/);
+      assert.doesNotMatch(await page.textContent('#switching'), /本轮结束后/);
       await page.fill('#text', '你好'); await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('.row.me.sending'));
       assert.deepEqual(sent, [], '还没换好，不送');

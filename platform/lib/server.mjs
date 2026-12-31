@@ -179,8 +179,10 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       if (url.pathname === '/api/devices/web' && req.method === 'POST' && req.headers['x-catbox'] === '1') {
         if (!devices.setWeb) return send(400, { error: '不支持网页版密码' });
         const j = await body();
-        const info = await devices.setWeb({ ...(typeof j.enabled === 'boolean' ? { enabled: j.enabled } : {}), reset: !!j.reset, ...(typeof j.password === 'string' ? { password: j.password } : {}) });
-        return send(200, { ...info, urls: webUrls(), name: computerName() });
+        const { out = null, unsure = 0, ...info } = await devices.setWeb({ keep: device?.id || '', ...(typeof j.enabled === 'boolean' ? { enabled: j.enabled } : {}), reset: !!j.reset, ...(typeof j.password === 'string' ? { password: j.password } : {}) });
+        send(200, { ...info, ...(out ? { out: out.length, unsure } : {}), urls: webUrls(), name: computerName() });
+        for (const id of out || []) cut(id, res);   // 退出的那几台正开着的连接当场断掉
+        return;
       }
       if (url.pathname === '/api/devices' && req.method === 'GET') return send(200, { devices: await devices.list() });
       if (url.pathname === '/api/devices/pair' && req.method === 'POST' && req.headers['x-catbox'] === '1') {

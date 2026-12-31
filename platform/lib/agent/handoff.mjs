@@ -112,13 +112,14 @@ function ledger({ files = [], commands = [] }) {
 }
 
 // 交接稿。back：换回原来停放的那个 Agent（它自己记得以前的事，这里只写中间别人做的那一截）；history：全部原话另存的那个文件
-// earlier：换回停放的 Agent 时，它不在的这段里更早的几份交接稿（别的 Agent 做的），按先后；cut：换的时候那一轮还没做完、被打断了
-export function handoffText({ from, to, project, cwd, turns, files = [], commands = [], history = '', back = false, earlier = [], cut: stopped = false }) {
+// earlier：换回停放的 Agent 时，它不在的这段里更早的几份交接稿（别的 Agent 做的），按先后；cut：换的时候那一轮还没做完、被打断了；halted：最后一轮是用户点了停下的
+export function handoffText({ from, to, project, cwd, turns, files = [], commands = [], history = '', back = false, earlier = [], cut: stopped = false, halted = false }) {
   const head = [`# 交接：${project || cwd}`, ''];
   head.push(back ? `你之前做过这段对话的活，中间交给 ${from} 做了一段，现在交回给你（${to}）。工作目录：${cwd}` : `这段对话原来是 ${from} 在做，现在交给 ${to}。工作目录：${cwd}`, '');
   head.push('以工作区为准：下面的记录和文件对不上时，信文件；动手改之前先看一眼那个文件现在是什么样。', '');
   if (earlier.length) head.push('你不在的时候还换过别的 Agent，这几份交接稿按先后写着他们做的，先读：', '', ...earlier.map(f => `- ${f}`), '');
-  if (stopped) head.push(`换过来的时候 ${from} 那一轮还没做完，被打断了：先看它做到哪了。`, '');
+  if (halted) head.push(`最后那件事是用户自己叫停的：不要接着做、也不要重做，等用户说下一步。`, '');
+  else if (stopped) head.push(`换过来的时候 ${from} 那一轮还没做完，被打断了：先看它做到哪了。`, '');
   if (!turns.length && !commands.length) {
     head.push(`${from} 的对话记录读不到。先看工作目录里的文件弄清做到哪了，再问我下一步。`);
     return head.join('\n') + '\n';
@@ -128,7 +129,7 @@ export function handoffText({ from, to, project, cwd, turns, files = [], command
   const { text, kept } = transcript(turns, from, RECENT_CHARS);
   head.push(`## 我和 ${from} 的对话${kept < turns.length ? `（太长，只留了最近的 ${kept} 条）` : ''}`, '');
   if (kept < turns.length && history) head.push(`更早的原话全在 ${history}，要查用 grep 搜，不用整篇读。`, '');
-  head.push(text || '（没有对话）', '', '---', '', '读完接着做，没做完的接着做完；不清楚的先问我。');
+  head.push(text || '（没有对话）', '', '---', '', halted ? '读完等我说话：叫停的那件不要自己接着做，我说什么就做什么。' : '读完接着做，没做完的接着做完；不清楚的先问我。');
   return head.join('\n') + '\n';
 }
 
@@ -180,7 +181,7 @@ export async function latestCodex(cwd, root = path.join(codexDir(), 'sessions'))
 const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // 换 Agent 时那一轮被打断了：新的一开好就替用户发这一句，接着把活干完
 export const CONTINUE = '接着做。';
-export const handoffPrompt = file => `这是从上一个 Agent 交接过来的对话，先读交接稿 ${file}，然后接着做。`;
+export const handoffPrompt = (file, halted = false) => `这是从上一个 Agent 交接过来的对话，先读交接稿 ${file}，${halted ? '最后那件是用户叫停的，不要自己接着做，只按用户这次说的来。' : '然后接着做。'}`;
 export const backPrompt = file => `这段对话中间交给别的 Agent 做了一段，现在交回给你。先读交接稿 ${file}（只写了中间那一截），然后接着做。`;
 export function handoffCommand(shell, file, cli, resume = '') {
   if (!shell.start) return '';

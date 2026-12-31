@@ -5,6 +5,7 @@
 //   node platform/bin/release-test.mjs pair <配对地址> <证书指纹>  先跟别的电脑配对（那台电脑「设置 › 连接 › 设备 › 连一台新的」给的地址和指纹），remote 组才有得测
 //   node platform/bin/release-test.mjs hosts            看配过哪几台
 // 环境变量 CATBOX_RELEASE_AGENTS=claude,codex 只测这几家。结果记进数据目录的 release-tests.json（测试页「模拟」那一排），退出码不是 0 就是有没过的。
+import '../lib/help.mjs';
 import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { codeStamp, recordTestRun } from '../core/dev.mjs';

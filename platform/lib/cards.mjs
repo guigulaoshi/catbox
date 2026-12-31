@@ -117,7 +117,7 @@ export function createCards({ dir, file, page, shared = '', chat = '', platform 
     const arg = Buffer.from(JSON.stringify({ file: fromChat(file), page, dir: fromChat(dir), shared: fromChat(shared), chat: '.', id: c.id, task: t.id })).toString('base64');
     return { id: schedId(c.id, t.id), name: `${c.name} · ${t.name}`, when: t.when, pack: fromChat(dirOf(c)), ...(t.prompt ? { prompt: t.prompt } : { command: `node '${RUNNER.replace(/\\/g, '/').replaceAll("'", "'\\''")}' task ${arg}` }) };
   }
-  // 让平台上登记的跟开着的功能对上。用户在「任务 › 定时」里自己改时间、暂停、删掉的不动它；这一版的写法变了、平台当包没了自己撤的（withdrawn）才重登记。
+  // 让平台上登记的跟开着的功能对上。用户在「系统 › 任务」里自己改时间、暂停、删掉的不动它；这一版的写法变了、平台当包没了自己撤的（withdrawn）才重登记。
   // full：不管有没有变都问一遍平台
   let line = Promise.resolve(), synced = false;
   const sync = ({ full = false } = {}) => (line = line.catch(() => {}).then(async () => {

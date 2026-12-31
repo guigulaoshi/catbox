@@ -48,7 +48,10 @@ function draw(r) {
   // 审核、模拟的各项、推送档的各步
   const steps = r.items || r.steps;
   if (Array.isArray(steps)) box.append(...list(T(r.items ? '测了哪些' : '各步'), steps.map(s => ({ what: T(s.name), tone: s.skipped ? '' : s.ok ? 'ok' : 'bad', side: s.durationMs != null ? durText(s.durationMs) : '', note: s.note ? T(s.note) : '' }))));
-  if (r.failed?.length && !r.failedCases) box.append(...list(T('没过的'), r.failed.map(n => ({ what: T(n), tone: 'bad' }))));
+  // 推送档记得住没过的是哪几条就列到条，不然列到步
+  const failures = (r.steps || []).flatMap(s => (s.failures || []).map(f => ({ what: f.name, tone: 'bad', side: T(s.name), note: [f.at, f.why, s.rerun].filter(Boolean).join('\n') })));
+  if (failures.length) box.append(...list(T('没过的'), failures));
+  else if (r.failed?.length && !r.failedCases) box.append(...list(T('没过的'), r.failed.map(n => ({ what: T(n), tone: 'bad' }))));
   if (r.failedCases?.length) box.append(...list(T('没过的'), r.failedCases.map(c => ({ what: c.name, tone: 'bad', side: c.push ? T('推送档') : durText(c.ms) }))));
   if (r.extra) box.append(...list(T('跟着跑的推送档测试（不计时）'), r.extra.files.map(f => ({ what: f, tone: r.extra.ok ? 'ok' : 'bad' }))));
   if (r.slowest?.length) box.append(...list(T('最慢的几条'), r.slowest.map(c => ({ what: c.name, side: durText(c.ms) }))));

@@ -15,15 +15,15 @@ export function createButtonJobs({ runs, tree, chat, alerts, activity = null, on
   const active = group => [...states.values()].some(job => job.group === group && job.running);
 
   // was：重启前就在跑的那一个（resume 给的），不重新起，接着看它
-  async function start(key, { chatId, title, cwd, command, prepare, summarize, explain, changed, group = key }, was = null) {
+  async function start(key, { chatId, title, titleEn = title, cwd, command, prepare, summarize, explain, changed, group = key }, was = null) {
     if (active(group)) return { ok: false, status: 409, error: '已有同类任务在运行' };
-    const job = { chat: chatId, title, group, running: true, at: was?.at || Date.now(), ok: null, error: '' };
+    const job = { chat: chatId, title, titleEn, group, running: true, at: was?.at || Date.now(), ok: null, error: '' };
     states.set(key, job);
     if (!await tree.find(chatId).catch(() => null)) {
       states.delete(key);
       return { ok: false, status: 404, error: '没有这个对话' };
     }
-    if (!was) await save(book => { book[key] = { chat: chatId, title, group, at: job.at, run: '' }; });
+    if (!was) await save(book => { book[key] = { chat: chatId, title, titleEn, group, at: job.at, run: '' }; });
     const emit = () => {
       if (job.running) activity?.claim(`btn:${key}`, { chat: chatId, kind: 'job', name: '后台任务', task: title, file: job.log || '', at: job.at });
       else activity?.release(`btn:${key}`);
@@ -73,6 +73,7 @@ export function createButtonJobs({ runs, tree, chat, alerts, activity = null, on
             run ? `日志：${run.log}` : '',
           ].filter(Boolean).join('\n'),
           ask: '请诊断原因并修复。可以在本次已授权的操作范围内重试，遇到需要用户决定的问题就汇报。',
+          en: { title: `${titleEn} failed`, text: [`⚠️ The CatBox task "${titleEn}" failed (${job.error}).`, run ? `Log: ${run.log}` : ''].filter(Boolean).join('\n'), ask: 'Find the cause and fix it. You may retry within what was already authorized; report anything the user has to decide.' },
         });
       }
     };
@@ -122,7 +123,7 @@ export function createButtonJobs({ runs, tree, chat, alerts, activity = null, on
     if (!file) return;
     for (const [key, was] of Object.entries(await io.read(file, {}))) {
       const spec = await specOf(key);
-      const got = spec && await start(key, { ...spec, chatId: was.chat, title: was.title, group: was.group }, was);
+      const got = spec && await start(key, { ...spec, chatId: was.chat, title: was.title, titleEn: was.titleEn, group: was.group }, was);
       if (!got?.ok) await save(book => { delete book[key]; });
     }
   }

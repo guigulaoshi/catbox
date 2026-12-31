@@ -2,46 +2,20 @@
 // 读失败不画成「没有 / 暂无」。接口用 page.route 拦住，放行前看转圈、放行后看换掉。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createCatbox } from '../server.mjs';
-import { openBrowser } from './_browser.mjs';
+import { holdRoute as hold, openBrowser, spinning as spin } from './_browser.mjs';
+import { shellBox } from './_shell.mjs';
 
-const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
 test.after(() => browser?.close());
 const skip = browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）';
 
-// 拦住一个接口：返回放行函数（不给 body 就照常转给服务器）
-function hold(page, pattern) {
-  let open;
-  const gate = new Promise(r => { open = r; });
-  const ready = page.route(pattern, async route => { const how = await gate; if (how?.abort) await route.abort(); else if (how?.body != null) await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(how.body) }); else await route.continue(); });
-  return { ready, release: how => open(how) };
-}
-const spin = (page, sel) => page.$eval(sel, e => !!e.querySelector('.cb-loading') || e.matches('.cb-loading')).catch(() => false);
-
-let top, box, base;
+let box, base;
 test.before(async () => {
   if (!browser) return;
-  top = await mkdtemp(path.join(tmpdir(), 'catbox-loading-'));
-  const home = path.join(top, 'home'), work = path.join(top, 'work');
-  await mkdir(path.join(work, '.catbox'), { recursive: true });
-  await writeFile(path.join(work, '.catbox', 'chat.json'), JSON.stringify({ id: 'work', name: '工作' }));
-  await mkdir(home, { recursive: true });
-  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'work', dir: work }]));
-  box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
-  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${box.server.address().port}`;
+  box = await shellBox([{ id: 'work', name: '工作' }]);
+  base = box.base;
 });
-test.after(async () => {
-  if (!box) return;
-  box.server.closeAllConnections?.(); await new Promise(r => box.server.close(r));
-  await box.close?.().catch?.(() => {});
-  await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-});
+test.after(() => box?.close());
 
 test('平台页：文件、上下文、设置、缺工具、等服务各页等数据转圈，读失败不说「没有」', { skip }, async () => {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });

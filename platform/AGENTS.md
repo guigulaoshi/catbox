@@ -28,7 +28,7 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 
 **谁能进来**
 
-- 本机服务只听 `127.0.0.1`。外网口 4502 按需开（`lib/site-gate.mjs`）：有配过对的设备、开着网页版、或有没过期的配对码才监听，都没有就关。
+- 本机服务只听 `127.0.0.1`。外网口 4502 按需开（`lib/site-gate.mjs`）：有配过对的设备、开着网页版、有没过期的配对码，或刚移除过设备（再留 10 分钟，让那台看到要重新配对）才监听，都没有就关。
 - 配过对的设备（手机、平板、网页版登录的浏览器）跟本机权限一样，没配对的一律挡住；只有 Google 授权要在电脑上点。没配对的请求内容最多收 4 KB、15 秒。配对码、网页版密码按对方的地址限次（`lib/devices.mjs`）：同一个地址配对码错 10 次、密码错 5 次先挡 1 分钟，手上的码和配对地址不作废；全部地址加起来错得太多时一个个慢慢看，不锁别人。
 - 令牌、代发请求和会改东西的接口要带本机请求标记（`X-Catbox: 1`）。
 - 平台发的回应默认都带 `frame-ancestors`（`lib/csp.mjs`，在 `lib/server.mjs` 入口统一加），不许别的网站嵌：接口自己写 `Content-Security-Policy` 会盖掉默认的，要把 `frame-ancestors` 一起写上；模板的服务在 CatBox 里跑（环境里有 `CATBOX_CODE`）也一样加；`/svc/`、`/term/` 转发的回应没带的由转发补上。模板服务页和对话页跟平台同源，权限等同本机。例外只有 `/svc/<端口>/vibecut/graphic/<64 位口令>/…`（HTML 动画的隔离框带不了登录 Cookie）：没配对的也转发，口令由剪辑服务现生成，只换得到那一个动画包（`lib/svc-proxy.mjs` 的 `ticketed`）。
@@ -67,6 +67,7 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 - 更新猫窝起的 Agent（`core/upgrade.mjs`）没有人在旁边，自动放行、不逐步问，点「更新」前在界面上写明由谁来做；Claude、Codex 断开账户级连接器和云端能力，Antigravity 断不开；勾了「每步先问」的不起 Agent，走脚本。
 - 收进程一律用 `killTree` 整棵收（只杀外层，真跑命令的子进程会留着空转；测试收尾同样）；按存下来的进程号收之前先用 `core/proc-id.mjs` 的 `sameProc` 核对是不是当初那个（存号时一并存起始时间），进程号会被系统复用。Windows 上要确认收干净的用 `endTreeWin`（照进程表定名单，收完再对一遍，后冒出来的子进程也收；名单外的不碰）；不从 `taskkill` 的输出里认进程号，它把上级的号也写在里面。
 - Windows 上有进程的工作目录停在里面的目录改不了名、挪不走：要挪对话目录前先 `procs.unpin(目录)`，挪完（没挪成也一样）调它交回的函数把服务起回来。
+- 平台命令一律认 `--help`：只打文件开头的用法，什么都不做。新加的命令第一个 import 写 `import '../lib/help.mjs';`，或自己处理（`test/bin-help.test.mjs` 拦着）。
 - 重启模板服务用 `node platform/bin/svc-restart.mjs <端口|服务名>`，严禁手写 `lsof -ti tcp:<端口>` 直接 `kill`（会误杀连着该端口的 CatBox 外壳网络进程）。
 - **平台不替用户叫 Agent**：没人点的时候，平台发现的问题（崩溃、起不来、后台出错、授权失效）一律不发给 Agent，只发通知、记进「待办」页，由用户点「让 Agent 排查」；「设置 › Agent › 出错自动排查」（`agents.json` 的 `autoCheck`，默认关，只认 `true`）打开了才自动发。新加的自动检查、自动修复照此接 `alerts.report`，不自己调 `agent/send`。用户自己交代过的事不算：定时任务、额度恢复后接着做、重启后接上被打断的活、后台任务做完没续跑时叫醒、离线稿两边改了同一句时交给 Agent 合并。新加发话给对话或直接问 Agent 的调用点要在 `test/repo-rules.test.mjs` 登记。
 - 试用版走 `bin/staging.mjs` 起：记在起它的对话名下，由平台收。没走它、直接带 `CATBOX_STAGING=1` 起的，和测试掐断留下的，一小时没人用自己退（`CATBOX_STAGING_IDLE_MIN` 可改），数据目录没了马上退（`lib/isolate.mjs`）。
@@ -88,8 +89,8 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 
 三层划分见总规范「数据三层」。平台自己的落点：
 
-- **个人数据** `chats/.catbox/`（`core/personal.mjs`，随快照走）：对话清单 `roots.json`；用户自己选的设置（`SETTINGS`：皮肤和界面语言 `theme.json`、Agent 设置 `agents.json`、置顶 `pins.json`）；每段对话选的 Agent、模型强度、生图用哪家 `chat-models.json`；归档 `archived/`；已没了的对话的聊天记录 `history/`；备份统计 `backup-stats.json`。新加用户自己选的设置写进这里并登记进 `SETTINGS`。
-- **运行态** `~/CatBox/runtime/`：`chats.json`（会话编号等；里面另留一份选的模型只为退回旧版能用）、`devices.json`、`hidden-*.json`、`procs.json`、`seen.json`、`uids.json`（对话的 uid 在哪个目录）、`before-uid/`、`catbox.sqlite3`、`logs/`、`schedules/`、`handoffs/`、`uploads/`。
+- **个人数据** `chats/.catbox/`（`core/personal.mjs`，随快照走）：对话清单 `roots.json`；用户自己选的设置（`SETTINGS`：皮肤和界面语言 `theme.json`、Agent 设置 `agents.json`、置顶 `pins.json`）；每段对话选的 Agent、模型强度、生图用哪家 `chat-models.json`；归档 `archived/`；已没了的对话的聊天记录 `history/`；备份设置与统计 `backup.json`、`backup-stats.json`；新手引导状态 `start.json`；抹密钥后的 Agent 设置 `agent-config/`。新加用户自己选的设置写进这里并登记进 `SETTINGS`。
+- **运行态** `~/CatBox/runtime/`：`chats.json`（会话编号等；里面另留一份选的模型只为退回旧版能用）、`devices.json`、`hidden-*.json`、`procs.json`、`seen.json`、`uids.json`（对话的 uid 在哪个目录）、`before-uid/`、`catbox.sqlite3`、`logs/`、`schedules/`、`handoffs/`、`uploads/`、`browser-output/`。
 - `platform/` 只放程序；猫窝自己的对话数据在 `chats/猫窝/`。
 - 搬数据的升级要能退回旧版再升回来不丢（老名字、老位置起来时自动搬，搬过留标记如 `settings-moved.json`，旧版那阵子改的并进来）；端口上已有一份主服务时不搬。试用版和测试的个人数据目录跟着 `CATBOX_HOME`。
 
@@ -98,8 +99,8 @@ CatBox 是薄平台层：干活的是各家 Agent 命令行（Claude / Codex / A
 Mac / Linux / Windows 都要能用（`test/portable.test.mjs`、`test/os.test.mjs` 拦）。
 
 - 先找几边都能跑的同一套办法；实在没有才按系统分叉，分叉只写在兼容层，各系统的那几行放在一起。查系统信息的命令（进程表、端口）慢且会超时：拿空了当「不知道」不当「没有」，一轮里共用一份，别反复起。
-- 兼容层分两层：`lib/portable.mjs` 不依赖仓库里任何文件，管是不是 Windows（`IS_WIN`）、PATH 叫什么（`pathKey`）、找命令（`which`）、起命令（`command`：`npm` 这类 `.cmd` 经 `cmd.exe` 起，带 `& | < > ^ % "` 的参数直接报错）、起 Python（`python`、`venvPython`）；`lib/os.mjs` 在它之上管跑 shell 命令（Windows 用 Git bash）、补 PATH、收进程树、查端口、系统通知、软链目录、插电不睡。平台代码调 `lib/os.mjs`，别处不直接写 `/bin/zsh`、`lsof`、`ps`、`osascript`、`process.kill(-pid)`；桌面外壳自己的系统差别只在 `app/os-shell.mjs`。
-- 模板和技能要导成独立仓库，不能引用平台：用拷进自己目录的那份 `portable.mjs`（位置登记在 `lib/portable.json`，改了源头跑 `node platform/bin/portable-sync.mjs`；拷贝跟源头不一样、拷了没人 import 都会被测试拦）。新模板要用先加进清单再同步，不用了就从清单去掉并删拷贝。缺的系统差别先加进 `lib/portable.mjs` 再用，不在模板里另写一份。
+- 兼容层分两层：`lib/portable.mjs` 不依赖仓库里任何文件，管是不是 Windows（`IS_WIN`）、PATH 叫什么（`pathKey`）、补 PATH（`withPath`）、找命令（`which`）、拆一行命令（`splitCommand`）、起命令（`command`：npm 装的 `.cmd` 直接起它背后的程序，参数原样；认不出的（`npm`、`npx`、手写的批处理）经 `cmd.exe` 起，带 `& | < > ^ % "` 的参数直接报错）、起 Python（`python`、`venvPython`）；`lib/os.mjs` 在它之上管跑 shell 命令（Windows 用 Git bash）、收进程树、查端口、系统通知、软链目录、插电不睡。平台代码调 `lib/os.mjs`，别处不直接写 `/bin/zsh`、`lsof`、`ps`、`osascript`、`process.kill(-pid)`；桌面外壳自己的系统差别只在 `app/os-shell.mjs`。
+- 模板和技能要导成独立仓库，不能引用平台：用拷进自己目录的那份 `portable.mjs`（位置登记在 `lib/portable.json`，改了源头跑 `node platform/bin/portable-sync.mjs`；拷贝跟源头不一样、拷了没人 import 都会被测试拦）。进平台仓库的新模板要用先加进清单再同步（只给自己用的照 `docs/templates.md`「从零做一个」自己拷），不用了就从清单去掉并删拷贝。缺的系统差别先加进 `lib/portable.mjs` 再用，不在模板里另写一份。
 - 写代码和测试时：
   - 拼路径用 `path.join`，比路径先统一分隔符；认真实路径用 `realpathSync.native` 或 `fs/promises` 的 `realpath`（不带 `native` 的不展开 Windows 的 8.3 短名；只有拿 `process.argv[1]` 判断入口的除外）。
   - 文件内容比较不靠换行（Windows 的 Git 签出成 CRLF；测试建的仓库要比内容就设 `core.autocrlf=false`）；子进程输出按 UTF-8 读（Python 照 `test/python-utf8.test.mjs` 的写法）。
@@ -113,7 +114,7 @@ Mac / Linux / Windows 都要能用（`test/portable.test.mjs`、`test/os.test.mj
 - 测试不靠定时：只等条件（页面状态、接口回应、事件、文件出现），不等时间；定时器驱动的代码注入假时钟或可控调度；「确认某事没发生」要等一个确定的信号再断言。超时只做失败兜底，撞上超时就是 bug，当场修；测完自己开的服务、子进程、定时器、连接都要收掉（`test/no-fixed-sleep.test.mjs` 拦按毫秒数的等待（轮询把等待和条件写在同一行循环里的除外）、吞掉错误又没写 `timeout` 的点击和等待，以及有根收尾钩子的文件里写在第一条测试之后的顶层 `await`）。
 - 修 bug 要有测试覆盖：已有测试拦不住就补一个（界面行为用无头浏览器写，共用 `test/_browser.mjs`），确认撤掉修复时它会失败；实在没法自动测的，在提交说明里写清楚怎么手动验证的。
 - **测试分四类**，每类一个技能写怎么跑、出了问题怎么办（`skills/catbox-test-commit`、`catbox-test-push`、`catbox-test-optimize`、`catbox-test-user`；这几个和 `catbox-triage`、`catbox-restart` 不随公开版发布，没有就照本文件和 `docs/testing.md` 做）：
-  1. **提交**（`npm test`）：改完必跑，合回时 `worktree-done.mjs` 也会补跑没测过的。只测重要的，平台核心那批（`test/*.test.mjs`）两分钟以内；超过 130 秒就当场优化到 120 秒以下：把慢的改快，或把不重要的挪进 `*.push.test.mjs`，降档写进提交说明。改平台不跑模板的，改模板不跑平台的。
+  1. **提交**（`npm test`）：改完必跑，合回时 `worktree-done.mjs` 也会补跑没测过的。只测重要的，平台核心那批（`test/*.test.mjs`）两分钟以内；超过 130 秒就当场优化到 120 秒以下：把慢的改快，或把不重要的挪进 `*.push.test.mjs`，降档写进提交说明。手动跑只跑改到的那边；合回时按引用关系补跑，见 [docs/testing.md](docs/testing.md)。
   2. **推送**（`npm run test:push`）：提交档加全部 `*.push.test.mjs`、各模板的推送档和 Windows 实机，推私有总仓库前钩子自动跑，没过不让推；不设时长上限，不自动优化。
   3. **优化**、4. **模拟**：用户叫起才跑的 Agent 活，不自动跑；不用拍板的确定问题当场修掉合回，只有要用户拍板或客观解决不了的才照 `skills/catbox-triage` 记待议。优化做完就停；模拟一直跑，到用户喊停或叫起时说的停止条件到了才停。
 

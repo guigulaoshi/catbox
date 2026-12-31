@@ -1,5 +1,6 @@
 // 权限卡片收起后写明点的是允许还是拒绝：三家驱动的选项编号、种类各不相同，会话这一层统一记成 allowed / denied
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -76,5 +77,41 @@ test('codex 改文件的权限卡写明要改哪些文件', async () => {
     const { promise, resolve } = Promise.withResolvers();
     const d = createCodexDriver({ cwd: dir, bin, askBeforeAct: true }, ev => { if (ev.t === 'ask') resolve(ev.ask); });
     try { await d.start(); d.send('改一下'); assert.equal((await promise).text, '示例.txt'); } finally { d.close(); }
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
+});
+
+// 假 Codex：每轮起一条命令，停下时那条转到后台接着跑；头一轮的命令一直开着
+const STOP = `import { appendFileSync } from 'node:fs'; let buf = '', turn = 0; const live = []; const out = m => process.stdout.write(JSON.stringify(m) + '\\n'); const say = text => out({ method: 'item/completed', params: { item: { type: 'agentMessage', id: text, text } } });
+process.stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+  if (m.id === undefined || !m.method) continue;
+  if (m.method === 'thread/backgroundTerminals/list') { out({ id: m.id, result: { data: live.map(n => ({ itemId: 'c' + n, processId: 'p' + n, command: 'x', cwd: '/' })), nextCursor: null } }); continue; }
+  if (m.method === 'thread/backgroundTerminals/terminate') { appendFileSync(process.env.KILLED, m.params.processId + ' '); out({ id: m.id, result: { terminated: true } }); out({ method: 'item/completed', params: { item: { type: 'commandExecution', id: m.params.processId.replace('p', 'c'), command: 'job' } } }); say('收掉了'); continue; }
+  if (m.method === 'turn/start') turn++;
+  out({ id: m.id, result: { thread: { id: 'n1' }, turn: { id: 'u' + turn } } });
+  if (m.method === 'turn/start') { live.push(turn); out({ method: 'item/started', params: { item: { type: 'commandExecution', id: 'c' + turn, command: 'job' + turn } } }); say('跑着' + turn); if (turn === 1) out({ method: 'turn/completed', params: { turn: { id: 'u1' } } }); }
+  if (m.method === 'turn/interrupt') out({ method: 'turn/completed', params: { turn: { id: 'u' + turn } } });
+} });`;
+
+test('codex 停下：结束这一轮正在跑的命令，以前几轮开着的不动；那一步记在轮次完之前、只记一遍', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-codex-stop-')), killed = path.join(dir, 'killed');
+  try {
+    const bin = await fakeCommand(dir, 'codex', STOP), got = [];
+    let wake = () => {};
+    const until = async (ok, what) => { const late = AbortSignal.timeout(20000); while (!ok()) { assert.ok(!late.aborted, `等不到：${what}`); await Promise.race([new Promise(r => { wake = r; }), new Promise(r => late.addEventListener('abort', r, { once: true }))]); } };
+    const d = createCodexDriver({ cwd: dir, bin, env: { ...process.env, KILLED: killed } }, ev => { got.push(ev.t === 'tool' ? ev.label : ev.t === 'turn' ? ev.phase : ev.t === 'log' || ev.t === 'ai' ? ev.text : ev.t); wake(); });
+    try {
+      await d.start();
+      d.send('开个服务'); await until(() => got.includes('done'), '第一轮完');
+      d.send('跑一条'); await until(() => got.includes('跑着2'), '第二轮的命令跑起来');
+      d.interrupt(); await until(() => got.includes('收掉了'), '命令收掉');
+      assert.equal(readFileSync(killed, 'utf8').trim(), 'p2', '只结束第二轮的');
+      const steps = got.filter(x => /job|run|done/.test(x));
+      assert.deepEqual(steps, ['run', '跑命令 job1', 'done', 'run', '跑命令 job2', 'done']);
+      assert.equal(steps.filter(x => /job/.test(x)).length, 2, '后来命令自己完了，不再记一遍');
+      // 刚发出去、它还没报这一轮的编号就点停下：编号一到马上停
+      d.send('再跑一条'); d.interrupt(); await until(() => got.filter(x => x === 'done').length === 3, '刚发出就停也停得下');
+      // 停下以后、编号没到之前又说一句：前面那轮照样停
+      d.send('还有一条'); d.interrupt(); d.send('又一句'); await until(() => got.filter(x => x === 'done').length >= 4, '停下没被后一句取消');
+    } finally { d.close(); }
   } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 });

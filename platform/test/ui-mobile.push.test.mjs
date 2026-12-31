@@ -6,30 +6,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
-import { chatPageServer, openBrowser, phonePage } from './_browser.mjs';
+import { openBrowser } from './_browser.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
 const ui = { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' };
 test.after(() => browser?.close());
-
-// 对话页单独起：/term/chat 和同目录文件取 lib/agent/，/raw/catbox/ 取平台目录；
-// 发出去的话记下来；fail 里写的路径按次数先回 500
-async function chatServer({ fail = {} } = {}) {
-  const sent = [], hits = {};
-  const srv = await chatPageServer(async (req, res, p) => {
-    hits[p] = (hits[p] || 0) + 1;
-    if (fail[p] && hits[p] <= fail[p]) { res.writeHead(500); return res.end(); }
-    if (p === '/term/api/agent/send') {
-      let b = ''; for await (const c of req) b += c;
-      sent.push(JSON.parse(b || '{}').text);
-      res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"ok":true}');
-    }
-    // 别的接口照原样回 404（对话页按连不上处理）
-    if (p.startsWith('/term/api/') || p.startsWith('/api/')) { res.writeHead(404); return res.end(); }
-  });
-  return { server: srv.server, sent, hits, base: srv.base };
-}
 
 test('手机顶上三个主标签：窄屏（320、360）、英文也不压在全屏、刷新钮和左边换电脑钮上；宽一点的照样居中', ui, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-ui-'));

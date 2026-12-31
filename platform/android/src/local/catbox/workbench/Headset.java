@@ -18,19 +18,34 @@ final class Headset {
 
   Headset(Context c) { app = c.getApplicationContext(); am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE); }
 
-  private static boolean blue(AudioDeviceInfo d) { return d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || (Build.VERSION.SDK_INT >= 31 && d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET); }
-  private static String nameOf(AudioDeviceInfo d) { CharSequence n = d.getProductName(); return n == null || n.toString().equals(Build.MODEL) ? "" : n.toString(); }
+  static boolean blue(AudioDeviceInfo d) { return d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || (Build.VERSION.SDK_INT >= 31 && d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET); }
+  static String nameOf(AudioDeviceInfo d) { CharSequence n = d.getProductName(); return n == null || n.toString().equals(Build.MODEL) ? "" : n.toString(); }
+
+  private AudioDeviceInfo find() {
+    AudioDeviceInfo found = null;
+    if (Build.VERSION.SDK_INT >= 31) {
+      for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (blue(d) && (found == null || d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET)) found = d;
+    } else {
+      for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_INPUTS)) if (blue(d)) found = d;
+    }
+    return found;
+  }
+
+  // 只看连没连着带麦克风的耳机：回名字（可能是空的），没有回 null。不动线路，不影响正在放的声音
+  String peek() {
+    AudioDeviceInfo d = am == null ? null : find();
+    return d == null ? null : nameOf(d);
+  }
 
   // 切到耳机，等线路真通了再回；回耳机的名字（可能是空的），没有耳机或没切成回 null。会等一两秒，别在主线程调
   synchronized String take() {
     if (am == null) return null;
-    AudioDeviceInfo found = null;
+    AudioDeviceInfo found = find();
+    if (found == null) return null;
     if (Build.VERSION.SDK_INT >= 31) {
-      for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (blue(d) && (found == null || d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET)) found = d;
-      if (found == null || !am.setCommunicationDevice(found)) return null;
+      if (!am.setCommunicationDevice(found)) return null;
     } else {
-      for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_INPUTS)) if (blue(d)) found = d;
-      if (found == null || !am.isBluetoothScoAvailableOffCall()) return null;
+      if (!am.isBluetoothScoAvailableOffCall()) return null;
       am.startBluetoothSco();
       am.setBluetoothScoOn(true);
     }

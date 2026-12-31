@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openBrowser } from './_browser.mjs';
 
 const tpl = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../templates/kidstudy');
@@ -27,7 +27,7 @@ test('学习计划深色模式：选中格子里的标签、打勾的对勾看�
   const browser = await openBrowser();
   if (!browser) return t.skip('没装 Playwright');
   const dir = await mkdtemp(path.join(tmpdir(), 'kiddark-'));
-  const { createKidStudyServer } = await import(path.join(tpl, 'server.mjs'));
+  const { createKidStudyServer } = await import(pathToFileURL(path.join(tpl, 'server.mjs')).href);
   const app = createKidStudyServer({ dataDir: dir, port: 0, host: '127.0.0.1' });
   const { port } = await app.start();
   try {

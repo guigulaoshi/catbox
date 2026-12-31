@@ -21,4 +21,4 @@ textarea { flex: 1; min-height: 180px; resize: none; font: 12.5px/1.55 ui-monosp
 .btn.primary { border-color: var(--honey); background: var(--honey); color: var(--honey-ink); }
 .btn:active { opacity: .55; }
 .btn[aria-disabled="true"] { opacity: .45; cursor: default; }
-.wait, .failed { flex: 1; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--mute); }
+.failed { flex: 1; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--mute); }

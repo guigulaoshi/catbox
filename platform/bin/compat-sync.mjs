@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 按各模板 compat/compat.json 重新生成 compat/README.md 里的兼容表。--check：只查不写，有没同步的就报错退出
+import '../lib/help.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCompat } from '../core/compat.mjs';

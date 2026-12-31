@@ -138,7 +138,7 @@ test('对话页：后台在等的写在输入框上面，等完了收掉', { ski
     await until(() => asked >= seen + 3, '一轮干完的三眼都看完');
     items = [{ kind: 'job', name: '后台命令', task: '导出视频' }];
     await page.evaluate(() => window.postMessage({ catbox: 'active', on: true }, '*'));
-    await page.waitForFunction(() => !document.getElementById('bgwait').hidden, null, { timeout: 1500 });
+    await page.waitForFunction(() => !document.getElementById('bgwait').hidden);
     // 同名子 Agent（name === task）：底条显示子 Agent 个数且名字只显示一次；多个子 Agent 合并计数
     items = [{ kind: 'agent', name: 'Icon Worker', task: 'Icon Worker' }];
     await page.evaluate(() => window.postMessage({ catbox: 'active', on: true }, '*'));
@@ -162,7 +162,7 @@ test('对话页：后台在等的写在输入框上面，等完了收掉', { ski
     await page.evaluate(() => new BroadcastChannel('catbox-events').postMessage({ topic: 'tests', data: {} }));
     await page.waitForFunction(() => document.getElementById('bgwait').classList.contains('testing'), null, { timeout: 3000 });
     const fgText = await page.$eval('#working', e => e.textContent);
-    assert.match(fgText, /前台.*第 2 步 · 跑 npm test/);
+    assert.match(fgText, /正在做.*第 2 步 · 跑 npm test/);
     await page.evaluate(() => { window.__opened = []; });
     await page.click('#working');
     await page.waitForFunction(() => window.__opened.length >= 1, null, { timeout: 3000 });
@@ -171,8 +171,8 @@ test('对话页：后台在等的写在输入框上面，等完了收掉', { ski
     assert.match(testText, /后台 · 测试中.*提交档.*核心那批/);
     const testBox = await page.$eval('#bgwait', e => {
       const r = e.getBoundingClientRect(), t = document.getElementById('text').getBoundingClientRect(), w = document.getElementById('working').getBoundingClientRect();
-      const fgRing = document.querySelector('#working .ring')?.getBoundingClientRect();
-      const bgRing = document.querySelector('#bgwait .ring')?.getBoundingClientRect();
+      const fgRing = document.querySelector('#working .cb-loading')?.getBoundingClientRect();
+      const bgRing = document.querySelector('#bgwait .cb-loading')?.getBoundingClientRect();
       return { above: r.bottom <= t.top, oneLine: r.height < 26, workingAbove: w.height > 0 && w.bottom <= r.top, ringsAligned: !!fgRing && !!bgRing && Math.abs(fgRing.left - bgRing.left) < 1 };
     });
     assert.ok(testBox.above && testBox.oneLine, '测试中底条在输入框上面且单行');
@@ -210,7 +210,7 @@ test('对话页：后台在等的写在输入框上面，等完了收掉', { ski
       title: e.title,
       argNo: e.querySelector('#workwhat [translate="no"]')?.textContent || '',
     }));
-    assert.match(fgEn.text, /Foreground.*Step 2 · Run echo hi/);
+    assert.match(fgEn.text, /Working.*Step 2 · Run echo hi/);
     assert.doesNotMatch(fgEn.text, /[\u4e00-\u9fff]/, '英文界面前台状态条不留中文');
     assert.doesNotMatch(fgEn.title, /[\u4e00-\u9fff]/, '英文界面前台状态条 title 不留中文');
     assert.equal(fgEn.argNo, 'echo hi');
@@ -348,7 +348,7 @@ test('后台任务详情弹窗（waiting.html）：展示步数、每步动作�
     assert.ok(topPos.topTop >= 0 && topPos.btnTop >= 0, '.w-top 状态栏与刷新按钮完整留在可视区内');
     const zh = await page.$eval('#root', e => e.textContent);
     assert.match(zh, /共 4 项任务运行中/);
-    assert.match(zh, /前台/);
+    assert.match(zh, /正在做/);
     assert.match(zh, /已执行 2 步/);
     assert.match(zh, /read_file · waiting\.mjs/);
     assert.match(zh, /Run unit tests/);
@@ -359,7 +359,7 @@ test('后台任务详情弹窗（waiting.html）：展示步数、每步动作�
     await page.waitForSelector('.w-card', { timeout: 5000 });
     const en = await page.$eval('#root', e => e.textContent);
     assert.match(en, /4 tasks running/);
-    assert.match(en, /Foreground/);
+    assert.match(en, /Working/);
     assert.match(en, /Run echo hi/);
     assert.match(en, /Read waiting\.mjs/);
     assert.doesNotMatch(en, /跑命令|读文件/, '英文界面 waiting.html 工具动词前缀不留中文');

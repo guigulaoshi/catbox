@@ -5,7 +5,9 @@
 //   node platform/bin/win-check.mjs <仓库目录...>
 // 连哪台：runtime 下 release/windows.json（照这台机器，不进 Git）：{ "ssh": "用户@地址", "key": "私钥路径（可省）" }。
 // 没配就跳过（退出码 0，打印「没配」）；连不上、测试挂了退出码 1。
+import '../lib/help.mjs';
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -133,12 +135,14 @@ export function snapshotBundle(dir, out) {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-export const run = (cmd, args, { quiet } = {}) => new Promise(resolve => {
+// ms：最多跑多久，到点收掉、算没过（连着却一直没回音的，不占着那台的锁）
+export const run = (cmd, args, { quiet, ms = 0 } = {}) => new Promise(resolve => {
   const p = spawn(cmd, args, { stdio: ['ignore', quiet ? 'pipe' : 'inherit', quiet ? 'pipe' : 'inherit'], windowsHide: true });
-  let text = '';
+  let text = '', late = false;
+  const timer = ms ? setTimeout(() => { late = true; p.kill('SIGKILL'); }, ms) : null;
   p.stdout?.setEncoding('utf8'); p.stderr?.setEncoding('utf8');
   p.stdout?.on('data', d => { text += d; }); p.stderr?.on('data', d => { text += d; });
-  p.on('close', code => resolve({ code: code ?? 1, text }));
+  p.on('close', code => { clearTimeout(timer); resolve({ code: code ?? 1, text: late ? `${text}\n超过 ${Math.round(ms / 60000)} 分钟没跑完，收掉了` : text, ...(late ? { late } : {}) }); });
   p.on('error', e => resolve({ code: 1, text: e.message }));
 });
 
@@ -156,23 +160,40 @@ export function remote(config) {
   return { ssh, ps, scp, hello };
 }
 
-export function windowsTestResult({ code, text }) {
+export function windowsTestResult({ code, text, late = false }) {
   if (code === 0) return { ok: true, note: '全过' };
+  if (late) return { ok: false, note: '太久没跑完，收掉了' };
   const leftover = (text.match(/^LEFTOVER PROCESS/gm) || []).length;
   if (leftover) return { ok: false, note: `测试漏下 ${leftover} 个进程没收（已收掉，算没过）` };
   const badSkip = text.match(/^    ✖ 不允许的跳过：(.+)$/m)?.[1];
   if (badSkip) return { ok: false, note: `不允许的跳过：${badSkip}` };
-  const failed = text.match(/^    挂了：(.+)$/m)?.[1];
-  return { ok: false, note: failed ? `测试失败：${failed}` : `退出码 ${code}` };
+  const failed = [...text.matchAll(/^    挂了：(.+)$/gm)].map(m => m[1]);
+  return { ok: false, note: failed.length ? `测试失败：${failed.slice(0, 3).join('；')}${failed.length > 3 ? `等 ${failed.length} 条` : ''}` : `退出码 ${code}` };
+}
+// 一个导出的仓库现在的内容指纹（含没提交的）；测它的那几个脚本变了也算变了
+export function repoStamp(dir) {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'catbox-wincheck-idx-')), env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, 'index') };
+  const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'core.autocrlf=false', ...a], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim();
+  try {
+    g('add', '-A');
+    const how = [fileURLToPath(import.meta.url), ...['test-export.mjs', 'portable.mjs', 'win-e2e-edit.mjs'].map(f => path.join(path.dirname(plat), 'skills', 'catbox-export', 'scripts', f))];
+    return createHash('sha256').update([g('write-tree'), ...how.map(f => readFileSync(f, 'utf8'))].join('\0')).digest('hex').slice(0, 12);
+  } catch { return ''; } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-// 逐个仓库搬过去测；返回 { skipped } 或 { ok, results: [{ name, ok, note }] }
+// 逐个仓库搬过去测；返回 { skipped } 或 { ok, results: [{ name, ok, note, stamp, text }] }。
+// stamps：各仓库现在的指纹；passed：以前过了的（{ 仓库: 指纹 }），一样的不再测；全都一样就不连那台
 // 那台电脑同时只给一段对话用（测试目录、装着的猫窝都只有一份）：先拿平台的「windows」锁，有人占着就排队（core/locks.mjs）
-export async function winCheck(dirs, { config = readConfig(), log = console.log, lock = withLock } = {}) {
+const E2E = '真实剪辑端到端', REPO_MS = 30 * 60e3;
+export async function winCheck(dirs, { config = readConfig(), log = console.log, lock = withLock, stamps = {}, passed = {} } = {}) {
   if (!config) return { skipped: `没配 Windows 实机（${configFile()}）` };
-  return lock('windows', '跑 Windows 实机测试', () => checkNow(dirs, { config, log }));
+  if (stamps.catbox && stamps.cupcat) stamps = { ...stamps, [E2E]: `${stamps.catbox}+${stamps.cupcat}` };
+  const known = name => !!stamps[name] && stamps[name] === passed[name];
+  const all = dirs.map(d => path.basename(d)), had = name => ({ name, ok: true, note: '这份已经测过、全过', stamp: stamps[name] });
+  if (all.every(known) && (!stamps[E2E] || known(E2E))) return { ok: true, results: [...all, ...(stamps[E2E] ? [E2E] : [])].map(had) };
+  return lock('windows', '跑 Windows 实机测试', () => checkNow(dirs, { config, log, stamps, known, had }));
 }
-async function checkNow(dirs, { config, log }) {
+async function checkNow(dirs, { config, log, stamps, known, had }) {
   const { ssh, scp, hello } = remote(config);
   const down = await hello();
   if (down) return { ok: false, results: [{ name: config.ssh, ok: false, note: `连不上：${down}` }] };
@@ -196,34 +217,35 @@ async function checkNow(dirs, { config, log }) {
       snapshotBundle(d, path.join(tmp, `${name}.bundle`));
       files.push(path.join(tmp, `${name}.bundle`));
     };
-    for (const d of dirs) addBundle(d);
+    for (const d of dirs) if (!known(path.basename(d))) addBundle(d);
     // 测到 catbox 或 cupcat 且同级同时存在两份导出仓库时，自动加跑真实剪辑端到端流程
     const names = dirs.map(d => path.basename(d));
     const parent = dirs[0] ? path.dirname(dirs[0]) : '';
     const sibling = n => dirs.find(d => path.basename(d) === n) || (parent && existsSync(path.join(parent, n, '.git')) ? path.join(parent, n) : '');
-    const runE2e = names.some(n => n === 'catbox' || n === 'cupcat') && Boolean(sibling('catbox') && sibling('cupcat'));
+    const runE2e = !known(E2E) && names.some(n => n === 'catbox' || n === 'cupcat') && Boolean(sibling('catbox') && sibling('cupcat'));
     if (runE2e) { addBundle(sibling('catbox')); addBundle(sibling('cupcat')); }
     const up = await scp(files);
     if (up.code !== 0) return { ok: false, results: [{ name: config.ssh, ok: false, note: `传不过去：${up.text.trim()}` }] };
     // 先备好界面测试要的浏览器（只第一次真装），再几个仓库同时跑：各自的输出攒着，跑完一个打一个
-    const run1 = args => ssh(`powershell -NoProfile -ExecutionPolicy Bypass -File ${REMOTE_DIR}\\run.ps1 ${args}`, { quiet: true });
+    const run1 = args => ssh(`powershell -NoProfile -ExecutionPolicy Bypass -File ${REMOTE_DIR}\\run.ps1 ${args}`, { quiet: true, ms: REPO_MS });
     log('Windows 实机：准备测试环境');
     await run1('-Prep');
     // 逐个仓库顺序在实机上跑：每个仓库里会各自起多个无头浏览器，一起并发会把实机 CPU 打满导致界面渲染超时
-    log(`Windows 实机：依次跑 ${dirs.map(d => path.basename(d)).join('、')}`);
+    log(`Windows 实机：依次跑 ${dirs.map(d => path.basename(d)).filter(n => !known(n)).join('、')}`);
     for (const d of dirs) {
       const name = path.basename(d), t0 = Date.now();
+      if (known(name)) { results.push(had(name)); continue; }
       const r = await run1(`"${name.replace(/"/g, '\\"')}"`);
       log(`── Windows 实机：${name}（${Math.round((Date.now() - t0) / 1000)} 秒）\n${r.text.trim()}`);
-      results.push({ name, ...windowsTestResult(r) });
+      results.push({ name, stamp: stamps[name], text: r.text, ...windowsTestResult(r) });
     }
     if (runE2e) {
       log('Windows 实机：跑真实剪辑端到端');
       const t0 = Date.now();
       const r = await run1('-E2eEdit');
       log(`── Windows 实机：真实剪辑端到端（${Math.round((Date.now() - t0) / 1000)} 秒）\n${r.text.trim()}`);
-      results.push({ name: '真实剪辑端到端', ...windowsTestResult(r) });
-    }
+      results.push({ name: E2E, stamp: stamps[E2E], text: r.text, ...windowsTestResult(r) });
+    } else if (stamps[E2E] && known(E2E)) results.push(had(E2E));
     await remote(config).ps(`Remove-Item -Force (Join-Path $HOME '${REMOTE_DIR}\\*.bundle') -ErrorAction SilentlyContinue`, { quiet: true });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   return { ok: results.every(r => r.ok), results };

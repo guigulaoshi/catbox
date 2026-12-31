@@ -44,4 +44,6 @@ main.full { max-width: none; padding: 12px 16px 28px; }
 .codeview tr.hi td { background: color-mix(in oklab, var(--honey) 22%, transparent); }
 .picwrap { text-align: center; padding: 12px 0; }
 .picwrap img { max-width: 100%; height: auto; border-radius: 8px; }
+.picwrap video { max-width: 100%; max-height: calc(100dvh - 90px); }
+.picwrap audio { width: min(100%, 480px); }
 .pdfwrap iframe { width: 100%; height: calc(100vh - 70px); border: 0; border-radius: 8px; }

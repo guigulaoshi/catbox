@@ -55,7 +55,8 @@ test('对话页：那一行点了报给外壳去那一页；垫在回复后面�
     await page.goto(`${srv.base}/term/chat?id=x&lang=en`);
     await page.waitForSelector('.pagelink');
     assert.match(await page.locator('.note', { has: page.locator('.pagelink') }).innerText(), /^New page:\s*食谱$/);
-    assert.ok(await page.locator('.qreplies button').count() >= 2);
+    assert.ok(await page.locator('.aibody .qopt').count() >= 2, '新页面行垫在回复后面，不挡正文里的内联快捷回复');
+    assert.ok(await page.locator('.qreplies .qsend').count() === 1);
     await page.evaluate(() => addEventListener('message', e => { if (e.data?.catbox === 'go') window.__go = e.data; }));
     await page.click('.pagelink');
     await page.waitForFunction(() => window.__go);

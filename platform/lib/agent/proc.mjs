@@ -3,7 +3,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commandOf, killTree, spawnCommand, startedAt, withPath } from '../os.mjs';
+import { IS_WIN, commandOf, descendants, etimeMs, killTree, processRows, sideGroups, spawnCommand, startedAt, withPath } from '../os.mjs';
+import { exitWhy } from './plain.mjs';
 import { isolationEnv } from '../agent-isolate.mjs';
 import { loginEnv, sessionVar } from '../login-env.mjs';
 import { svcOffset } from '../portable.mjs';
@@ -40,13 +41,32 @@ let hooked = false;
 let book = '';
 const saveBook = () => { if (book) try { writeFileSync(book, JSON.stringify(Object.fromEntries(live))); } catch { /* 写不进去下次再写 */ } };
 const killGroup = (pid, sig) => killTree(pid, sig);
+const killSides = (groups, sig) => { for (const g of groups || []) killTree(g, sig); };
+// 正在收、还没收干净的那些命令的进程组：这边先退了也要带走
+const doomed = new Set();
 export function usePidBook(file) { book = file; saveBook(); }
+// 有对话在干活时隔几秒记一次：各 Agent 起的命令是哪几组、什么时候起的。对话服务被强杀时来不及收，下次起来照这份收，不然续跑时同一条命令有两份在跑
+export async function noteSides({ rows = processRows } = {}) {
+  if (IS_WIN || !book || !live.size) return;
+  const table = await rows(), by = new Map(table.map(r => [r.pid, r]));
+  if (!table.length) return;
+  let hit = false;
+  for (const [pid, rec] of live) {
+    const kids = new Set(descendants(table, Number(pid)));
+    const sides = [...kids].filter(k => by.get(k).pgid === k && k !== Number(pid)).map(k => [k, Date.now() - Math.max(0, etimeMs(by.get(k).etime))]);
+    if (JSON.stringify(sides.map(x => x[0])) === JSON.stringify((rec.sides || []).map(x => x[0]))) continue;
+    rec.sides = sides; hit = true;
+  }
+  if (hit) saveBook();
+}
 // 上次留下、还活着、命令也对得上、而且是登记前后一分钟内起的（不是后来拿到同一个号的别的程序）进程组收掉；回收了几个
 export function reapStale(file) {
   let old = {};
   try { old = JSON.parse(readFileSync(file, 'utf8')); } catch { return 0; }
   let n = 0;
-  for (const [pid, { cmd, at } = {}] of Object.entries(old)) {
+  for (const [pid, { cmd, at, sides } = {}] of Object.entries(old)) {
+    // 它起的命令：Agent 自己退了，命令可能还在跑（号被别人用了的，起的时间对不上，不动）
+    for (const [g, since] of Array.isArray(sides) ? sides : []) { const born = startedAt(Number(g)); if (born && Math.abs(born - since) < 3000) killTree(g, 'SIGKILL'); }
     const now = commandOf(pid);
     if (!now) continue;
     const born = at ? startedAt(Number(pid)) : 0;
@@ -57,7 +77,12 @@ export function reapStale(file) {
   return n;
 }
 // 马上收掉所有 Agent 进程组（终端服务退出时）
-export function killAll() { for (const pid of live.keys()) killGroup(Number(pid), 'SIGKILL'); live.clear(); saveBook(); }
+export function killAll() {
+  const sides = sideGroups([...live.keys()]);
+  for (const pid of live.keys()) { killGroup(Number(pid), 'SIGKILL'); killSides(sides.get(Number(pid)), 'SIGKILL'); }
+  killSides(doomed, 'SIGKILL'); doomed.clear();
+  live.clear(); saveBook();
+}
 
 // 退出时记进日志的一行：退出码、信号、它最后说的几行错误
 export function exitLine(info = {}) {
@@ -72,7 +97,7 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
   if (!hooked) { hooked = true; process.once('exit', killAll); }
   if (child.pid) { live.set(String(child.pid), { cmd: command, at: Date.now() }); saveBook(); }
   const forget = () => { if (live.delete(String(child.pid))) saveBook(); };
-  let buf = '', err = '', gone = false, killed = false;
+  let buf = '', err = '', gone = false, killed = false, sides = [];
   const take = line => {
     line = line.trim();
     if (!line) return;
@@ -95,7 +120,8 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
   child.on('error', e => { forget(); if (gone) return; gone = true; onExit({ code: null, error: e.code === 'ENOENT' ? `找不到命令 ${command}` : e.message, stderr: err }); });
   // 它自己退了：它开的子进程（还在同一组里的）也收掉
   child.on('exit', (code, signal) => {
-    killGroup(child.pid, 'SIGKILL'); forget(); if (gone) return; gone = true;
+    killGroup(child.pid, 'SIGKILL'); killSides(sides, 'SIGKILL'); for (const g of sides) doomed.delete(g);
+    forget(); if (gone) return; gone = true;
     // 我们收掉的：Windows 上只能强停，报的是退出码 1、没有信号。照平台收掉记（SIGTERM），不当成出错进日志页
     onExit(killed && !signal ? { code: null, signal: 'SIGTERM', stderr: err } : { code, signal, stderr: err });
   });
@@ -107,11 +133,13 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
     kill: () => {
       if (gone) return;
       killed = true;
-      // 先关它的输入、请它退（整组），三秒还不退就硬收
+      // 先关它的输入、请它退（整组，连它正在跑的命令），三秒还不退就硬收
+      sides = sideGroups([child.pid]).get(Number(child.pid)) || [];
+      for (const g of sides) doomed.add(g);
       child.stdin.end();
-      const hard = setTimeout(() => { if (!gone) killGroup(child.pid, 'SIGKILL'); }, 3000);
+      const hard = setTimeout(() => { if (!gone) { killGroup(child.pid, 'SIGKILL'); killSides(sides, 'SIGKILL'); } }, 3000);
       hard.unref();
-      killGroup(child.pid, 'SIGTERM');
+      killGroup(child.pid, 'SIGTERM'); killSides(sides, 'SIGTERM');
     },
   };
 }
@@ -146,7 +174,7 @@ export function createRpc({ command, args, cwd, env, jsonrpc = true, onNotify = 
     },
     onExit: info => {
       // 起到一半就退出的：把它最后那句错误带上，不然页面只剩一句「退出了」，看不出是没登录还是别的
-      const why = info.error || (info.code && info.stderr?.trim().split('\n').pop()?.slice(0, 300)) || 'Agent 退出了';
+      const why = info.error || (info.code && exitWhy({ stderr: info.stderr })) || 'Agent 退出了';
       for (const p of pending.values()) p.reject(new Error(why));
       pending.clear();
       onExit(info);

@@ -2,13 +2,13 @@
 // 平台只管四件事：摸清事实（survey）、动手前留原样（keep / restore）、把活和规矩交给 Agent（round）、自己再核对一遍（bin/upgrade.mjs、bin/self-update.mjs finish）。
 // 怎么升写在新版自己带的 INSTALL.md「升级」里：从新版的提交里取出来给 Agent 看，老版本升上来也照最新的做法。
 // 都在 <home>/upgrade/：state.json 做到哪；survey.json 事实；guide.md 新版的说明；task.md 这一回的活；Agent 写 plan.md（方案）、progress.txt（正在做什么）、result.json（结果）；backup/ 改数据前拷的原件。
-import { copyFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { isolateLine } from '../lib/agent-isolate.mjs';
 import { runAgentCommand, tuneFlags } from '../lib/agent/agents.mjs';
-import { alive as aliveNow, startedAt as startedNow } from '../lib/os.mjs';
+import { alive as aliveNow, killTree, startedAt as startedNow } from '../lib/os.mjs';
 import { sameProc } from './proc-id.mjs';
 import { git } from './self-update.mjs';
 
@@ -170,11 +170,19 @@ ${after.map(x => `- ${x}`).join('\n')}`,
 }
 
 // 叫 Agent 做一轮，回它写的结果；没写结果的抛错（没登录、额度用完、跑崩了都在这里）
+// 上次管更新的进程被杀了、它起的 Agent 还活着：先收掉，不两个一起改代码
+export async function dropHand(home) {
+  const s = await readState(home);
+  if (s?.handPid && sameProc({ pid: s.handPid, at: s.handPidAt }, { alive: aliveNow, startedAt: startedNow })) killTree(s.handPid);
+}
 export async function round(hand, kind, opts, { runner = runAgentCommand, timeoutMs = 60 * 60e3, env = {} } = {}) {
+  await dropHand(opts.home);
   const { home } = opts, result = at(home, 'result.json'), task = at(home, 'task.md');
   await rm(result, { force: true });
   await writeFile(task, taskText(kind, opts));
-  const said = await runner(handCommand(hand), `读 ${task}，照里面写的一步步做完，最后一定要写 result.json。`, { cwd: workDir(home), timeoutMs, env }).then(out => ({ out }), e => ({ error: e }));
+  let noted = null;   // 记下 Agent 的进程号：管它的这个进程要是被杀了，下次重来前先收掉它，别两个一起改代码
+  const said = await runner(handCommand(hand), `读 ${task}，照里面写的一步步做完，最后一定要写 result.json。`, { cwd: workDir(home), timeoutMs, env, onStart: pid => { noted = setState(home, { handPid: pid, handPidAt: Date.now() }); } }).then(out => ({ out }), e => ({ error: e }));
+  await noted; await setState(home, { handPid: 0 });
   console.log(`—— ${HANDS[hand.id].name} ${kind} ——\n${String(said.out || said.error?.message || '').slice(-8000)}`);
   const got = await readJson(result, null);
   if (!['ok', 'ask', 'fail'].includes(got?.status)) throw said.error || new Error('Agent 停下了，没说做没做完');
@@ -188,8 +196,10 @@ export const LIVE = ['look', 'agent', 'wait', 'repair'];
 export async function upgradeView(home, { alive = aliveNow, startedAt = startedNow } = {}) {
   const s = await readState(home);
   if (!s) return null;
-  const text = f => readFile(at(home, f), 'utf8').catch(() => '');
+  // 重新点的「更新」：上一次留下的进度和方案不拿来当这次的（目录要等换代码的进程起来才换）；接着上次做的照看
+  const mine = async f => { const m = (await stat(at(home, f)).catch(() => null))?.mtimeMs; return !!m && m >= (s.since || 0) - 1000; };
+  const text = async f => (await mine(f) ? readFile(at(home, f), 'utf8').catch(() => '') : '');
   const active = LIVE.includes(s.phase) && (s.pid ? sameProc({ pid: s.pid, at: s.pidAt }, { alive, startedAt }) : Date.now() - s.at < 30e3);   // 刚点、进程还没报到的也算在做
-  return { active, phase: s.phase, by: HANDS[s.hand?.id]?.name || '', step: active && s.phase !== 'wait' ? (lines(await text('progress.txt')).at(-1) || '').slice(0, 120) : '', hasPlan: existsSync(at(home, 'plan.md')), summary: s.summary || '', stopped: LIVE.includes(s.phase) && !active, at: s.at, to: s.to || '' };
+  return { active, phase: s.phase, by: HANDS[s.hand?.id]?.name || '', step: active && s.phase !== 'wait' ? (lines(await text('progress.txt')).at(-1) || '').slice(0, 120) : '', hasPlan: await mine('plan.md'), summary: s.summary || '', stopped: LIVE.includes(s.phase) && !active, at: s.at, to: s.to || '' };
 }
 export const planText = home => readFile(at(home, 'plan.md'), 'utf8').catch(() => '');

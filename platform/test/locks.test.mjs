@@ -15,6 +15,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { busyInBackground, waitingOf } from '../core/waiting.mjs';
+import { until } from './_until.mjs';
 
 const HUMAN = fileURLToPath(new URL('../../skills/mac-computer-use/scripts/human', import.meta.url));
 
@@ -336,7 +337,7 @@ test('withLock：主服务重启后干活的那头重新占上；外层已经拿
   const fetchImpl = async (url, { body }) => { const b = JSON.parse(body), r = url.endsWith('/take') ? await locks.take({ ...b, wait: 0 }) : locks.give(b); return { ok: true, json: async () => r }; };
   await withLock('windows', '长任务', async () => {
     locks.close(); locks = fresh();   // 重启：内存里的锁没了
-    for (let i = 0; i < 200 && !locks.list().length; i++) await new Promise(r => setTimeout(r, 5));
+    await until(() => locks.list().length, '重启后重新占上');
     assert.equal(locks.list()[0]?.name, 'windows', '重新占上');
     assert.equal(await withLock('windows', '嵌套', async () => 'in', { fetchImpl, held: ['windows'] }), 'in');
   }, { fetchImpl, chat: 'a', beatMs: 5, held: [] });
@@ -393,12 +394,12 @@ test('主服务重启：谁占着照旧认（进程没了的放掉），排队�
     await locks.take({ name: 'chrome', chat: 'gone', pid: 12 });
     let ran = false;
     const waiter = withLock('windows', '排队的', async () => { ran = true; }, { fetchImpl, chat: 'b', pid: 13, held: [], say: () => {}, retryMs: 2 });
-    for (let i = 0; i < 200 && !locks.list()[0]?.queue.length; i++) await new Promise(r => setTimeout(r, 2));
+    await until(() => locks.list()[0]?.queue.length, '排上队');
     down = true; locks.close(); dead.add(12);
     locks = fresh();
     assert.deepEqual(locks.list().map(x => [x.name, x.holder.chat]), [['windows', 'a']]);
     down = false;
-    for (let i = 0; i < 200 && !locks.list()[0]?.queue.length; i++) await new Promise(r => setTimeout(r, 2));
+    await until(() => locks.list()[0]?.queue.length, '排上队');
     assert.equal(ran, false, '占着的还没放');
     locks.give({ name: 'windows', ticket: a.ticket });
     await waiter;
@@ -407,10 +408,9 @@ test('主服务重启：谁占着照旧认（进程没了的放掉），排队�
     // 按对话占手机的那种也一样
     const x = await locks.take({ name: 'adb:x', chat: 'a', pid: 11, hold: true });
     const phone = holdLock('adb:x', '排队的', { chat: 'b', pid: 13, wait: 20000, fetchImpl, retryMs: 2 });
-    for (let i = 0; i < 200 && !locks.list()[0]?.queue.length; i++) await new Promise(r => setTimeout(r, 2));
+    await until(() => locks.list()[0]?.queue.length, '排上队');
     down = true; missed = 0;
-    for (let i = 0; i < 200 && !missed; i++) await new Promise(r => setTimeout(r, 2));
-    assert.ok(missed, '排着队时问不到');
+    await until(() => missed, '排着队时问不到');
     down = false;
     locks.give({ name: 'adb:x', ticket: x.ticket });
     assert.equal((await phone)?.ok, true);

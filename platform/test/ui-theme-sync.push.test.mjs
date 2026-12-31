@@ -119,12 +119,12 @@ test('推送断着的时候别处改了皮肤、语言：重新连上后外壳�
     await paper('#ffffff'); await open();
     await set({ mode: 'dark' }); await open(); await paper('#16171c');
     const toned = () => page.evaluate(() => document.querySelector('#talks iframe').contentDocument.documentElement.dataset.mode);
-    await until('框里也是深色', async () => await toned() === 'dark');
+    await until(async () => await toned() === 'dark', '框里也是深色');
     await page.route('**/api/theme', r => r.fulfill({ status: 500, json: {} }));
     const failed = page.waitForResponse(r => r.url().endsWith('/api/theme'));
     await page.evaluate(() => { document.querySelector('#talks iframe').contentDocument.documentElement.dataset.mode = ''; });
     await open(); await failed;
-    await until('重新告诉了框', async () => !!await toned());
+    await until(async () => !!await toned(), '重新告诉了框');
     assert.equal(await toned(), 'dark');
     await page.unroute('**/api/theme');
     await set({ lang: 'en' }); await open();

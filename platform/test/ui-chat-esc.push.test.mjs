@@ -59,11 +59,12 @@ test('发送钮连点两下：第二下不打断刚发的这句；过一会儿�
   try {
     await page.goto(`${srv.base}/term/chat?id=x`);
     await page.waitForSelector('#go.stop, #go[aria-label="停止"]');
+    await page.evaluate(() => { let t = Date.now(); Date.now = () => t; window.passTime = ms => { t += ms; }; });   // 页面的钟由测试拨：机器再慢，两下也算连点
     await page.fill('#text', '说一句');
     await page.click('#go');
     await page.click('#go');
     // 过了连点的时间再点一次（拨快页面的钟，不干等）
-    await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 2000; });
+    await page.evaluate(() => window.passTime(2000));
     const stopped = page.waitForRequest(/agent\/stop/);
     await page.click('#go');
     await stopped;
@@ -88,12 +89,13 @@ test('手机上模型弹层点「确认」连点两下：落到发送钮的第�
     await page.waitForSelector('#text');
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', { source: window.parent, data: { catbox: 'tune', agent: 'claude', model: 'opus', effort: 'medium', tunes: {},
       models: [{ agent: 'claude', model: 'opus', name: 'Opus', group: 'Claude', efforts: ['medium'] }] } })));
+    await page.evaluate(() => { let t = Date.now(); Date.now = () => t; window.passTime = ms => { t += ms; }; });   // 页面的钟由测试拨：机器再慢，两下也算连点
     await page.fill('#text', '还没写完');
     await page.click('#mmodel');
     await page.click('#popback', { position: { x: 20, y: 20 } });
     await page.click('#go');
     assert.equal(sent.length, 0, '弹层刚关，这一下不发');
-    await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 2000; });
+    await page.evaluate(() => window.passTime(2000));
     const out = page.waitForRequest(/agent\/send/);
     await page.click('#go');
     await out;

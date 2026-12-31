@@ -6,21 +6,21 @@ import vm from 'node:vm';
 
 const code = await readFile(new URL('../web/sw.js', import.meta.url), 'utf8'), ORIGIN = 'https://box.test';
 // timers：给了就不真计时，由测试 tick(毫秒) 拨到那一刻
-async function worker(net, rows = new Map(), timers = null) {
+async function worker(net, rows = new Map(), timers = null, { onLine = true } = {}) {
   const on = {}, asked = [];
   const url = k => new URL(typeof k === 'string' ? k : k.url, ORIGIN).href;
   const read = [];
   const cache = { match: async k => { read.push(url(k)); return rows.get(url(k))?.clone(); }, put: async (k, r) => { const u = url(k); rows.delete(u); rows.set(u, r); }, delete: async k => rows.delete(url(k)), keys: async () => [...rows.keys()].map(u => ({ url: u })) };
-  const self = { location: { origin: ORIGIN }, navigator: { onLine: true }, addEventListener: (t, f) => (on[t] ||= []).push(f), skipWaiting() {}, clients: { claim: async () => {}, matchAll: async () => [] } };
+  const self = { location: { origin: ORIGIN }, navigator: { onLine }, addEventListener: (t, f) => (on[t] ||= []).push(f), skipWaiting() {}, clients: { claim: async () => {}, matchAll: async () => [] } };
   const fetch = async r => { const u = new URL(typeof r === 'string' ? r : r.url, ORIGIN); asked.push(u.pathname); const res = await net(u); if (!res) throw new TypeError('断了'); Object.defineProperty(res, 'type', { value: 'basic' }); const clone = res.clone.bind(res); res.clone = () => { const c = clone(); Object.defineProperty(c, 'type', { value: 'basic' }); return c; }; return res; };
   vm.runInNewContext(code, { self, caches: { open: async () => cache, match: cache.match }, fetch, URL, Response, Headers, AbortSignal, setTimeout: (f, ms) => (timers ? timers.push({ f, ms }) : setTimeout(f, ms).unref()), clearTimeout, console, Promise, Date });
   const fire = async (type, e) => { const wait = []; for (const f of on[type]) f({ ...e, waitUntil: p => wait.push(p), ports: [] }); await Promise.all(wait); };
-  const get = async (p, dest = '', mode = 'cors', after = true) => {
+  const get = async (p, dest = '', mode = 'cors', after = true, heads = {}) => {
     let out; const wait = [];
-    for (const f of on.fetch) f({ request: { url: ORIGIN + p, method: 'GET', mode, destination: dest, headers: new Headers() }, respondWith: r => { out = r; }, waitUntil: x => wait.push(x) });
+    for (const f of on.fetch) f({ request: { url: ORIGIN + p, method: 'GET', mode, destination: dest, headers: new Headers(heads) }, respondWith: r => { out = r; }, waitUntil: x => wait.push(x) });
     const res = out ? await out : null; if (after) await Promise.all(wait); return res;
   };
-  return { rows, asked, read, get, cache, stamp: c => fire('message', { data: { catbox: 'stamp', code: c } }), keep: urls => fire('message', { data: { catbox: 'keep', urls } }), activate: () => fire('activate', {}) };
+  return { rows, asked, read, get, cache, stamp: c => fire('message', { data: { catbox: 'stamp', code: c } }), keep: urls => fire('message', { data: { catbox: 'keep', urls } }), activate: () => fire('activate', {}), offline: off => fire('message', { data: { catbox: 'net', off } }) };
 }
 // 到下一毫秒：分得出谁先去要的
 const nextMs = async () => { for (const t = Date.now(); Date.now() === t;) await new Promise(r => setImmediate(r)); };
@@ -33,6 +33,30 @@ test('模板服务的脚本没变不再问；现拼的（X-Catbox-Live）每次�
   for (const want of ['v1', 'v2']) assert.equal(await (await w.get('/svc/99/live.js')).text(), want);
   await w.get('/svc/99/a.js'); await w.get('/svc/99/a.js');
   assert.equal(w.asked.filter(p => p === '/svc/99/a.js').length, 1);
+});
+
+test('/i18n.js 平时不带 ?t= 走缓存一趟不跑；切换语言带 ?t= 立刻刷新缓存并供后续与离线使用', async () => {
+  let lang = 'zh', up = true;
+  const w = await worker(u => (!up ? null : u.pathname === '/i18n.js' ? js(`window.CATBOX_LANG=${JSON.stringify(lang)};`) : js('静态')));
+  await w.stamp({ shell: 's', chat: 'c' });
+  assert.match(await (await w.get('/i18n.js')).text(), /"zh"/);
+  lang = 'en';
+  const before = w.asked.filter(p => p === '/i18n.js').length;
+  assert.match(await (await w.get('/i18n.js')).text(), /"zh"/, '没带 ?t= 且代码没变时一趟不跑');
+  assert.equal(w.asked.filter(p => p === '/i18n.js').length, before);
+  assert.match(await (await w.get('/i18n.js?t=1')).text(), /"en"/, '切换语言带 ?t= 立刻拉取最新');
+  assert.match(await (await w.get('/i18n.js')).text(), /"en"/, '刷新缓存后无参访问即得新语言');
+  up = false;
+  assert.match(await (await w.get('/i18n.js')).text(), /"en"/, '离线时照样拿最新存下的 /i18n.js');
+});
+
+test('navigator.onLine 卡在 false 但真实网络可达时，不锁死在旧缓存（Issue #31）', async () => {
+  let n = 0;
+  const w = await worker(u => (u.pathname === '/api/demo' ? new Response(`v${++n}`, { headers: { 'Content-Type': 'text/plain' } }) : js('静态')));
+  assert.equal(await (await w.get('/api/demo')).text(), 'v1');
+  // 模拟安卓 WebView 切网后 self.navigator.onLine 持续假阴性，但服务端实际可达
+  const w2 = await worker(u => (u.pathname === '/api/demo' ? new Response(`v${++n}`, { headers: { 'Content-Type': 'text/plain' } }) : js('静态')), w.rows, null, { onLine: false });
+  assert.equal(await (await w2.get('/api/demo')).text(), 'v2');
 });
 
 test('对话整段记录不进缓存，以前存下的清掉；对话没了，它在 /term/api/ 下存的也清', async () => {
@@ -238,9 +262,26 @@ test('接口过了十二秒没回、电脑还在：接着等新的；只是这�
   await flush(); await tick(12000);
   assert.equal(slow.text, '');
   go(); await flush();
-  assert.equal(slow.text, 'v2');
+  assert.match(slow.text, /^v[23]$/, '等到的是新的（等满十二秒会另发一次，谁先回用谁的）');
   at.api = 'cut';
   await assert.rejects(w.get('/api/x'), /断了/, '电脑在、接口没读到：照实说，不给旧的');
+});
+
+test('接口那条连接断了、等不来回音（手机睡醒、换了网）：电脑还在就另发一次；存没存过都一样，只多发一次', async () => {
+  for (const kept of [true, false]) {
+    const { w, at, tick } = await dial();
+    if (kept) await w.get('/api/x');
+    at.api = 'hang';
+    const stuck = got(w.get('/api/x', '', 'cors', false));
+    await flush();
+    at.api = 'fast';   // 新开的连接是好的，挂住的那次一直不回
+    const n = w.asked.filter(p => p === '/api/x').length;
+    await tick(11999);
+    assert.equal(stuck.text, '', '没到十二秒不另发');
+    await tick(12000);
+    assert.equal(stuck.text, kept ? 'v2' : 'v1', kept ? '存过的' : '没存过的');
+    assert.equal(w.asked.filter(p => p === '/api/x').length, n + 1);
+  }
 });
 
 test('电脑真连不上：连接被拒的马上给存货；一直没回音的，页面等到四秒，后面的接口不再等；电脑回来马上是新的', async () => {
@@ -257,4 +298,42 @@ test('电脑真连不上：连接被拒的马上给存货；一直没回音的�
   assert.equal(page.text, 'v3', '电脑也没回音：四秒就给存着的页');
   const api = got(w.get('/api/x', '', 'cors', false)); await flush();   // 后台那次还挂着，不等它
   assert.equal(api.text, 'v2', '已经问出连不上：接口不用再等');
+});
+
+test('电脑一直没回音：外壳刚打开时，左栏清单一问出来不在就给存着的（带 kept 记号），不等满十二秒——外壳只等十五秒；电脑在的照样等新的', async () => {
+  const timers = []; let hang = false, ping = 'ok', letGo;
+  const tree = v => new Response(JSON.stringify({ v, nodes: [{ id: 'catbox', dir: '/c' }] }), { headers: { 'Content-Type': 'application/json' } });
+  const w = await worker(async u => (u.pathname === '/api/ping' ? (ping === 'ok' ? new Response('{}') : null) : hang ? new Promise(r => { letGo = () => r(tree(2)); }) : tree(1)), new Map(), timers);
+  const tick = async ms => { for (const t of timers.splice(0)) if (t.ms <= ms) t.f(); else timers.push(t); for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+  await w.get('/api/tree'); timers.length = 0;
+  hang = true;
+  let out = null; void w.get('/api/tree', '', 'cors', false).then(async r => { out = await r.json(); });
+  await tick(0); await tick(1000);
+  assert.equal(out, null, '电脑有回音：接着等新的');
+  letGo(); await tick(0);
+  assert.deepEqual([out.v, out.kept], [2, undefined]);
+  timers.length = 0; ping = 'cut'; out = null; const first = { 'X-Catbox-First': '1' };
+  void w.get('/api/tree', '', 'cors', false, first).then(async r => { out = await r.json(); });
+  await tick(0); await tick(1000);
+  assert.deepEqual([out?.v, out?.kept], [2, true], '没回音：当场给存着的');
+  // 外壳手上已经有清单的：网慢（心跳也慢）时等新的，不塞旧的给它
+  ping = 'ok'; hang = false; await w.get('/api/tree'); hang = true; timers.length = 0; ping = 'cut'; out = null;
+  void w.get('/api/tree', '', 'cors', false).then(async r => { out = await r.json(); });
+  await tick(0); await tick(1000); assert.equal(out, null, '还等着');
+  letGo(); await tick(0); assert.deepEqual([out?.v, out?.kept], [2, undefined], '等到的是新的');
+});
+
+test('接口短时间里连着变：不一直写，但最后一次改动留得住——到点补存，马上断网也拿得到', async () => {
+  let n = 0, up = true; const timers = [];
+  const w = await worker(u => (up ? new Response(JSON.stringify({ model: `m${++n}` }), { headers: { 'Content-Type': 'application/json' } }) : null), new Map(), timers);
+  const ask = async () => (await (await w.get('/api/chat/model?id=a')).json()).model;
+  const kept = async () => { const r = [...w.rows].find(([k]) => k.includes('/api/chat/model')); return JSON.parse(await r[1].clone().text()).model; };
+  await ask(); await nextMs(); await ask(); await nextMs(); await ask();
+  assert.equal(await kept(), 'm1', '短时间里只写一次');
+  for (const t of timers.splice(0).filter(t => t.ms > 0 && t.ms <= 5000)) t.f();
+  for (let i = 0; i < 1000 && await kept() !== 'm3'; i++) await new Promise(r => setImmediate(r));
+  assert.equal(await kept(), 'm3', '到点补存的是最新那份');
+  await nextMs(); await ask();
+  up = false; await w.offline(true);
+  assert.equal(await ask(), 'm4', '还没到点就断网：给的也是最新那份');
 });

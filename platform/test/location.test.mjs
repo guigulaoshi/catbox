@@ -209,18 +209,10 @@ test('HTTP /api/location 与 chats.notes() 注入及 X-Catbox 校验', async t =
 
 test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入（含无痕子对话）', async t => {
   const home = tmpDir('loc-tree');
-  const realTpls = path.join(repoRoot, 'templates');
-  const hasRealTpls = existsSync(path.join(realTpls, 'life', 'template.json')) && existsSync(path.join(realTpls, 'trip-planner', 'template.json'));
-  let templatesDir = realTpls;
-  if (hasRealTpls) {
-  } else {
-    templatesDir = path.join(home.dir, 'templates');
-    mkdirSync(path.join(templatesDir, 'life'), { recursive: true });
-    mkdirSync(path.join(templatesDir, 'trip-planner'), { recursive: true });
-    mkdirSync(path.join(templatesDir, 'dev'), { recursive: true });
-    writeFileSync(path.join(templatesDir, 'life', 'template.json'), JSON.stringify({ name: '生活', tabs: [] }));
-    writeFileSync(path.join(templatesDir, 'trip-planner', 'template.json'), JSON.stringify({ name: '旅游', tabs: [] }));
-    writeFileSync(path.join(templatesDir, 'dev', 'template.json'), JSON.stringify({ name: '开发', tabs: [] }));
+  const templatesDir = path.join(home.dir, 'templates');
+  for (const [id, cfg] of Object.entries({ life: { name: '生活' }, 'trip-planner': { name: '旅游' }, quiet: { name: '不带定位的模板', location: false } })) {
+    mkdirSync(path.join(templatesDir, id), { recursive: true });
+    writeFileSync(path.join(templatesDir, id, 'template.json'), JSON.stringify({ ...cfg, tabs: [] }));
   }
 
   const box = createCatbox({ home: home.dir, dataDir: home.dir, templatesDir, agentOptions: { models: async () => ({}), has: () => true } });
@@ -254,6 +246,8 @@ test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入
   const tripSubId = await box.tree.add({ parent: tripId, name: '京都行程' });
   const plainId = await box.tree.add({ name: '工作开发' });
   const plainOnId = await box.tree.add({ name: '手动开启定位' });
+  const offKidId = await box.tree.add({ parent: lifeOffId, name: '跟着上级不定位' });
+  const quietId = await box.tree.add({ name: '照模板不定位', template: 'quiet' });
 
   // 通过 .catbox/chat.json 单独覆写 true / false
   const lifeOffNode = await box.tree.find(lifeOffId);
@@ -286,6 +280,8 @@ test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入
   assert.equal(byId.get(tripId).location, true);
   assert.equal(byId.get(tripSubId).location, true);
   assert.equal(byId.get(plainOnId).location, true);
+  assert.equal(byId.get(offKidId).location, false, '自己没写的跟上级');
+  assert.equal(byId.get(quietId).location, false, '自己没写的照模板');
 
   // chats.notes()：默认每段对话都注入位置说明与摘要
   for (const id of ['catbox', plainId, lifeId, lifeSubId, lifeHiddenId, tripId, tripSubId, plainOnId]) {
@@ -295,7 +291,7 @@ test('按模板与对话树继承/覆写 location 及 chats.notes() 按需注入
   }
 
   // chats.notes()：写了 location: false 的对话不注入
-  for (const id of [lifeOffId]) {
+  for (const id of [lifeOffId, offKidId, quietId]) {
     const text = await box.chats.notes(id);
     assert.ok(!text.includes('GET ${CATBOX_API:-http://127.0.0.1:4500}/api/location'), `${id} 不应注入位置接口说明`);
     assert.ok(!text.includes('1600 Amphitheatre Pkwy'), `${id} 不应注入位置摘要`);

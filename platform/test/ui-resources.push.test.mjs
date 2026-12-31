@@ -1,4 +1,4 @@
-// 「开发 › 资源」：独享的资源写谁在用、在干什么、谁在排队，对话名点了能跳；强制放开后轮到排队的；共用服务从「后台」挪到这里
+// 「开发 › 资源」：独享的资源写谁在用、在干什么、谁在排队，对话名点了能跳；强制放开后轮到排队的；共用服务不在「进行中」
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -12,7 +12,7 @@ const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
 test.after(() => browser?.close());
 
-test('资源页：谁在用、谁在等、强制放开，共用服务在这页不在后台', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+test('资源页：谁在用、谁在等、强制放开，共用服务在这页不在「进行中」', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-res-'));
   const home = path.join(top, 'home');
   await mkdir(path.join(home, 'release'), { recursive: true });
@@ -48,6 +48,6 @@ test('资源页：谁在用、谁在等、强制放开，共用服务在这页�
     await page.waitForFunction(() => document.querySelector('#subtabs [data-tab="tests"]').getAttribute('aria-selected') === 'true' && !document.querySelector('#body .cb-loading'));
     await page.click('#subtabs [data-tab="procs"]');
     await page.waitForFunction(() => !document.querySelector('#body .cb-loading') && !document.querySelector('#body .resshared'));
-    assert.deepEqual(await page.locator('#body .svc .what b').allTextContents().then(t => t.filter(x => ['主服务', '对话服务'].includes(x))), [], '后台不再列服务');
+    assert.deepEqual(await page.locator('#body .svc .what b').allTextContents().then(t => t.filter(x => ['主服务', '对话服务'].includes(x))), [], '「进行中」不列服务');
   } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

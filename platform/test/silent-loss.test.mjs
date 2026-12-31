@@ -17,6 +17,7 @@ import { createSchedules } from '../core/schedules.mjs';
 import { createDev } from '../core/dev.mjs';
 import { shellArgv } from '../lib/os.mjs';
 import { fakeCommand } from './_fake.mjs';
+import { until } from './_until.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const temp = async t => { const d = await mkdtemp(path.join(tmpdir(), 'silent-')); t.after(() => rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })); return d; };
@@ -100,7 +101,7 @@ test('附件：写不进去回一句话、服务还在；传到一半断了不�
     }
     const seen = await readdir(up);
     await post(400, 40);
-    while ((await readdir(up)).length > seen.length) await alive();
+    await until(async () => (await alive(), (await readdir(up)).length <= seen.length), '传一半断掉的文件收掉');
     assert.equal((await post(2))[0], 200);
     await term.close();
     term = await boot();
@@ -188,14 +189,17 @@ test('定时：退出码文件是空的不算成功；对话还在打开时不�
   await mkdir(n.dir);
   const gate = Promise.withResolvers(), home = path.join(dir, 'home');
   const chat = { ensure: async () => { await gate.promise; return { ok: true, kind: 'chat' }; }, term: async what => (what === 'agent/send' ? { ok: true, json: async () => ({}) } : { ok: false, status: 404, json: async () => ({}) }) };
-  const s = createSchedules({ home, tree, chat, shell: shellArgv({ login: false }), notify: () => {} });
+  let later = 0;
+  const s = createSchedules({ home, tree, chat, shell: shellArgv({ login: false }), notify: () => {}, now: () => Date.now() + later });
   const state = async key => JSON.parse(await readFile(path.join(home, 'schedules', 'state.json'), 'utf8'))[key];
   await s.save('life', { name: 'say', when: '0 4 * * *', prompt: '看看' });
   const going = s.start('life', 'say');
-  while (!(await state('life/say').catch(() => null))?.run) await new Promise(r => setTimeout(r, 20));
+  await until(async () => (await state('life/say').catch(() => null))?.run, '这一轮记上了');
   assert.deepEqual(await s.check(), []);
   gate.resolve(); await going;
-  assert.equal((await s.check()).length, 1, '发进去以后照常收');
+  assert.deepEqual(await s.check(), [], '对话刚没了（对话服务在重启）：先等一会儿');
+  later = 4 * 60e3;
+  assert.equal((await s.check()).length, 1, '一直没回来：照常收');
 
   const flag = path.join(dir, 'go');
   await s.save('life', { name: 'cmd', when: '0 4 * * *', command: `until [ -e "${flag.replace(/\\/g, '/')}" ]; do sleep 0.05; done; exit 3` });
@@ -204,7 +208,7 @@ test('定时：退出码文件是空的不算成功；对话还在打开时不�
   await writeFile(path.join(home, 'schedules', 'life', 'cmd', `${run.log}.code`), '');
   assert.deepEqual(await s.check(), [], '空的退出码：还在跑');
   await writeFile(flag, '');
-  while (!(await s.check()).length) await new Promise(r => setTimeout(r, 20));
+  await until(async () => (await s.check()).length, '命令跑完收进记录');
   assert.equal((await state('life/cmd')).history[0].ok, false);
 });
 
@@ -212,14 +216,13 @@ test('换配置在等后台时：用户排着的话先送，不跟着等', async
   const said = [];
   let emit;
   const s = createSession({ id: 'p', agent: 'claude', log: () => {}, bgBusy: async () => true, holdMs: 3600e3, drivers: { claude: (_o, e) => { emit = e; return { kind: 'acp', id: () => 'n', async start() {}, async history() { return []; }, send: x => { said.push(x); e({ t: 'turn', phase: 'run' }); }, interrupt() {}, close() {} }; } } });
-  const until = async f => { while (!f()) await new Promise(r => setImmediate(r)); };
   await s.start?.();
   s.send('第一句');
-  await until(() => said.length === 1);
+  await until(() => said.length === 1, '第一句送出');
   s.send('第二句');
   s.reload?.('技能变了');
   emit({ t: 'turn', phase: 'done' });
-  await until(() => said.length === 2);
+  await until(() => said.length === 2, '排着的那句送出');
   assert.match(said[1], /第二句/);
   s.close?.();
 });

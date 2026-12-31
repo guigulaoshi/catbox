@@ -8,21 +8,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { openBrowser } from './_browser.mjs';
+import { repoRoot, templatePages, tplFiles } from './_templates.mjs';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const tplRoot = path.join(repoRoot, 'templates');
 const noTemplates = !existsSync(path.join(tplRoot, 'media')) && '独立导出的 platform 仓库不含 templates/';
 
 const browser = noTemplates ? null : await openBrowser();
 const ui = { skip: noTemplates || (browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）') };
 test.after(() => browser?.close());
-
-// 源码里的页面和脚本（构建产物、第三方库、测试不算）
-const tplFiles = () => execFileSync('git', ['ls-files', '-z', '-co', '--exclude-standard', '--', 'templates'], { cwd: repoRoot, encoding: 'utf8' }).split('\0')
-  .filter(f => /\.(html|css|js|ts|tsx|mjs)$/.test(f) && !/\/(dist|vendor|test|node_modules)\//.test(f) && existsSync(path.join(repoRoot, f)));
 
 // 不在手机 CatBox 的右栏里全屏看的页面
 const EXEMPT = {
@@ -42,42 +38,8 @@ const EXEMPT = {
 };
 const exempt = f => Object.keys(EXEMPT).some(x => f.startsWith(x));
 
-// 每一页（.html，和脚本里拼出来的整页）连同它引的脚本、样式
-function pagesWithParts() {
-  const files = tplFiles(), read = f => readFileSync(path.join(repoRoot, f), 'utf8');
-  const find = (from, ref) => {
-    const clean = ref.replace(/[?#].*$/, ''), near = path.posix.join(path.posix.dirname(from), clean.replace(/^\//, ''));
-    for (const ext of ['', '.ts', '.tsx', '.js']) if (files.includes(near + ext)) return near + ext;
-    // 服务里另起了网址的：按文件名先在自己的模板里找，再到别的模板里找
-    const same = files.filter(f => path.posix.basename(f) === path.posix.basename(clean)), own = from.split('/').slice(0, 2).join('/') + '/';
-    // 跨模板的网址（剪辑页的 /lang.js）是自媒体服务发的
-    return same.find(f => f.startsWith(own)) || (clean.startsWith('/') ? same.find(f => f.startsWith('templates/media/')) || same[0] : '');
-  };
-  const gather = (file, text) => {
-    const parts = new Map([[file, text]]);
-    for (const [f, src] of parts) {
-      const refs = f === file ? [...src.matchAll(/<script[^>]*\ssrc="([^"]+)"/g), ...src.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)] : [...src.matchAll(/(?:\bfrom|^\s*import)\s*['"](\.[^'"]+)['"]/gm)];
-      for (const [, ref] of refs) { const hit = find(f, ref); if (hit && !parts.has(hit)) parts.set(hit, read(hit)); }
-    }
-    return [...parts.values()].join('\n');
-  };
-  const out = [];
-  for (const f of files) {
-    if (f.endsWith('.html')) out.push({ page: f, text: gather(f, read(f)) });
-    if (!f.endsWith('.mjs')) continue;
-    // 脚本里拼的整页：写了 viewport 的才是给手机看的；页面里 ${常量} 引的脚本在同一个文件里
-    const src = read(f);
-    for (const [html] of src.matchAll(/<!doctype html>(?:(?!<!doctype html>)[\s\S])*?<\/html>/gi)) {
-      if (!/<meta name="viewport"/.test(html)) continue;
-      const consts = [...html.matchAll(/\$\{([A-Z_]+)\}/g)].map(([, name]) => src.match(new RegExp(`^const ${name} = .*$`, 'm'))?.[0] || '');
-      out.push({ page: f, text: [gather(f, html), ...consts].join('\n') });
-    }
-  }
-  return out;
-}
-
 test('每个模板页都收外壳发的 { catbox: \'safe\' }，样式按 --safe-top 让开', { skip: noTemplates }, () => {
-  const pages = pagesWithParts(), bad = [];
+  const pages = templatePages(), bad = [];
   assert.deepEqual(Object.keys(EXEMPT).filter(x => !pages.some(p => p.page.startsWith(x))), [], '白名单里的已经没有了，去掉');
   assert.ok(pages.some(p => p.page.endsWith('/edit-cut.mjs')), '脚本里拼的手机页没查到');
   for (const { page, text } of pages) {
@@ -96,20 +58,10 @@ test('模板页的样式不单写 env(safe-area-inset-*)：iframe 里恒为 0，
   assert.deepEqual(bad, []);
 });
 
-test('模板页不硬编码轮询 4500/api/theme：语言与深浅色由外壳通过 ?lang= 和 postMessage 下发', { skip: noTemplates }, () => {
+test('模板页弹浮层的都报给外壳，让返回键先关它', { skip: noTemplates }, () => {
   const bad = [];
-  for (const f of tplFiles()) readFileSync(path.join(repoRoot, f), 'utf8').split('\n').forEach((line, i) => {
-    if (/^\s*(\/\/|\*)/.test(line)) return;
-    if (/4500\/api\/theme/.test(line)) bad.push(`${f}:${i + 1}`);
-  });
-  assert.deepEqual(bad, []);
-});
-
-test('每个模板页都收外壳换语言发的 { catbox: \'lang\' }，弹浮层的都报给外壳让返回键先关它', { skip: noTemplates }, () => {
-  const bad = [];
-  for (const { page, text } of pagesWithParts()) {
+  for (const { page, text } of templatePages()) {
     if (exempt(page)) continue;
-    if (!/catbox\s*(===|\?\.)\s*['"]lang['"]|catbox\s*===\s*['"]lang['"]/.test(text)) bad.push(`${page} 没收 { catbox: 'lang' }`);
     if (/\.showModal\(|showPopover\(|popovertarget=|aria-modal="true"/.test(text) && !/catbox:\s*['"]overlay['"]/.test(text)) bad.push(`${page} 有浮层但没报 { catbox: 'overlay' }`);
   }
   assert.deepEqual(bad, []);

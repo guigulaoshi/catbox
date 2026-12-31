@@ -147,18 +147,18 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
       window.open = u => { window.__popups.push({ open: u }); };
     });
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=catbox&lang=zh`);
-    await page.waitForSelector('#readme .gh-title', { timeout: 5000 });
+    await page.waitForSelector('#readme .gh-title');
     assert.equal(await page.isVisible('#head'), false, '有 README 时隐藏精简模板头');
     assert.match(await page.textContent('#readme .gh-title'), /猫窝 CatBox/);
     // 配图是标题出来后才下的：等它们下完再看，下不来（坏图）就超时
-    const catboxImgsOk = await page.waitForFunction(() => { const imgs = [...document.querySelectorAll('#readme img')]; return imgs.length >= 2 && imgs.every(i => i.complete && i.naturalWidth > 0); }, null, { timeout: 5000 }).then(() => true, () => false);
+    const catboxImgsOk = await page.waitForFunction(() => { const imgs = [...document.querySelectorAll('#readme img')]; return imgs.length >= 2 && imgs.every(i => i.complete && i.naturalWidth > 0); }).then(() => true, () => false);
     assert.equal(catboxImgsOk, true, '猫窝 README 配图全部加载成功');
     assert.match(await page.textContent('#tabs'), /设置、待办、任务、Token、开发、文档/, '猫窝简介的页面卡片列出「设置」');
 
     // 自媒体（oss/root/README.zh.md）：深色皮肤切换配图、点 English 切英文、点相对链接弹文件预览
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=media&lang=zh`);
-    await page.waitForSelector('#readme img.gh-shot', { timeout: 5000 });
+    await page.waitForSelector('#readme img.gh-shot');
     const darkSrc = await page.getAttribute('#readme img.gh-shot', 'src');
     assert.match(darkSrc || '', /shot-dark\.png/, '深色模式自动切换到 dark 配图');
 
@@ -167,34 +167,34 @@ test('简介展示 GitHub 同款 README：猫窝与带 oss/root 或根目录 REA
     assert.match(opened, /tabs\/file\/index\.html\?path=.*INSTALL\.zh\.md/);
 
     await page.click('#readme a:has-text("English")');
-    await page.waitForFunction(() => /English intro/.test(document.querySelector('#readme')?.textContent || ''), { timeout: 5000 });
+    await page.waitForFunction(() => /English intro/.test(document.querySelector('#readme')?.textContent || ''));
     await page.waitForFunction(() => {
       const top = document.querySelector('#readme #md-get-started')?.getBoundingClientRect().top;
       return top != null && top >= -2 && top < 200;
-    }, null, { timeout: 3000 });
+    });
 
     // 旅游（根目录 README.zh.md）
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=trip&lang=zh`);
-    await page.waitForSelector('#readme .gh-title', { timeout: 5000 });
+    await page.waitForSelector('#readme .gh-title');
     assert.match(await page.textContent('#readme .gh-title'), /旅游猫 TravelCat/);
     // 目录锚点（#使用方法）滚到那个标题；mailto 交给浏览器，不当文件去开
     await page.click('#readme a:has-text("跳到用法")');
-    const headTop = await page.waitForFunction(() => { const h = document.getElementById('md-使用方法'); const t = h?.getBoundingClientRect().top; return t != null && t >= -2 && t < 200 ? t : null; }, null, { timeout: 3000 }).then(() => true, () => false);
+    const headTop = await page.waitForFunction(() => { const h = document.getElementById('md-使用方法'); const t = h?.getBoundingClientRect().top; return t != null && t >= -2 && t < 200 ? t : null; }).then(() => true, () => false);
     assert.equal(headTop, true, '点目录滚到了「使用方法」');
     await page.click('#readme a:has-text("写信")');
     assert.equal(await page.evaluate(() => window.__popups.at(-1)?.open || ''), 'mailto:someone@example.com');
 
     // 手动编辑 README 并保存：修改内容写回临时模板目录并重新渲染
     await page.click('#readme-edit-btn');
-    await page.waitForSelector('#readme-ta', { state: 'visible', timeout: 3000 });
+    await page.waitForSelector('#readme-ta', { state: 'visible' });
     await page.fill('#readme-ta', '<h1><img src="docs/images/logo.png" width="48" align="center" alt=""> 旅游猫 TravelCat</h1>\n\n手动改过的行程说明。\n');
     await page.click('#readme-save');
-    await page.waitForFunction(() => /手动改过的行程说明/.test(document.querySelector('#readme')?.textContent || ''), null, { timeout: 5000 });
+    await page.waitForFunction(() => /手动改过的行程说明/.test(document.querySelector('#readme')?.textContent || ''));
     assert.match(await readFile(path.join(tripTpl, 'README.zh.md'), 'utf8'), /手动改过的行程说明/);
 
     // 无 README 的模板仍显示精简模板头，且普通对话简介页面卡片不列「设置」
     await page.goto(`${base}/raw/catbox/tabs/context/index.html?id=plain&lang=zh`);
-    await page.waitForSelector('#head .about-name', { timeout: 5000 });
+    await page.waitForSelector('#head .about-name');
     assert.equal(await page.isVisible('#readme'), false);
     assert.equal(await page.isVisible('#head'), true);
     const plainTabsText = await page.textContent('#tabs');

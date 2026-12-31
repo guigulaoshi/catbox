@@ -69,7 +69,7 @@ test('外壳：左栏里有无痕对话，以前按它的编号存下的话、�
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.lastTpl'))['']), 'blank');
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.seenDone')).aa), 456);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.closed'))), ['aa']);
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox-sched-fold')).aa), 1);
+    assert.equal(await page.evaluate(() => localStorage.getItem('catbox-sched-fold')), null, '不再用的键整个清掉');
   } finally { await page.close(); await b.close(); }
 });
 
@@ -135,6 +135,28 @@ test('外壳：已消失的对话编号在启动定时清理时彻底清除所�
     await page.waitForSelector('.node[data-id="aa"]');
     assert.deepEqual(await page.evaluate(`(${traces})('zzgone')`), []);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox.lastTpl'))['']), 'blank');
+  } finally { await page.close(); await b.close(); }
+});
+
+test('外壳：左栏清单里已经没有的对话，这台设备上存的草稿、离线记录、模型选择清掉，还在的和别的键不动', ui, async () => {
+  const b = await shellBox([{ id: 'trip', name: '旅行' }]), page = await browser.newPage({ viewport: { width: 1100, height: 700 } });
+  try {
+    await page.goto(`${b.base}/raw/catbox/tabs/trash/index.html`);
+    await page.evaluate(() => {
+      for (const id of ['trip', 'catbox', 'gone', 'trip.gone']) {
+        localStorage.setItem(`catbox-draft:${id}`, JSON.stringify({ text: `${id} 的草稿` }));
+        localStorage.setItem(`catbox-said:${id}`, JSON.stringify([`${id} 发过的`]));
+        localStorage.setItem(`catbox-items:${id}`, '[]');
+        localStorage.setItem(`catbox.tune.${id}`, '{}');
+      }
+      localStorage.setItem('catbox-other', 'x');
+    });
+    await page.goto(`${b.base}/`);
+    await page.waitForSelector('.node[data-id="trip"]');
+    await page.waitForFunction(() => !localStorage.getItem('catbox-draft:gone'));
+    const left = await page.evaluate(() => Object.keys(localStorage).filter(k => /^catbox(-draft:|-said:|-items:|\.tune\.)/.test(k)).sort());
+    assert.deepEqual(left, ['catbox-draft:catbox', 'catbox-draft:trip', 'catbox-items:catbox', 'catbox-items:trip', 'catbox-said:catbox', 'catbox-said:trip', 'catbox.tune.catbox', 'catbox.tune.trip']);
+    assert.equal(await page.evaluate(() => localStorage.getItem('catbox-other')), 'x', '别的不动');
   } finally { await page.close(); await b.close(); }
 });
 

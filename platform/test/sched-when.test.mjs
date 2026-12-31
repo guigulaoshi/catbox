@@ -6,18 +6,21 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openBrowser } from './_browser.mjs';
-import { atText, kindOf, summarizeSched, whenText } from '../tabs/dev/sched.js';
+import { until } from './_until.mjs';
+import { atText, kindOf, summarizeSched, untilText, whenText } from '../tabs/dev/sched.js';
 import { createSchedules, nextAfter, parseWhen } from '../core/schedules.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CASES = [
-  ['nightly', '每天半夜（顺序）', 'Nightly (queued)'],
+  ['nightly', '每晚 03:00（顺序）', 'Nightly at 03:00 (queued)'],
+  ['thrice-daily', '每天 05:00、11:00、16:00（顺序）', 'Daily at 05:00, 11:00, 16:00 (queued)'],
   ['0 9 * * *', '每天 09:00', 'Daily at 09:00'],
   ['30 8 * * 1-5', '工作日 08:30', 'Weekdays at 08:30'],
   ['0 10 * * 0,6', '周末 10:00', 'Weekends at 10:00'],
   ['0 9 * * 5,1,3', '每周一、周三、周五 09:00', 'Monday, Wednesday, Friday at 09:00'],
   ['0 20 * * 0,2', '每周二、周日 20:00', 'Tuesday, Sunday at 20:00'],
   ['15 7 1 * *', '每月 1 日 07:15', 'Monthly on day 1 at 07:15'],
+  ['0 4 1 1 *', '每年1月1日 04:00', 'Yearly on 1/1 at 04:00'],
 ];
 
 const browser = await openBrowser();
@@ -34,29 +37,23 @@ test('定时时间写成话：工作日、周末、一周几天、每月几号',
   assert.equal(atText(new Date(2025, 11, 31, 23, 59).getTime(), now2026), '2025年12月31日 23:59');
 });
 
-test('定时任务计数一致性：待撤销删除条目不计入顶部总计数与分组计数', () => {
+test('定时任务：刚删、还能撤销的那行留在原处；正看着的这段的排前面', () => {
   const t1 = { owner: 'plan.trip', id: 's1', name: '核对机票' };
   const t2 = { owner: 'plan.trip', id: 's2', name: '核对酒店' };
   const t3 = { owner: 'catbox', id: 's3', name: '每日巡检' };
   // 删除唯一一条定时任务后进入撤销态
   const goneOnly = new Map([['plan.trip/s1', { t: t1, at: 0 }]]);
   const sOnly = summarizeSched([], goneOnly, { id: 'catbox' });
-  assert.equal(sOnly.activeCount, 0, '顶部总计数排除待撤销条目');
-  assert.equal(sOnly.groupCounts.get('plan'), 0, '子分组计数排除待撤销条目');
   assert.equal(sOnly.tasks.length, 1);
   assert.equal(sOnly.tasks[0].gone, true);
 
-  // 多条任务删一条进入撤销态：顶部总计数等于各分组有效计数之和
   const goneOne = new Map([['plan.trip/s1', { t: t1, at: 0 }]]);
   const sMixed = summarizeSched([t2, t3], goneOne, { id: 'catbox' });
-  assert.equal(sMixed.activeCount, 2);
-  assert.equal(sMixed.groupCounts.get(''), 1);
-  assert.equal(sMixed.groupCounts.get('plan'), 1);
-  assert.equal(sMixed.activeCount, [...sMixed.groupCounts.values()].reduce((a, b) => a + b, 0));
+  assert.deepEqual(sMixed.tasks.map(t => [t.id, !!t.gone]), [['s3', false], ['s1', true], ['s2', false]]);
 
   // 别处恢复后自动清理过期的 gone 记录
   const sRestored = summarizeSched([t1, t2], goneOne, { id: 'catbox' });
-  assert.equal(sRestored.activeCount, 2);
+  assert.deepEqual(sRestored.tasks.map(t => [t.id, !!t.gone]), [['s1', false], ['s2', false]]);
   assert.deepEqual(sRestored.obsoleteGoneKeys, ['plan.trip/s1']);
 });
 
@@ -73,6 +70,8 @@ test('定时时间英文：跟着界面语言换', { skip: browser ? false : '�
       ['下次 2027年6月15日 09:30', 'Next 2027/6/15 09:30'],
       ['上次 2025年12月31日 23:59', 'Last 2025/12/31 23:59'],
       ['2027年6月15日 09:30', '2027/6/15 09:30'],
+      ['到6月15日为止', 'Until 6/15'],
+      ['到2027年6月15日为止', 'Until 2027/6/15'],
     ];
     const inputs = [...CASES.map(c => c[1]), ...extra.map(c => c[0])];
     const expected = [...CASES.map(c => c[2]), ...extra.map(c => c[1])];
@@ -82,7 +81,9 @@ test('定时时间英文：跟着界面语言换', { skip: browser ? false : '�
 });
 
 test('半夜顺序队列（nightly）：跨对话按 order 逐个串行执行、不撞车，前一个失败照样推进下一个', async () => {
-  assert.equal(parseWhen('nightly')?.nightly, true);
+  assert.equal(parseWhen('nightly')?.serial, true); assert.equal(parseWhen(' Thrice-Daily ')?.serial, true); assert.equal(parseWhen('constructor'), null); assert.ok(!parseWhen('0 3 * * *').serial);
+  const hours = []; for (let t = new Date(2026, 11, 23, 0, 0).getTime(), i = 0; i < 4; i++) { t = nextAfter('thrice-daily', t); const d = new Date(t); hours.push(`${d.getDate()} ${d.getHours()}:${d.getMinutes()}`); }
+  assert.deepEqual(hours, ['23 5:0', '23 11:0', '23 16:0', '24 5:0']);
   const d0 = new Date(2026, 11, 23, 2, 50, 0).getTime();
   const next = new Date(nextAfter('nightly', d0));
   assert.equal(next.getHours(), 3);
@@ -150,7 +151,7 @@ const t = setInterval(() => {
 
     // 放行第一个（故意退出码 1）：check 发现它结束后应自动推进到 t-mid，不卡死队列
     await writeFile(gate1, 'go');
-    for (let i = 0; i < 100 && !(await sched.list('catbox')).find(x => x.id === 't-mid')?.running; i++) await new Promise(r => setTimeout(r, 30));
+    await until(async () => (await sched.list('catbox')).find(x => x.id === 't-mid')?.running, '第二个开跑');
     list = await sched.list('catbox');
     assert.equal(list.find(x => x.id === 't-first').running, false);
     assert.equal(list.find(x => x.id === 't-first').last?.ok, false, '第一个记为失败');
@@ -166,20 +167,35 @@ const t = setInterval(() => {
 
     // 放行第二个：自动推进到第三个 t-late 并全部完成
     await writeFile(gate2, 'go');
-    for (let i = 0; i < 100 && !(await readFile(orderLog, 'utf8').catch(() => '')).includes('end:late'); i++) await new Promise(r => setTimeout(r, 30));
-    for (let i = 0; i < 100 && (await sched.list('catbox')).some(x => x.running || x.queued); i++) await new Promise(r => setTimeout(r, 30));
+    // 列一次就收一次记录、推进一次队列
+    await until(async () => !(await sched.list('catbox')).some(x => x.running || x.queued), '队列跑空');
 
     const lines = (await readFile(orderLog, 'utf8')).trim().split('\n');
     assert.deepEqual(lines, ['start:first', 'end:first', 'start:mid', 'end:mid', 'start:late', 'end:late'], '严格按 order 逐个串行完成');
+
+    // 每日三次的挂在同一条队上：到点一起排进来，照样一件一件跑
+    await rm(gate2); await sched.save('a', { id: 't-late', when: 'thrice-daily', name: '后跑任务', command: cmd('late'), order: 20 }); await sched.save('b', { id: 't-mid', when: 'thrice-daily', name: '中间任务', command: cmd('mid', gate2, 0), order: 15 });
+    await sched.tick(); clock = new Date(2026, 11, 23, 5, 0, 30).getTime(); await sched.tick();
+    list = await sched.list('catbox');
+    assert.deepEqual(['t-mid', 't-late'].map(id => { const x = list.find(y => y.id === id); return [x.running, x.queued]; }), [[true, false], [false, true]]);
+    await writeFile(gate2, 'go'); await until(async () => !(await sched.list('catbox')).some(x => x.running || x.queued), '三次那批跑空');
   } finally {
+    // 半路没过时手上那件还在等：放它走、等它退了再删目录
+    await writeFile(gate1, 'go').catch(() => {}); await writeFile(gate2, 'go').catch(() => {});
+    await until(async () => !(await sched.list('catbox')).some(x => x.running), '在跑的退了', 5000).catch(() => {});
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
-test('列在哪一栏：夜里每天一次的算每晚，每小时或更密的算每小时，别的都算其他', () => {
-  const by = k => ['nightly', ' Nightly', '30 4 * * *', '0 23 * * *', '0 6 * * *', '7 * * * *', '*/10 * * * *', '0 9 * * *', '15 */6 * * *', '0 5 1 * *', '0 4 * * 1', '2027-01-02 04:00', ''].filter(w => kindOf(w) === k);
-  assert.deepEqual([by('nightly'), by('hourly')], [['nightly', ' Nightly', '30 4 * * *', '0 23 * * *', '0 6 * * *'], ['7 * * * *', '*/10 * * * *']]);
-  assert.equal(by('other').length, 6);
+test('列在哪一栏：一次性的排最上，每日三次单独一栏，别的每天跑的都算每晚，每小时或更密算每小时，每月几号算每月，别的算其他', () => {
+  const by = k => ['nightly', ' Nightly', 'thrice-daily', '30 4 * * *', '0 23 * * *', '0 6 * * *', '7 * * * *', '*/10 * * * *', '0 9 * * *', '7 5,11,16 * * *', '15 */6 * * *', '0 5 1 * *', '0 4 * * 1', '2027-01-02 04:00', ''].filter(w => kindOf(w) === k);
+  assert.deepEqual(by('once'), ['2027-01-02 04:00']);
+  assert.deepEqual(by('thrice'), ['thrice-daily', '7 5,11,16 * * *']);
+  assert.deepEqual(by('nightly'), ['nightly', ' Nightly', '30 4 * * *', '0 23 * * *', '0 6 * * *', '0 9 * * *', '15 */6 * * *']);
+  assert.deepEqual(by('hourly'), ['7 * * * *', '*/10 * * * *']);
+  assert.deepEqual(by('monthly'), ['0 5 1 * *']);
+  assert.deepEqual(by('other'), ['0 4 * * 1', '']);
+  assert.equal(whenText('7 5,11,16 * * *'), '每天 05:07、11:07、16:07');
 });
 
 test('只读 GET /api/schedules 读取（含顺手收已结束任务）不触发 onChange 事件', async () => {
@@ -187,11 +203,11 @@ test('只读 GET /api/schedules 读取（含顺手收已结束任务）不触发
   const home = path.join(top, 'home'), dirA = path.join(top, 'a');
   await mkdir(path.join(dirA, '.catbox'), { recursive: true });
   await mkdir(home, { recursive: true });
-  const doneDir = path.join(home, 'schedules', 'a_t1');
-  await mkdir(doneDir, { recursive: true });
-  await writeFile(path.join(doneDir, 'r1.log'), 'ok\n');
-  await writeFile(path.join(doneDir, 'r1.code'), '0');
-  await writeFile(path.join(home, 'schedules.json'), JSON.stringify({
+  const logs = path.join(home, 'schedules', 'a', 't1');
+  await mkdir(logs, { recursive: true });
+  await writeFile(path.join(logs, 'r1.log'), 'ok\n');
+  await writeFile(path.join(logs, 'r1.code'), '0');
+  await writeFile(path.join(home, 'schedules', 'state.json'), JSON.stringify({
     'a/t1': { run: { at: Date.now() - 1000, pid: 999999, log: 'r1' } },
   }));
   await writeFile(path.join(dirA, '.catbox', 'schedules.json'), JSON.stringify([
@@ -210,9 +226,44 @@ test('只读 GET /api/schedules 读取（含顺手收已结束任务）不触发
   try {
     const items = await sched.list('catbox');
     assert.equal(items.length, 1);
-    assert.equal(items[0].running, false, '顺手收进了已结束任务的记录');
+    assert.deepEqual([items[0].running, items[0].last?.ok, items[0].last?.summary], [false, true, 'ok'], '顺手收进了已结束任务的记录');
     assert.equal(changes, 0, '只读 list() 不得触发 onChange 事件');
+    await sched.tick();
+    assert.equal(changes, 1, '欠着的那次由下一次定时补发');
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('截止日期：下次落在截止之后就是不再跑了；一次都跑不到的不收；撤销删除的照样放回；错过太久的一次性提醒留下记录', async () => {
+  assert.equal(untilText('2026-06-15', new Date(2026, 0, 1).getTime()), '到6月15日为止');
+  assert.equal(untilText('2027-06-15', new Date(2026, 0, 1).getTime()), '到2027年6月15日为止');
+  assert.equal(untilText(''), '');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-until-')), dir = path.join(top, 'a');
+  await mkdir(path.join(dir, '.catbox'), { recursive: true });
+  const nodes = [{ id: 'a', name: '甲', dir }];
+  let clock = new Date(2026, 5, 15, 8, 0).getTime();
+  const sched = createSchedules({ home: path.join(top, 'home'), tree: { nodes: async () => nodes, find: async id => nodes.find(x => x.id === id) || null }, chat: null, notify: () => {}, alerts: { report: async () => {} }, now: () => clock });
+  const api = async (url, body) => { let out; await sched.handle({ req: { method: body ? 'POST' : 'GET' }, url: new URL(url, 'http://x'), send: (code, j) => { out = { code, j }; }, body: async () => body }); return out; };
+  const one = async id => (await api('/api/schedules?id=a')).j.tasks.find(t => t.id === id);
+  try {
+    const daily = { id: 'd', name: '每天', when: '0 9 * * *', command: 'true', until: '2026-06-15' };
+    assert.equal((await api('/api/schedules/save', { owner: 'a', task: daily })).code, 200, '今天九点还跑得到');
+    assert.equal((await one('d')).next, new Date(2026, 5, 15, 9, 0).getTime());
+    await sched.tick();
+    clock = new Date(2026, 5, 15, 9, 30).getTime();
+    const late = await api('/api/schedules/save', { owner: 'a', task: { ...daily, id: 'e' } });
+    assert.match(late.j.error, /一次都跑不到/, '今天的点已经过了、截止又是今天');
+    assert.equal((await api('/api/schedules/save', { owner: 'a', task: { ...daily, id: 'e', at: 0 } })).code, 200, '撤销删除：原样放回');
+    assert.equal((await one('e')).next, 0, '下次在截止之后：不再跑了');
+    await api('/api/schedules/save', { owner: 'a', task: { id: 'r', name: '提醒', when: '2026-06-15 10:00', command: 'true' } });
+    await sched.tick();
+    await until(async () => !(await one('d')).running, '九点那条补跑完');   // 等它真退了：Windows 上起得慢，不等就留下一个没人收的进程
+    clock = new Date(2026, 5, 16, 10, 0).getTime();
+    await sched.tick();
+    const missed = await one('r');
+    assert.equal(missed.next, 0);
+    assert.equal(missed.last.ok, false);
+    assert.match(missed.last.summary, /错过了/);
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });

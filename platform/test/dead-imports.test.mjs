@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const SKIP = new Set(['node_modules', '.git', '.local', 'vendor', '.worktrees', 'build', 'dist']);
-const IMPORT = /(?:^|\n)\s*(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
+// 三种写法：带 from 的、import()、只为跑一下的 import './x'
+const IMPORT = /(?:^|\n)\s*(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)|(?:^|\n)\s*import\s*['"](\.{1,2}\/[^'"]+)['"]/g;
 
 test('相对 import 的模块都存在', () => {
   const bad = [];
@@ -19,7 +20,7 @@ test('相对 import 的模块都存在', () => {
       else if (/\.m?js$/.test(e.name)) {
         const src = fs.readFileSync(p, 'utf8');
         for (const m of src.matchAll(IMPORT)) {
-          const spec = (m[1] || m[2]).split('?')[0];
+          const spec = (m[1] || m[2] || m[3]).split('?')[0];
           if (!fs.existsSync(path.resolve(path.dirname(p), spec))) bad.push(`${path.relative(root, p)} → ${spec}`);
         }
       }

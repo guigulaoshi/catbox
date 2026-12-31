@@ -37,6 +37,7 @@ test('出了结果先送到：开着的框当场画好，没开过的存在这�
     await page.route('**/api/inventory*', r => json(r, { sections: [] }));
     await page.route('**/api/tree', async r => {
       const res = await r.fetch(), j = await res.json();
+      if (!finished) for (const n of j.nodes) if (n.id === 'two') n.phase = 'run';   // two 一直看着它在跑，one 没有
       if (finished) for (const n of j.nodes) if (n.id !== 'catbox') Object.assign(n, { phase: 'done', doneAt: doneAt[n.id], seenAt: 0 });
       return json(r, j);
     });
@@ -65,7 +66,8 @@ test('出了结果先送到：开着的框当场画好，没开过的存在这�
     let go; slow = new Promise(r => { go = r; });
     await refresh();
     for (let i = 0; i < 100 && asked.length < 2; i++) await page.waitForTimeout(20);
-    assert.equal(await page.getAttribute('.node[data-id="two"]', 'data-phase'), 'run', '内容还在路上：先不亮黄点');
+    assert.equal(await page.getAttribute('.node[data-id="two"]', 'data-phase'), 'run', '内容还在路上：先不亮黄点，看着它在跑的当它还在跑');
+    assert.equal(await page.getAttribute('.node[data-id="one"]', 'data-phase'), null, '没看着它跑过的：不亮，也不装作在跑');
     go(); slow = null;
     await page.waitForFunction(() => document.querySelector('.node[data-id="two"]').dataset.phase === 'done');
     await page.waitForFunction(() => {

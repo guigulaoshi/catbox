@@ -15,7 +15,7 @@ const ask = async (path, body) => {
 let offline = false, at = '', timer = 0, shown = '', seq = 0;
 
 // —— 写 ——
-let area = null, state = null, typed = false, from = '';   // from：框里的字是从哪份原稿改起的，跟着改动一起交给待交箱
+let area = null, state = null, typed = false, composing = false, firstAt = 0, lastKey = 0, from = '';   // from：框里的字是从哪份原稿改起的，跟着改动一起交给待交箱
 const nowDoc = () => { const list = box.docs(box.uidOf(id)); return list.find(d => d.path === at) || list[0] || null; };
 function stateText(d) {
   if (d.unsaved) return ['没存进这台设备，先别关这一页', true];
@@ -27,13 +27,38 @@ function stateText(d) {
   return d.at ? ['已交给电脑', false] : ['可以离线写', false];
 }
 function drawState() { const d = nowDoc(); if (!d || !state) return; const [text, bad] = stateText(d); state.textContent = text; state.classList.toggle('bad', bad); }
+// 停笔 0.3 秒存一次；一直不停手的，最多隔 1 秒也存。拼字拼到一半的不存（拼音会当成正文），拼完再存
+function queueSave() {
+  // 手机键盘打英文时一个词一直算在拼：停手一秒也存，不然最后那个词要等按空格才存得进去
+  if (composing) { clearTimeout(timer); if (TOUCH) timer = setTimeout(save, 1000); return; }
+  firstAt ||= Date.now();
+  clearTimeout(timer); timer = setTimeout(save, Math.max(0, Math.min(300, 1000 - (Date.now() - firstAt))));
+}
+// 关页、刷新那一下来不及走完上面那条（它是异步的）：没存的先同步放一份在 localStorage，下次打开这篇时补进去
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+// 一篇一份：别的稿子存好了不碰它；没来得及补进去的留 30 天
+const RESCUE = 'catbox.write.rescue:', OLD = 30 * 86400e3, rescueKey = d => `${RESCUE}${d.key}`;
+try { for (const k of Object.keys(localStorage)) if (k.startsWith('catbox.write.rescue')) { let r = null; try { r = JSON.parse(localStorage.getItem(k)); } catch { /* 坏的一起清 */ } if (r?.key && k === 'catbox.write.rescue' && !localStorage.getItem(rescueKey(r))) localStorage.setItem(rescueKey(r), JSON.stringify(r)); if (k === 'catbox.write.rescue' || !(Date.now() - r?.at < OLD)) localStorage.removeItem(k); } } catch { /* 存不了东西的浏览器 */ }
+function rescue() {
+  const d = nowDoc();
+  if (!d || !typed || !area) return;
+  try { localStorage.setItem(rescueKey(d), JSON.stringify({ key: d.key, text: area.value, from, at: Date.now() })); } catch { /* 存不下就只剩异步那条 */ }
+}
+function takeRescue(d) {
+  let r = null;
+  try { r = JSON.parse(localStorage.getItem(rescueKey(d)) || 'null'); } catch { /* 坏了就算了 */ }
+  if (!r || r.key !== d.key) return;
+  try { localStorage.removeItem(rescueKey(d)); } catch { /* 忽略 */ }
+  if (typeof r.text !== 'string' || typeof r.from !== 'string' || r.text === d.text || !(Number(r.at) >= (Number(d.at) || 0))) return;
+  area.value = r.text; from = r.from; typed = true; void save();
+}
 async function save() {
-  clearTimeout(timer);
+  clearTimeout(timer); firstAt = 0;
   const d = nowDoc();
   if (!d || !typed || !area) return;
   typed = false;
   const text = area.value;
-  try { await box.edit(d, text, from); from = text; } catch { typed = true; from = text; state.textContent = '没存进这台设备，先别关这一页'; state.classList.add('bad'); return; }
+  try { await box.edit(d, text, from); from = text; if (!typed) try { localStorage.removeItem(rescueKey(d)); } catch { /* 忽略 */ } } catch { typed = true; from = text; state.textContent = '没存进这台设备，先别关这一页'; state.classList.add('bad'); return; }
   drawState();
 }
 function drawWrite() {
@@ -43,11 +68,15 @@ function drawWrite() {
   state = el('span', 'state'); state.setAttribute('role', 'status');
   bar.append(state);
   if (d.state === 'lost') bar.append(btn('复制全文', async e => { const b = e.currentTarget; b.textContent = await (async () => navigator.clipboard.writeText(area.value))().then(() => '已复制', () => '没复制上'); }), gone(d));
-  area = el('textarea'); area.value = d.text; from = d.text; area.translate = false; area.placeholder = '在这里写'; area.setAttribute('aria-label', d.name || d.path);
+  area = el('textarea'); area.value = d.text; from = d.text; area.translate = false; area.placeholder = window.catboxT ? window.catboxT('在这里写') : '在这里写'; area.setAttribute('aria-label', d.name || d.path);
   // 写着的时候来了要合的：等停笔再换页
   area.onblur = () => { if (nowDoc()?.conflict) void load(); };
-  area.oninput = () => { typed = true; clearTimeout(timer); timer = setTimeout(save, 300); };
+  area.oninput = () => { typed = true; lastKey = Date.now(); try { window.top.catboxWriteHold?.(id); } catch { /* 单独打开的 */ } queueSave(); };
+  area.addEventListener('compositionstart', () => { composing = true; clearTimeout(timer); });
+  area.addEventListener('compositionend', () => { composing = false; if (typed) queueSave(); });
+  composing = false;
   main.replaceChildren(...(list.length > 1 ? [picks(list.map(x => [x.path, x.name || x.path]), at, async k => { await save(); at = k; drawWrite(); }, true)] : []), bar, area);
+  takeRescue(d);
   drawState();
 }
 // 对话已经不在了的那份：点两下才真删
@@ -72,8 +101,8 @@ function picks(list, now, on, noTranslate = false) {
   requestAnimationFrame(syncFade);
   return nav;
 }
-addEventListener('pagehide', () => void save());
-document.addEventListener('visibilitychange', () => { if (document.hidden) void save(); });
+addEventListener('pagehide', () => { rescue(); void save(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { rescue(); void save(); } });
 
 // —— 合 ——
 let view = 'merged', editing = false, draft = null;   // draft：改到一半的合并稿 { id, text }，切去看别的几份时留着，定下来或取消才丢
@@ -83,7 +112,7 @@ function list(title, items, cls = '') {
   const s = el('section', cls), ul = el('ul');
   s.append(el('h2', '', title));
   const sep = document.documentElement.lang === 'en' ? ': ' : '：';
-  for (const [side, text, why] of items) { const li = el('li'); if (side) li.append(el('span', '', SIDE[side]), sep); li.append(own('span', '', text)); if (why) li.append(own('span', '', `（${why}）`)); ul.append(li); }
+  for (const [side, text, why] of items) { const li = el('li'); if (side) li.append(el('span', '', SIDE[side]), sep); li.append(own('span', '', text)); if (why) li.append(own('span', '', document.documentElement.lang === 'en' ? ` (${why})` : `（${why}）`)); ul.append(li); }
   s.append(ul);
   return s;
 }
@@ -142,6 +171,9 @@ function drawDone() {
 }
 
 // 有要合的先看它；没有就写稿。正在打字、正在改合并稿时不换掉
+const STILL_MS = 5000;   // 停手这么久算停笔：光标还在框里也换成合稿，手机上没有别处可点
+let stillTimer = 0;
+const writing = () => !!area && document.activeElement === area && document.hasFocus() && Date.now() - lastKey < STILL_MS;
 async function load(force = false) {
   const n = ++seq;
   if (box) await box.ready;
@@ -155,11 +187,11 @@ async function load(force = false) {
   if (c && !force && shown.startsWith('write:')) {
     // 还在写：先把没存的存下，停笔（离开这个框）再换成合稿
     if (typed) await save();
-    if (typed || (area && document.activeElement === area && document.hasFocus())) return drawState();
+    if (typed || composing || writing()) { clearTimeout(stillTimer); stillTimer = setTimeout(() => void load(), STILL_MS); return drawState(); }
     if (n !== seq) return;
   }
   if (c) { if (force || shown !== `merge:${c.id}:${c.state}:${c.hash}:${c.clientHash}:${c.merged ?? ''}`) { if (!shown.startsWith(`merge:${c.id}:`)) view = 'merged'; else if (c.state === 'review' && view === 'client') view = 'merged'; drawMerge(c); } return; }
-  if (undo) return drawDone();
+  if (undo && !offline) return drawDone();
   const d = box && nowDoc();
   if (d) {
     if (shown !== `write:${d.key}`) return drawWrite();
@@ -168,7 +200,7 @@ async function load(force = false) {
   }
   if (failed && !shown.startsWith('fail')) {
     shown = 'fail';
-    const p = el('div', 'empty'); p.append(el('p', '', '没连上'), btn('重试', () => { shown = ''; main.replaceChildren(el('div', 'cb-loading')); void load(true); })); main.replaceChildren(p);
+    const p = el('div', 'empty'); p.append(el('p', '', '没连上'), btn('重试', () => { shown = ''; main.replaceChildren(el('div', 'cb-loading cb-page')); void load(true); })); main.replaceChildren(p);
   } else if (!failed) drawDone();
 }
 // 全屏铺进挖孔区时外壳发来要让开多少（安卓上框里的 env() 恒为 0）
@@ -178,8 +210,15 @@ addEventListener('message', e => {
 });
 addEventListener('message', e => {
   if (e.source !== window.parent) return;
-  if (e.data?.catbox === 'offline' && offline !== !!e.data.on) { offline = !!e.data.on; void load(); }
-  if (e.data?.catbox === 'outbox') { if (shown.startsWith('write:')) { drawState(); const d = nowDoc(); if (d && !typed && area && document.activeElement !== area && area.value !== d.text) { area.value = d.text; from = d.text; } } }
+  if (e.data?.catbox === 'offline' && offline !== !!e.data.on) { offline = !!e.data.on; if (offline) undo = null; void load(); }
+  if (e.data?.catbox === 'outbox') {
+    if (shown.startsWith('write:')) {
+      drawState();
+      const d = nowDoc();
+      if (d?.conflict && !typed) { void load(); return; }
+      if (d && !typed && area && document.activeElement !== area && area.value !== d.text) { area.value = d.text; from = d.text; }
+    }
+  }
 });
 if ('BroadcastChannel' in window) new BroadcastChannel('catbox-events').onmessage = e => { if (e.data?.topic === 'sync') void load(); };
 void load();

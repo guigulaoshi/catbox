@@ -223,6 +223,15 @@ export function pickSnapshot(list, at = null) {
   return [...list].filter(s => +new Date(s.time) <= t).sort((a, b) => +new Date(b.time) - +new Date(a.time))[0] || null;
 }
 
+// 不写时间恢复最新一张之前看一眼：它的文件数还不到前面某一张的一半，多半是新装的电脑刚拍的空壳（或大部分东西没了以后拍的）。
+// 回最近一张够完整的，让人自己挑；看不出问题回 null。看最近 60 张，再加上别的电脑拍的（空壳拍了多久都比得到旧电脑那张），文件数没记下的（老 restic）不比
+export function fullerThan(list, pick) {
+  const files = s => Number(s?.summary?.total_files_processed) || 0, mine = files(pick);
+  if (!mine) return null;
+  const who = s => `${s.hostname || ''} ${[...(s.tags || [])].sort().join(' ')}`;
+  return [...list].filter(s => +new Date(s.time) < +new Date(pick.time)).sort((a, b) => +new Date(b.time) - +new Date(a.time)).filter((s, i) => i < 60 || who(s) !== who(pick)).find(s => files(s) > 50 && files(s) > mine * 2) || null;
+}
+
 // 对话声明的相对路径展开（支持单段通配符 *，如 trip/*/attachments）
 export function expandRel(baseDir, pattern) {
   let cur = [''];

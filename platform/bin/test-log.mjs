@@ -5,10 +5,11 @@
 //                                                                          模拟时用户说了什么情况下停（时间、额度、找到几个问题……），照原话写进 --stop，没说就一直跑到用户喊停
 //   node bin/test-log.mjs --tier <类> now --name <正在做什么>                     开做一项（几项同时做就各记一次；测试页「正在测」显示，记 item 时摘掉）
 //   node bin/test-log.mjs --tier <类> item --name <做了什么> --ok|--fail|--skip [--note <说明>] [--ms <毫秒>]
-//   node bin/test-log.mjs --tier <类> bug --title <问题> --status fixed|triage|todo [--detail <怎么出的、怎么修的>] [--commit <提交>]
+//   node bin/test-log.mjs --tier <类> bug --title <问题> --status fixed|triage|todo [--detail <怎么出的、怎么修的>] [--commit <提交>]；同名的再记一次就是改它的状态
 //   node bin/test-log.mjs --tier <类> finish [--note <收尾说明>]                   收尾（做完或用户喊停）
 //   node bin/test-log.mjs --tier <类> show                                     打印正在跑的这次
 //   node bin/test-log.mjs --tier <类> since                                    上一次收了尾的从哪个提交开始：打印时间、起点提交和从那以后的提交（优化上溯只到这里）
+import '../lib/help.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +70,10 @@ const run = async () => {
     if (!cur) stop(`没有正在跑的${what}，先 start`);
     const status = val('status');
     if (!['fixed', 'triage', 'todo'].includes(status)) stop('--status 只认 fixed、triage、todo');
-    cur.bugs.push({ title: val('title') || stop('要 --title'), status, detail: val('detail'), commit: val('commit'), at: Date.now() });
+    const title = val('title') || stop('要 --title');
+    const old = cur.bugs.find(b => b.title === title);   // 同名的是同一个问题：后来修好了就改它的状态，不另记一条
+    if (old) Object.assign(old, { status, detail: val('detail') || old.detail, commit: val('commit') || old.commit, at: Date.now() });
+    else cur.bugs.push({ title, status, detail: val('detail'), commit: val('commit'), at: Date.now() });
     tally(cur);
     touch(cur);
   } else if (cmd === 'finish') {

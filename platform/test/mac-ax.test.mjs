@@ -19,9 +19,12 @@ test('mac-ax.swift：ScreenCaptureKit 调用前先初始化 CGS（防 CGS_REQUIR
   assert.match(src, /windowLayer == 0/);
 });
 
-test('mac-computer-use SKILL.md：文件选择框 ⌘⇧G 写明只贴目录路径再选文件，避免贴完整文件路径直接回车关框不跳转', { skip: !hasSkill && '独立导出的 platform 仓库不含 mac-computer-use 技能' }, async () => {
+test('mac-computer-use SKILL.md：文件选择框 ⌘⇧G 写明先全选、只贴目录、双击首项进目录，不按回车（回车会关掉整个选择框）', { skip: !hasSkill && '独立导出的 platform 仓库不含 mac-computer-use 技能' }, async () => {
   const doc = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
-  assert.match(doc, /只贴目录路径/);
+  const part = doc.split('### 系统文件选择框填路径')[1].split('\n## ')[0], steps = part.match(/```bash\n([\s\S]*?)```/)[1];
+  assert.match(part, /只贴目录/);
+  assert.match(steps, /key a --cmd[\s\S]*paste [\s\S]*click .*--double/);
+  assert.doesNotMatch(steps, /key enter/);
   assert.doesNotMatch(doc, /paste '\/Users\/me\/Movies\/a\.mp4'/);
 });
 

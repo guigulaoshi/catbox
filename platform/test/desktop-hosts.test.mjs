@@ -1,14 +1,15 @@
 // 桌面外壳多主机（app/hosts.mjs + 设置 › 连接 › 电脑）：配对输入解析、自签证书指纹固定、主机增删切与持久化、设置页交互与中英文巡检
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { certFingerprint, createHostStore, LOCAL_ID, parsePairInput } from '../app/hosts.mjs';
+import { certFingerprint, certPrompt, createHostStore, LOCAL_ID, parsePairInput } from '../app/hosts.mjs';
 import { selfTls } from '../lib/tls.mjs';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { muteContrast } from './_contrast.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -75,11 +76,6 @@ test('桌面多主机（app/hosts.mjs）：解析配对链接与 6 位码、自�
     assert.equal(rmRes.next.id, LOCAL_ID);
     assert.equal(store2.isRemote(), false);
 
-    // 确认 main.mjs 远端安全隔离契约（选目录、插件、启动与退出不碰远端）
-    const mainJs = await readFile(path.join(plat, 'app/main.mjs'), 'utf8');
-    assert.match(mainJs, /if \(isRemoteMode\(\) \|\| !local\(e\.senderFrame\?\.url \|\| ''\)\) return ''/, '连远端时禁止选本地目录');
-    assert.match(mainJs, /if \(!isRemoteMode\(\)\) startServices\(\)/, '上次停在远端时打开不起本机服务');
-    assert.match(mainJs, /const localRunning = await up\(\)/, '退出时仅在本地服务在跑才询问与停止');
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -98,7 +94,7 @@ test('设置 › 连接 › 电脑：普通浏览器隐藏，桌面外壳内展�
     const plain = await browser.newPage({ viewport: { width: 820, height: 800 } });
     try {
       await plain.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#conn`);
-      await plain.waitForSelector('#pane-conn:not([hidden])', { timeout: 5000 });
+      await plain.waitForSelector('#pane-conn:not([hidden])');
       assert.equal(await plain.isVisible('#sec-hosts'), false, '非桌面外壳不显示电脑管理块');
     } finally { await plain.close(); }
 
@@ -139,7 +135,7 @@ test('设置 › 连接 › 电脑：普通浏览器隐藏，桌面外壳内展�
       });
 
       await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#conn`);
-      await page.waitForSelector('#sec-hosts:not([hidden]) #hosts .int-row', { timeout: 5000 });
+      await page.waitForSelector('#sec-hosts:not([hidden]) #hosts .int-row');
       assert.equal(await page.locator('#hosts .int-row').count(), 2);
       assert.match(await page.locator('#hosts .int-row[data-host-id="local"]').textContent(), /WorkBook.*本机.*当前/);
 
@@ -149,28 +145,28 @@ test('设置 › 连接 › 电脑：普通浏览器隐藏，桌面外壳内展�
       await page.click('button[data-act="toggle-host-form"]');
       await page.fill('.host-form input[name="url"]', 'http://bad.example:4502');
       await page.click('.host-form button[type="submit"]');
-      await page.waitForSelector('.host-form .int-err:not([hidden])', { timeout: 3000 });
+      await page.waitForSelector('.host-form .int-err:not([hidden])');
       assert.match(await page.textContent('.host-form .int-err'), /https/);
 
       await page.fill('.host-form input[name="url"]', 'https://home.ts.net:4502/p/0123456789abcdef01');
       await page.click('.host-form button[type="submit"]');
-      await page.waitForSelector('#hosts .int-row[data-host-id="h_99998888"]', { timeout: 3000 });
+      await page.waitForSelector('#hosts .int-row[data-host-id="h_99998888"]');
 
       // 移除需二次确认
       const rmBtn = page.locator('#hosts .int-row[data-host-id="h_11112222"] button[data-act="remove"]');
       await rmBtn.click();
       assert.equal(await rmBtn.textContent(), '确认移除');
       await rmBtn.click();
-      await page.waitForFunction(() => !document.querySelector('#hosts .int-row[data-host-id="h_11112222"]'), null, { timeout: 3000 });
+      await page.waitForFunction(() => !document.querySelector('#hosts .int-row[data-host-id="h_11112222"]'));
 
       const calls = await page.evaluate(() => window.__hostCalls);
       assert.deepEqual(calls.map(c => c.op), ['use', 'add', 'add', 'remove']);
 
       // 英文界面：无残留中文、按钮不折行
       await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=en#conn`);
-      await page.waitForSelector('#sec-hosts:not([hidden]) #hosts .int-row', { timeout: 5000 });
+      await page.waitForSelector('#sec-hosts:not([hidden]) #hosts .int-row');
       await page.click('button[data-act="toggle-host-form"]');
-      await page.waitForSelector('.host-form', { timeout: 3000 });
+      await page.waitForSelector('.host-form');
       const secText = await page.textContent('#sec-hosts');
       assert.match(secText, /Computers/);
       assert.match(secText, /This computer/);
@@ -199,7 +195,7 @@ test('设置 › 连接 › 电脑：普通浏览器隐藏，桌面外壳内展�
         const failUrl = new URL('../app/remote-fail.html', import.meta.url);
         failUrl.search = '?lang=en&name=VeryLongNoSpaceHostNameForNarrowScreenCheck&url=https://office.ts.net:4502&why=away';
         await failPage.goto(failUrl.href);
-        await failPage.waitForSelector('.hrow', { timeout: 3000 });
+        await failPage.waitForSelector('.hrow');
         const ov = await failPage.evaluate(() => ({
           doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           main: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth,
@@ -213,9 +209,9 @@ test('设置 › 连接 › 电脑：普通浏览器隐藏，桌面外壳内展�
   }
 });
 
-test('桌面外壳边界：hosts.add 规范化大写 origin，main.mjs 对已保存证书指纹变更弹窗告警，quitLines 容错空项', async () => {
+test('桌面外壳边界：hosts.add 规范化大写 origin，指纹变了的证书告警，本机服务在跑才问要不要退，quitLines 容错空项', async () => {
   const { createHostStore } = await import('../app/hosts.mjs');
-  const { quitLines } = await import('../app/quit.mjs');
+  const { mayQuit, quitLines } = await import('../app/quit.mjs');
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-dhosts-edge-'));
   try {
     const store = createHostStore({ file: path.join(top, 'hosts.json'), localOrigin: 'http://127.0.0.1:4500', localName: 'Local' });
@@ -224,11 +220,14 @@ test('桌面外壳边界：hosts.add 规范化大写 origin，main.mjs 对已保
     assert.equal(a.id, b.id, '大小写不同的同一 origin 必须合并');
     assert.equal(b.origin, 'https://peer.ts.net:4502');
     assert.equal(store.byOrigin('HTTPS://PEER.TS.NET:4502/')?.pin, 'a'.repeat(64), 'byOrigin 规范化后可查到已保存指纹');
-    const mainJs = await readFile(new URL('../app/main.mjs', import.meta.url), 'utf8');
-    assert.match(mainJs, /hostStore\.byOrigin\(origin\)\?\.pin/, 'certificate-error 必须通过 hostStore.byOrigin 读已保存指纹');
-    assert.match(mainJs, /const changed = !!\(savedPin && savedPin !== fp\)/, '已保存指纹变更时必须识别为 changed');
-    assert.match(mainJs, /type: changed \? 'warning' : 'question'/, '指纹变更弹窗用 warning');
-    assert.match(mainJs, /defaultId: changed \? 1 : 0/, '指纹变更弹窗默认选取消');
+    const same = certPrompt({ host: 'peer.ts.net', fp: 'b'.repeat(64) }), changed = certPrompt({ host: 'peer.ts.net', fp: 'b'.repeat(64), savedPin: store.byOrigin('https://peer.ts.net:4502').pin });
+    assert.deepEqual([same.type, same.defaultId, same.cancelId], ['question', 0, 1]);
+    assert.deepEqual([changed.type, changed.defaultId, changed.cancelId], ['warning', 1, 1], '指纹变了：警告样式，默认停在取消');
+    assert.ok(changed.detail.includes('a'.repeat(64)) && changed.detail.includes('b'.repeat(64)), '新旧指纹都写出来');
+    // 本机服务没在跑：直接退、不问；在跑：问过同意才退
+    const asked = [], told = [], quit = (on, answer) => mayQuit({ up: async () => on, ask: async () => { asked.push(on); return answer; }, running: v => told.push(v) });
+    assert.deepEqual([await quit(false, false), await quit(true, false), await quit(true, true)], [true, false, true]);
+    assert.deepEqual([asked, told], [[true, true], [false, true, true]]);
     const lines = quitLines({ work: [null, { id: 'w1' }], chats: [undefined, { id: 'w1', name: 'dup' }, { id: 'c1', name: 'A' }, { name: 'B' }] });
     assert.deepEqual(lines, ['「w1」正在进行中（直播、导出……）', '「A」的 Agent 正在干活', '「B」的 Agent 正在干活']);
   } finally {
@@ -236,7 +235,7 @@ test('桌面外壳边界：hosts.add 规范化大写 origin，main.mjs 对已保
   }
 });
 
-test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与地址标 translate="no"、按钮即时防重入与失败恢复', { skip: SKIP }, async () => {
+test('断线页 remote-fail.html：浅色次要文字对比度达标 AA、中文主机名与地址标 translate="no"、按钮即时防重入与失败恢复', { skip: SKIP }, async () => {
   const ctx = await browser.newContext({ viewport: { width: 560, height: 640 }, colorScheme: 'light' });
   try {
     const page = await ctx.newPage();
@@ -266,12 +265,12 @@ test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与�
     const failUrl = new URL('../app/remote-fail.html', import.meta.url);
     failUrl.search = '?lang=en&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4&url=https://studio.ts.net:4502&why=refused';
     await page.goto(failUrl.href);
-    await page.waitForSelector('.hrow', { timeout: 3000 });
+    await page.waitForSelector('.hrow');
 
-    assert.equal(await page.locator('#why').textContent(), "That computer is on, but CatBox isn't running on it.");
-    // 1. 浅色模式 --mute 对比度达标 WCAG AA（#5f6370）
-    const muteVal = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--mute').trim());
-    assert.equal(muteVal, '#5f6370');
+    assert.equal(await page.locator('#why').textContent(), "That computer is on, but CatBox isn't running on it, or it has removed this device (then pair again).");
+    // 1. 浅色模式次要文字对比度达标 WCAG AA
+    const ratio = await muteContrast(page);
+    assert.ok(ratio >= 4.5, `--mute 对比度 ${ratio.toFixed(2)}`);
 
     // 2. 中文主机名与 URL 均标 translate="no"，且英文模式下 translate="no" 外无残留中文
     const i18nCheck = await page.evaluate(() => {
@@ -317,7 +316,7 @@ test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与�
         else p.resolve({ ok: true });
       }, settleMode);
 
-      await page.waitForFunction(sel => !document.querySelector(sel).disabled, selector, { timeout: 3000 });
+      await page.waitForFunction(sel => !document.querySelector(sel).disabled, selector);
       const after = await page.evaluate(sel => ({
         text: document.querySelector(sel).textContent,
         anyDisabled: [...document.querySelectorAll('button.btn')].some(b => b.disabled),
@@ -335,7 +334,7 @@ test('断线页 remote-fail.html：浅色 --mute 达标 AA、中文主机名与�
     // 中文模式下反馈文案正确
     failUrl.search = '?lang=zh&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4&url=https://studio.ts.net:4502';
     await page.goto(failUrl.href);
-    await page.waitForSelector('.hrow', { timeout: 3000 });
+    await page.waitForSelector('.hrow');
     await checkBtn('#retry', '重试', '正在重试…', 'resolve', { op: 'retry' });
     await checkBtn('#local', '切回本机', '正在切回…', 'reject', { op: 'use', arg: 'local' });
     await checkBtn('.hrow button', '切换', '正在切换…', 'resolve', { op: 'use', arg: 'h2' });

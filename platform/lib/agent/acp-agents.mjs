@@ -28,12 +28,12 @@ const ONCE = fileURLToPath(new URL('./acp-once.mjs', import.meta.url));
 // 一次性的活用的命令：自己有 -p 的用它的，没有的借 ACP 跑一轮
 export const onceCommand = a => a.once || `node "${ONCE}" ${[a.bin, ...a.acp].join(' ')}`;
 
-// 本机有没有这个命令（PATH 加上 Homebrew 等常见位置；结果留一分钟，装上或卸掉一分钟内就跟上）
+// 本机有没有这个命令（PATH 加上 Homebrew 等常见位置）。有的留一分钟；没有的只留两秒：刚装好点「再查一次」要马上认得
 const seen = new Map();
 export function hasCommand(bin, { env = agentEnv(), now = Date.now() } = {}) {
   if (!bin) return false;
   const hit = seen.get(bin);
-  if (hit && now - hit.at < 60000) return hit.ok;
+  if (hit && now - hit.at < (hit.ok ? 60000 : 2000)) return hit.ok;
   const ok = !!findCommand(bin, env);
   seen.set(bin, { ok, at: now });
   return ok;

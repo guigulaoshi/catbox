@@ -25,7 +25,7 @@ button:disabled { opacity: .55; cursor: default; }
 .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 5px 9px; border-radius: 7px; background: var(--wash); font: 12.5px/1.5 Menlo, monospace; }
 .cmd a { color: inherit; }
 .err { color: var(--bad, #c62828); font-size: 12.5px; }
-li.cb-loading, li.fail { border: 0; }
+li.wait, li.fail { border: 0; }
 li.fail { color: var(--mute); text-align: center; }
 </style>
 <!-- 皮肤颜色放在自己的样式后面，选了深浅色时盖过这里跟系统走的那套 -->
@@ -35,7 +35,7 @@ li.fail { color: var(--mute); text-align: center; }
 <body>
 <main>
   <h1>还差几样工具</h1>
-  <ul id="list"><li class="cb-loading"></li></ul>
+  <ul id="list"><li class="wait"><div class="cb-loading cb-page"></div></li></ul>
 </main>
 <script type="module" src="need.js"></script>
 </body>

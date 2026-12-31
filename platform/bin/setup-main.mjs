@@ -15,6 +15,7 @@ import { ACP_AGENTS } from '../lib/agent/acp-agents.mjs';
 import { homeDir, homeProblem } from '../lib/home.mjs';
 import { personalDir } from '../lib/places.mjs';
 import { settingFile, THEME } from '../core/personal.mjs';
+import { cliSay } from '../core/cli-lang.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
@@ -26,7 +27,7 @@ if (args.has('--help') || args.has('-h')) {
 const argv = process.argv.slice(2), at = argv.indexOf('--lang'), eq = argv.find(a => a.startsWith('--lang='));
 const lang = at >= 0 ? argv[at + 1] : eq ? eq.slice(7) : '';
 if ((at >= 0 || eq != null) && !['zh', 'en'].includes(lang)) { console.error('--lang 只认 zh（中文）或 en（英文）'); process.exit(2); }
-const home = homeDir(plat), unwritable = homeProblem(home) || (lang ? homeProblem(personalDir()) : '');
+const home = homeDir(plat), T = cliSay({ home, data: personalDir(), lang }), unwritable = homeProblem(home, T) || (lang ? homeProblem(personalDir(), T) : '');
 if (lang && !unwritable) {
   // 设置放个人数据目录；还没搬过去的老设置在运行目录里，读它的、写到新地方（选过的皮肤不丢）
   const data = personalDir(), file = path.join(data, THEME);
@@ -51,8 +52,8 @@ const nodeOk = maj > NODE_MIN[0] || (maj === NODE_MIN[0] && min >= NODE_MIN[1]);
 const brew = IS_MAC ? (has('brew') || '') : '';
 const winget = IS_WIN ? (has('winget') || '') : '';
 const how = {
-  node: IS_WIN ? 'winget install OpenJS.NodeJS.LTS' : brew ? 'brew install node' : '到 https://nodejs.org 下载 LTS 安装包',
-  git: IS_WIN ? 'winget install Git.Git' : IS_MAC ? 'xcode-select --install（会弹系统窗口，让用户点安装）' : 'sudo apt install git（要密码，让用户自己跑）',
+  node: IS_WIN ? 'winget install OpenJS.NodeJS.LTS' : brew ? 'brew install node' : T('到 https://nodejs.org 下载 LTS 安装包', 'download the LTS installer from https://nodejs.org'),
+  git: IS_WIN ? 'winget install Git.Git' : IS_MAC ? T('xcode-select --install（会弹系统窗口，让用户点安装）', 'xcode-select --install (opens a system dialog; ask the user to click Install)') : T('sudo apt install git（要密码，让用户自己跑）', 'sudo apt install git (needs a password; ask the user to run it)'),
   claude: IS_WIN ? 'powershell -c "irm https://claude.ai/install.ps1 | iex"' : 'curl -fsSL https://claude.ai/install.sh | bash',
   codex: 'npm install -g @openai/codex',
 };
@@ -60,11 +61,11 @@ const how = {
 const items = [];
 const add = (id, ok, have, fix, need = true) => items.push({ id, ok, have, need, fix: ok ? '' : fix });
 if (unwritable) add('data-dir', false, '', unwritable);
-add('node', nodeOk, process.versions.node, `要 Node.js ${NODE_MIN.join('.')} 以上：${how.node}`);
+add('node', nodeOk, process.versions.node, T(`要 Node.js ${NODE_MIN.join('.')} 以上：${how.node}`, `Node.js ${NODE_MIN.join('.')} or later is required: ${how.node}`));
 // 有没有要看跑不跑得出版本号：没装命令行工具的 Mac 上 /usr/bin/git、python3 是个占位，找得到但用不了
 const gitVersion = version('git');
-add('git', !!gitVersion, gitVersion, `要 git：${how.git}`);
-if (IS_WIN) add('git-bash', !!gitBash(env), gitBash(env), `要 Git 自带的 bash（装 Git for Windows 就有）：${how.git}`);
+add('git', !!gitVersion, gitVersion, T(`要 git：${how.git}`, `git is required: ${how.git}`));
+if (IS_WIN) add('git-bash', !!gitBash(env), gitBash(env), T(`要 Git 自带的 bash（装 Git for Windows 就有）：${how.git}`, `The bash that ships with Git for Windows is required: ${how.git}`));
 
 const agents = [
   { id: 'claude', name: 'Claude Code', bin: 'claude', install: how.claude, login: 'claude' },
@@ -74,20 +75,22 @@ const agents = [
   ...ACP_AGENTS.map(a => ({ id: a.id, name: a.name, bin: a.bin })),
 ].map(a => ({ ...a, path: has(a.bin) }));
 const found = agents.filter(a => a.path);
-add('agent', found.length > 0, found.map(a => a.name).join('、'),
-  `至少要一个命令行 Agent（桌面 App 自带的那份猫窝用不了）。推荐 Claude Code：${how.claude}；或 Codex：${how.codex}。装完让用户在终端里跑一次 \`claude\`（或 \`codex login\`）登录，登录要在浏览器里点，Agent 替不了`);
-if (!IS_WIN) { const v = version('python3'); add('python3', !!v, v, '终端方式要 python3（不装也能用对话方式）', false); }
+add('agent', found.length > 0, found.map(a => a.name).join(T('、', ', ')),
+  T(`至少要一个命令行 Agent（桌面 App 自带的那份猫窝用不了）。推荐 Claude Code：${how.claude}；或 Codex：${how.codex}。装完让用户在终端里跑一次 \`claude\`（或 \`codex login\`）登录，登录要在浏览器里点，Agent 替不了`,
+    `At least one command-line agent is required (the copy bundled in a desktop app will not work). Claude Code is recommended: ${how.claude}; or Codex: ${how.codex}. Afterwards ask the user to run \`claude\` (or \`codex login\`) once in a terminal and sign in. Signing in happens in the browser, so an agent cannot do it for them`));
+if (!IS_WIN) { const v = version('python3'); add('python3', !!v, v, T('终端方式要 python3（不装也能用对话方式）', 'python3 is only needed for terminal mode (chat mode works without it)'), false); }
 
 const missing = items.filter(i => !i.ok && i.need);
 const result = { os: process.platform, ok: !missing.length, items, agents: found.map(a => ({ id: a.id, path: a.path })), brew: !!brew, winget: !!winget };
 
 if (args.has('--json')) { console.log(JSON.stringify(result, null, 2)); }
 else {
-  console.log(`猫窝安装检查（${IS_WIN ? 'Windows' : IS_MAC ? 'macOS' : 'Linux'}）`);
-  for (const i of items) console.log(`${i.ok ? '✓' : i.need ? '✗' : '·'} ${i.id}${i.have ? `：${i.have}` : ''}${i.fix ? `\n    ${i.fix}` : ''}`);
+  const os = IS_WIN ? 'Windows' : IS_MAC ? 'macOS' : 'Linux';
+  console.log(T(`猫窝安装检查（${os}）`, `CatBox setup check (${os})`));
+  for (const i of items) console.log(`${i.ok ? '✓' : i.need ? '✗' : '·'} ${i.id}${i.have ? `${T('：', ': ')}${i.have}` : ''}${i.fix ? `\n    ${i.fix}` : ''}`);
 }
 if (missing.length) {
-  if (!args.has('--json')) console.log('\n先把打 ✗ 的装上或解决掉，再跑一遍这条命令。不要密码的命令直接跑；要密码、要在浏览器里登录的，把命令给用户，让用户自己来。');
+  if (!args.has('--json')) console.log(T('\n先把打 ✗ 的装上或解决掉，再跑一遍这条命令。不要密码的命令直接跑；要密码、要在浏览器里登录的，把命令给用户，让用户自己来。', '\nInstall or fix the items marked ✗, then run this command again. Run commands that need no password yourself; for anything that needs a password or a browser sign-in, give the command to the user.'));
   process.exit(1);
 }
 if (args.has('--check')) process.exit(0);
@@ -97,7 +100,7 @@ try { execFileSync(process.execPath, [path.join(plat, 'bin', 'start.mjs')], { st
 const wantApp = (IS_WIN || IS_MAC) && !args.has('--no-app') && !process.env.CATBOX_PORT;
 let appPath = '', appOpen = false;
 if (wantApp) {
-  console.log('\n打桌面外壳（第一次要下载 Electron，等一两分钟）…');
+  console.log(T('\n打桌面外壳（第一次要下载 Electron，等一两分钟）…', '\nBuilding the desktop app (the first time downloads Electron and takes a minute or two)…'));
   try {
     const out = execFileSync(process.execPath, [path.join(plat, 'scripts', 'build-app.mjs')], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'inherit'] });
     appPath = out.trim().split('\n').pop();
@@ -106,11 +109,12 @@ if (wantApp) {
     appPath = '';
     // 退出码 3：外壳正开着换不了（Windows 文件被占）——服务已经起好，接着用开着的那个；要换新外壳先退出再打
     if (e.status === 3) appOpen = true;
-    else console.error('桌面外壳没打成，先用浏览器开上面的网址；之后可以再跑 node platform/scripts/build-app.mjs');
+    else console.error(T('桌面外壳没打成，先用浏览器开上面的网址；之后可以再跑 node platform/scripts/build-app.mjs', 'The desktop app was not built. Open the address above in a browser for now; you can run node platform/scripts/build-app.mjs later'));
   }
 }
 if (!args.has('--json')) {
-  if (appPath) console.log(`\n装好了，CatBox 应用已经打开（${appPath}）。${IS_WIN ? '开始菜单和桌面上都有 CatBox；关掉窗口它在右下角托盘里，退出在托盘右键菜单。' : '在「应用程序」里，以后从那里开。'}告诉用户在应用里用，不用开浏览器。`);
-  else if (appOpen) console.log('\n服务起好了。CatBox 应用正开着，告诉用户接着在应用里用；外壳本身要换新的话，请用户在托盘右键「退出 CatBox」后再跑 node platform/scripts/build-app.mjs。');
-  else console.log('\n装好了。把上面的网址给用户，让用户用浏览器打开（别说已经打开了）。');
+  if (appPath) console.log(T(`\n装好了，CatBox 应用已经打开（${appPath}）。${IS_WIN ? '开始菜单和桌面上都有 CatBox；关掉窗口它在右下角托盘里，退出在托盘右键菜单。' : '在「应用程序」里，以后从那里开。'}告诉用户在应用里用，不用开浏览器。`,
+    `\nInstalled. The CatBox app is open (${appPath}). ${IS_WIN ? 'CatBox is in the Start menu and on the desktop; closing the window keeps it in the tray, and Quit is in the tray’s right-click menu.' : 'It is in Applications; open it from there next time.'} Tell the user to use the app, not a browser.`));
+  else if (appOpen) console.log(T('\n服务起好了。CatBox 应用正开着，告诉用户接着在应用里用；外壳本身要换新的话，请用户在托盘右键「退出 CatBox」后再跑 node platform/scripts/build-app.mjs。', '\nThe services are running and the CatBox app is already open; tell the user to keep using it. To replace the app itself, ask the user to choose Quit CatBox from the tray, then run node platform/scripts/build-app.mjs.'));
+  else console.log(T('\n装好了。把上面的网址给用户，让用户用浏览器打开（别说已经打开了）。', '\nInstalled. Give the user the address above to open in a browser (do not say it is already open).'));
 }

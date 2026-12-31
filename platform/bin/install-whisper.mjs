@@ -3,6 +3,7 @@
 // 命令行：Windows、Linux 下官方编好的放 <目录>/bin；Mac 官方没有编好的，由清单里的 brew 先装，这里只核对。
 // 模型：先从 huggingface.co 下，连不上换 hf-mirror.com；断了从断的地方接着下，下完核对 SHA-256，对不上的扔掉。
 // 进度每涨 1% 打一行「progress N」，没装上打一行「why 原因」（core/tools.mjs 从日志里读出来显示）。
+import '../lib/help.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';

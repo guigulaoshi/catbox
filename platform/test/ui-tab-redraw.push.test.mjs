@@ -24,19 +24,26 @@ const say = (page, data) => page.evaluate(d => { const c = new BroadcastChannel(
 
 test('待办：先去取的慢结果后到，不盖掉新的', ui, async () => {
   const todo = status => ({ todos: [{ id: 't', text: '买票', at: 1, ...(status ? { status } : {}) }], chats: [] });
-  let asked = 0, go; const gate = new Promise(ok => { go = ok; });
+  let asked = 0, holdNext = false, go; const gate = new Promise(ok => { go = ok; });
   const { page, f, close } = await open('/raw/catbox/tabs/dev/index.html?id=x&view=todo', async (req, res, p) => {
     if (p === '/api/dev') return J(res, todo());
-    if (p === '/api/dev/todos') { if (++asked > 1) return J(res, todo('done')); await gate; return J(res, todo()); }
+    if (p === '/api/dev/todos') {
+      const n = ++asked;
+      if (holdNext) { holdNext = false; await gate; return J(res, todo()); }
+      return J(res, todo(n > 1 ? 'done' : ''));
+    }
     devStub(p, res);
   }, { framed: true });
   try {
     await f.waitForSelector('.todo-row');
+    await came(f, '/api/dev/todos', 1);   // 等首屏 load() 自带的那次待办拉取先完成
+    const base = asked;
+    holdNext = true;
     await say(page, { topic: 'todos', data: {} });
-    await until('第一次在路上', () => asked === 1);
+    await until(() => asked === base + 1, '第一次在路上');
     await say(page, { topic: 'todos', data: {} });
     await f.waitForSelector('.todo-row.done', { state: 'attached' });   // 已完成平时收着
-    go(); await came(f, '/api/dev/todos', 2);
+    go(); await came(f, '/api/dev/todos', base + 2);
     assert.ok(await f.$('.todo-row.done'), '旧的没盖回来');
   } finally { go(); await close(); }
 });
@@ -50,13 +57,15 @@ test('待议输入框正在拼字时来了新数据：等拼完再重画，字�
     devStub(p, res);
   }, { framed: true });
   try {
-    await f.waitForSelector('.triage-input'); await f.click('.triage-input');
+    await f.waitForSelector('.triage-input');
+    await came(f, '/api/dev/todos', 1);   // 等首屏 load() 自带的那次先完成
+    await f.click('.triage-input');
     const cdp = await page.context().newCDPSession(page);
     await f.evaluate(() => { window.first = document.querySelector('.triage-input'); });
     await cdp.send('Input.imeSetComposition', { text: 'xuan', selectionStart: 4, selectionEnd: 4 });
     text = '改问这个？';
     await say(page, { topic: 'todos', data: {} });
-    await came(f, '/api/dev/todos', 1);
+    await came(f, '/api/dev/todos', 2);
     assert.ok(await f.evaluate(() => window.first.isConnected), '拼字时输入框没换');
     await cdp.send('Input.insertText', { text: '选' });
     await f.waitForFunction(() => !window.first.isConnected && /改问这个/.test(document.body.textContent));
@@ -144,6 +153,6 @@ test('设置 › 连接：交给对话的按钮先写正在交给对话，交到
     assert.deepEqual([await btn('代码仓库'), await btn('甲站'), await btn('乙站')], [[true, '已交给对话'], [true, '已交给对话'], [true, '登录']]);
     await say(page, { topic: 'connections', data: {} });
     await row('代码仓库').locator('.int-btn', { hasText: '更改' }).waitFor();
-    await until('都变回来', async () => JSON.stringify([await btn('甲站'), await btn('乙站')]) === JSON.stringify([[false, '登录'], [false, '登录']]));
+    await until(async () => JSON.stringify([await btn('甲站'), await btn('乙站')]) === JSON.stringify([[false, '登录'], [false, '登录']]), '都变回来');
   } finally { go(); await close(); }
 });

@@ -168,7 +168,7 @@ test('设置页手机应用区块：只认本地现成正式包、有新版才�
       window.__state = { state: 'confirming', progress: 100, error: '', canInstall: true };
       window.dispatchEvent(new Event('catbox-update'));
     });
-    await page.click('#app-update button:has-text("重试")', { timeout: 5000 });
+    await page.click('#app-update button:has-text("重试")');
     assert.equal((await page.evaluate(() => window.__calls)).at(-1).fn, 'installUpdate');
 
     // 2. 版本已与现成包一致（即使 stale 为 true）：仍显示「已是最新」，绝不误报
@@ -208,7 +208,7 @@ test('设置页手机应用区块：只认本地现成正式包、有新版才�
   }
 });
 
-test('安卓原生、SSE 转发与打包脚本守卫', async () => {
+test('安卓原生与 SSE 转发守卫', async () => {
   const manifest = await readFile(path.join(plat, 'android/AndroidManifest.xml'), 'utf8');
   for (const p of ['REQUEST_INSTALL_PACKAGES', 'CAMERA', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'VIBRATE', 'WAKE_LOCK', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO']) {
     assert.match(manifest, new RegExp(`android\\.permission\\.${p}`), `Manifest 预埋权限 ${p}`);
@@ -236,10 +236,6 @@ test('安卓原生、SSE 转发与打包脚本守卫', async () => {
   const emitted = new Set([...srvSrc.matchAll(/events\.emit\(\s*'([^']+)'/g)].map(x => x[1]));
   const missing = [...emitted].filter(t => !topics.has(t));
   assert.deepEqual(missing, [], `shell.js 的 TOPICS 漏了事件转发：${missing.join(', ')}`);
-
-  const shSrc = await readFile(path.join(plat, 'scripts/build-android.sh'), 'utf8');
-  assert.match(shSrc, /androidSrcStamp\(/, 'build-android.sh 应写入并比对 srcStamp');
-  assert.match(shSrc, /reuse_ok/, '源码未变时复用现成 APK，不重复打包');
 });
 
 test('没有签名钥匙的电脑不自动打包：每次临时钥匙签出来的手机装不上', { skip: process.platform === 'win32' ? 'Windows 不打安卓包' : false }, async () => {

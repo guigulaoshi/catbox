@@ -8,7 +8,9 @@ import { chatPageServer, openBrowser } from './_browser.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url))), read = f => readFile(path.join(plat, f), 'utf8');
 const src = await read('lib/agent/chat.js');
-const phonesIn = new Function(`${src.slice(src.indexOf('const PHONE_RE'), src.indexOf('// 画好的一块里，普通文字中的号码'))}; return phonesIn;`)();
+const [from, to] = [src.indexOf('// phones:begin'), src.indexOf('// phones:end')];
+assert.ok(from >= 0 && to > from, 'chat.js 里认号码那一段要用 phones:begin / phones:end 圈着');
+const phonesIn = new Function(`${src.slice(from, to)}; return phonesIn;`)();
 const tels = s => phonesIn(s).map(x => x.tel);
 const browser = await openBrowser();
 test.after(() => browser?.close());

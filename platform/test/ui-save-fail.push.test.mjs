@@ -34,12 +34,10 @@ test('设置、重新数：没连上时说一声，设置留着原来的值，�
     await page.click('#limit-modes .pill:nth-child(1)');
     assert.deepEqual(await waitSaid(), ['没连上，稍后再试'], '额度用完时');
     assert.equal(await page.$eval('#limit-modes .pill:nth-child(2)', b => b.getAttribute('aria-checked')), 'true', '还是原来那个（等恢复后接着做）');
-    if (await page.$('#askact')) {
-      const was = await page.$eval('#askact', c => c.checked);
-      await page.$eval('#askact', c => c.click());
-      assert.deepEqual(await waitSaid(), ['没连上，稍后再试'], '动手前先问');
-      assert.equal(await page.$eval('#askact', c => c.checked), was, '勾没变');
-    }
+    const was = await page.$eval('#askact', c => c.checked);
+    await page.$eval('#askact', c => c.click());
+    assert.deepEqual(await waitSaid(), ['没连上，稍后再试'], '动手前先问');
+    assert.equal(await page.$eval('#askact', c => c.checked), was, '勾没变');
 
     await page.route('**/api/inventory/scan', r => r.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad Gateway</html>' }));
     await page.route('**/api/inventory?id=catbox', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ sections: [] }) }));

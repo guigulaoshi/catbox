@@ -24,7 +24,7 @@ const timeText = t => {
 };
 
 const KIND_LABEL = {
-  fg: '前台',
+  fg: '正在做',
   test: '后台 · 测试中',
   job: '后台命令',
   agent: '后台 · 子 Agent',
@@ -77,7 +77,7 @@ function draw(items, hadBefore) {
   left.append(el('i', 'cb-loading inline'), el('span', '', T(`共 ${items.length} 项任务运行中`)));
   const refreshBtn = el('button', 'w-btn', T('刷新'));
   refreshBtn.type = 'button';
-  refreshBtn.onclick = () => void load();
+  refreshBtn.onclick = async () => { if (refreshBtn.getAttribute('aria-busy') === 'true') return; refreshBtn.setAttribute('aria-busy', 'true'); try { await load(); } finally { refreshBtn.removeAttribute('aria-busy'); } };
   top.append(left, refreshBtn);
   frag.append(top);
 

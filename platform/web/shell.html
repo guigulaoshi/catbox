@@ -22,7 +22,7 @@
 <!-- 三栏：左边项目树，中间这个项目的那段对话（对话页在对话服务那边，/term/chat），右边这个项目的界面、文件、服务。
      窄屏（手机）采用统一布局：顶部三主 Tab（项目 / 对话 / 界面）+ 左右滑动同步；右侧功能 UI 页签统一固定在底部 Tab 栏。 -->
 <div id="hostmenu" class="menu hostmenu" role="menu" aria-label="换电脑" hidden></div>
-<div id="menu" class="menu" role="menu" hidden><button id="new" type="button" role="menuitem">新建</button><button id="foldkids" type="button" role="menuitem">收起下级</button><button id="pin" type="button" role="menuitem">置顶</button><button id="rename" type="button" role="menuitem">改名</button><button id="drop" type="button" role="menuitem">归档</button></div>
+<div id="menu" class="menu" role="menu" hidden><button id="new" type="button" role="menuitem">新建</button><button id="pin" type="button" role="menuitem">置顶</button><button id="rename" type="button" role="menuitem">改名</button><button id="drop" type="button" role="menuitem">归档</button></div>
 <header id="mtop" class="mtop" aria-label="导航">
   <nav class="mtop-tabs" role="tablist" aria-label="主视图">
     <button type="button" role="tab" data-pane="left" aria-selected="false"><span>列表</span><span id="navbadge" class="navbadge" hidden></span></button>
@@ -40,9 +40,9 @@
 <main id="cols" class="cols">
   <nav id="left" class="pane left" aria-label="列表">
     <div class="grip"><span class="paws" aria-hidden="true"></span><button id="home" class="home" type="button"><span class="logo" aria-hidden="true"><img src="/logo-box.png" alt=""><span class="lhead"><img src="/logo-head.png" alt=""></span></span><span class="hname"></span><span class="dot"></span></button><button id="homecaret" class="caret" type="button" aria-label="收起下级" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><button id="leftback" class="icon nav" type="button" aria-label="对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div>
-    <div id="tree" class="tree"><div class="cb-loading"></div></div>
+    <div id="tree" class="tree"><div class="cb-loading cb-pane"></div></div>
     <div id="lefttip" class="lefttip" role="status" hidden></div>
-    <div class="leftsearch" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="treeq" type="search" placeholder="搜对话" aria-label="搜对话" autocomplete="off" spellcheck="false" enterkeyhint="search"><button id="treeq-x" type="button" aria-label="清空" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="leftsearch" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="treeq" type="search" placeholder="搜对话和聊过的话" aria-label="搜对话和聊过的话" autocomplete="off" spellcheck="false" enterkeyhint="search"><button id="treeq-x" type="button" aria-label="清空" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="leftfoot"><button id="recycle" class="recycle" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><span>归档</span><small id="recycle-n" hidden></small></button></div>
   </nav>
   <div class="split" id="split1" role="separator" aria-label="左栏宽度" aria-orientation="vertical"></div>

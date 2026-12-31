@@ -82,13 +82,14 @@ test('resumeText：每样一行', () => {
 test('审核、模拟看门狗：进行中的那次如果对话停住且无后台任务满 1 分钟自动推它接着做；忙/在等/等额度/收尾/连推上限均不乱发', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'export-wd-'));
   const file = path.join(dir, 'release-tests.json');
-  const st = { t: Date.parse('2026-12-18T10:00:00Z'), busy: false, waiting: false, limited: false, sent: [] };
+  const st = { t: Date.parse('2026-12-18T10:00:00Z'), busy: false, waiting: false, limited: false, replies: false, sent: [] };
   const put = runs => writeFile(file, JSON.stringify({ runs }));
   const wd = createTierWatchdog({
     file, tier: { id: 'review', name: '优化', file: 'review-tests.json' },
     busy: async () => st.busy,
     waiting: async () => st.waiting,
     limited: async () => st.limited,
+    replies: async () => st.replies,
     send: async (id, text) => { st.sent.push([id, text]); return true; },
     stallMs: 60e3,
     cooldownMs: 300e3,
@@ -102,6 +103,9 @@ test('审核、模拟看门狗：进行中的那次如果对话停住且无后�
     st.busy = false; st.waiting = true; assert.equal(await wd.tick(), false);
     st.waiting = false; st.limited = true; assert.equal(await wd.tick(), false);
     st.limited = false;
+    // 派给别的对话的活还没回话：不算停住，等多久都不推
+    st.replies = true; for (let i = 0; i < 4; i++) { assert.equal(await wd.tick(), false); st.t += 90e3; }
+    st.replies = false;
     // 第一次看到停住只记时；未满 1 分钟不推
     assert.equal(await wd.tick(), false);
     st.t += 30e3; assert.equal(await wd.tick(), false);

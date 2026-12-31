@@ -1,5 +1,5 @@
 // Windows 的路径是反斜杠：只显示文件名的地方按两种斜杠切，不把整条路径显示出来
-// （Codex 改文件那一步「改 a.js」、「后台」页没人认领的进程标题）
+// （Codex 改文件那一步「改 a.js」、「进行中」页没人认领的进程标题）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -26,7 +26,7 @@ test('Codex 跑命令那一步：Windows 上包的那层 PowerShell / cmd 去掉
   assert.equal(codexItem({ type: 'commandExecution', command: "/bin/zsh -lc 'ls -la'" }).label, '跑命令 ls -la');
 });
 
-test('「后台」页没人认领的进程：Windows 上的命令路径只显示程序名', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+test('「进行中」页没人认领的进程：Windows 上的命令路径只显示程序名', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
   const runs = { runs: [], orphans: [{ pid: 4242, cmd: 'C:\\Program Files\\nodejs\\node.exe server.js', cwd: 'C:\\Users\\u\\proj', mb: 40, since: Date.now() - 60000, family: [] }] };
   const server = http.createServer(async (req, res) => {

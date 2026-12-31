@@ -23,7 +23,7 @@ async function copyText(btn, text) {
   } catch { /* 剪贴板不可用时用户可直接选中复制 */ }
 }
 
-let busy = false;
+let busy = false, told = [];   // told：刚重置完说的几句
 export const drawWebAccess = queued(drawWebAccessOnce);
 async function drawWebAccessOnce() {
   const box = $('web-access'), acts = $('web-acts');
@@ -37,8 +37,10 @@ async function drawWebAccessOnce() {
     if (busy) return;
     busy = true;
     btn.setAttribute('aria-busy', 'true');
+    told = [];
     try {
-      await post('/api/devices/web', patch);
+      const r = await post('/api/devices/web', patch);
+      if (r.out != null) told = [r.out ? `已重置，${r.out} 台用密码登录的设备退出了` : '已重置，没有别的设备是用密码登录的', ...(r.unsure ? [`还有 ${r.unsure} 台是以前连的，分不清是不是用密码登录的，没有动`, '不认得的，到「设备」里移除'] : [])];
     } catch (e) {
       alert(T(e.message || '没连上，稍后再试'));
     } finally {
@@ -108,13 +110,15 @@ async function drawWebAccessOnce() {
   pwCol.append(pwTop);
   const pwCode = el('code', 'web-code web-pw', info.password); pwCode.translate = false;
   pwCol.append(pwCode);
+  const notes = el('div', 'web-notes');
+  for (const line of told.length ? told : ['重置后，用密码登录的设备都会退出，要重新输新密码']) notes.append(el('div', 'web-note', line));
   const pwActs = el('div', 'int-acts');
   const cpPw = el('button', 'int-btn', '复制'); cpPw.type = 'button';
   cpPw.onclick = () => copyText(cpPw, info.password);
   const reset = el('button', 'int-btn', '重置密码'); reset.type = 'button';
   reset.onclick = () => update(reset, { reset: true });
   pwActs.append(cpPw, reset);
-  pwRow.append(pwCol, pwActs);
+  pwRow.append(pwCol, pwActs, notes);
   rows.push(pwRow);
 
   box.replaceChildren(...rows);

@@ -17,13 +17,15 @@ button { font: inherit; color: inherit; }
 .tobottom svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .tobottom:hover { border-color: var(--honey); color: var(--honey); }
 .older { display: contents; }
-.olderspin { min-height: 40px; }
 #log.drop { outline: 3px solid var(--honey); outline-offset: -3px; }
 .row { max-width: 760px; margin: 0 auto 12px; }
 .me { display: flex; justify-content: flex-end; }
 .me .sent { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 85%; }
 /* 刚发出去、还没确认的那句：淡一点，左边一个小转圈（不写字） */
 .me.sending .sent { opacity: .62; }
+.row.found { animation: found 2.4s ease-out; }
+@keyframes found { 0%, 45% { background: color-mix(in oklab, var(--honey) 26%, transparent); } 100% { background: transparent; } }
+.me .waits { color: var(--mute); font-size: 12px; }
 :is(.me, .ask) .spin { --cb-ring: currentColor; --cb-track: color-mix(in srgb, currentColor 24%, transparent); }
 /* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 /* ▲ 共用输入框 */
@@ -163,7 +165,7 @@ button { font: inherit; color: inherit; }
 .qchip.qsend { font-weight: 600; }
 /* 点了的那个：当场染成选中、带转圈，等电脑回音；同一张卡片别的先变淡 */
 .ask .answering, .qchip.qsend.answering:disabled { opacity: 1; border-color: var(--honey); background: var(--honey); color: #1b1408; }
-.ask .answering .spin { margin-right: 6px; vertical-align: -1px; }
+.ask .answering { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .ask :is(button, input):disabled:not(.answering) { opacity: .5; }
 .qown { width: 160px; padding: 6px 2px; border: 0; border-bottom: 1px solid color-mix(in oklab, var(--honey) 45%, var(--line)); background: transparent; color: var(--ink); font: 13px/1.3 -apple-system, "PingFang SC", sans-serif; outline: none; }
 .qown:focus { border-bottom-color: var(--honey); }
@@ -210,8 +212,7 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .workrow .runbar { margin: 0; }
 /* 离线时说的、还没发出去的话 */
 /* 离线时不知道那边做到哪了：不转圈、不计时；模型也取不到，不一直转 */
-:root[data-offline] .say .working .ring { opacity: .4; }
-:root[data-offline] .say .working .ring::before { animation: none; }
+:root[data-offline] .say .working .cb-loading { opacity: .4; --cb-run: paused; }
 :root[data-offline] #worktime { visibility: hidden; }
 :root[data-offline] #tunewait { display: none; }
 .heldsay { max-width: 760px; margin: 0 auto 6px; padding: 2px 10px; border-radius: 8px; background: var(--wash); font: 13px/1.5 -apple-system, "PingFang SC", sans-serif; }
@@ -231,10 +232,12 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .runbar:hover .barmore, .say .runbar:hover .bgmore { opacity: 1; color: var(--ink); }
 .say .bgwait { background: color-mix(in oklab, var(--mute) 10%, var(--wash)); }
 .say .bgwait:hover { background: color-mix(in oklab, var(--mute) 16%, var(--wash)); }
-.say .bgwait .ring { --cb-ring: color-mix(in oklab, var(--mute) 78%, var(--ink)); --cb-track: color-mix(in oklab, var(--mute) 28%, transparent); }
+.say .bgwait .cb-loading { --cb-ring: color-mix(in oklab, var(--mute) 78%, var(--ink)); --cb-track: color-mix(in oklab, var(--mute) 28%, transparent); }
 .say .bgwait .bglabel { color: color-mix(in oklab, var(--mute) 78%, var(--ink)); }
 .say .bgwait.testing { background: color-mix(in oklab, var(--mute) 14%, var(--wash)); }
 .say .bgwait.testing:hover { background: color-mix(in oklab, var(--mute) 20%, var(--wash)); }
+.say .switching .okmark { flex: none; font-style: normal; color: var(--ok, var(--honey)); }
+.say .switching .okmark::before { content: '✓'; }
 .say .switching { cursor: default; background: color-mix(in oklab, var(--honey) 10%, var(--wash)); }
 .say .switching:hover { background: color-mix(in oklab, var(--honey) 10%, var(--wash)); }
 .say .bgwait .bgitem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -343,10 +346,13 @@ body.resizing { user-select: none; cursor: row-resize; }
 
 .cover { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--paper); z-index: 5; }
 .cover[hidden] { display: none; }
-.cover .cb-loading { display: none; min-height: 0; }
+.cover .cb-loading { display: none; }
 .cover.wait .cb-loading { display: flex; }
 .cover p { white-space: pre-line; margin: 0; padding: 0 24px; max-width: 520px; text-align: center; line-height: 1.7; color: var(--mute); font-size: 14px; letter-spacing: .04em; }
 .cover.wait p { display: none; }
+.cover .covercmds { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.cover .covercmd { padding: 8px 12px; border-radius: 8px; background: var(--soft, rgba(127, 127, 127, .12)); color: var(--ink); font: 13px ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0; overflow-wrap: anywhere; user-select: all; }
+.cover .covercopy { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--ink); font-size: 13px; font-weight: 500; white-space: nowrap; }
 .cover button { border: 0; border-radius: 12px; padding: 11px 30px; background: var(--honey); color: var(--honey-ink); font: 700 16px -apple-system, "PingFang SC", sans-serif; cursor: pointer; }
 /* ▼ 共用输入框：别的页面的输入框照这几段来，由 bin/portable-sync.mjs 抄过去 */
 @keyframes breathe { 50% { opacity: .35; } }
@@ -391,6 +397,12 @@ body.resizing { user-select: none; cursor: row-resize; }
 .sure .acts { display: flex; justify-content: flex-end; gap: 8px; }
 .sure button { padding: 7px 16px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--ink); font: 14px -apple-system, "PingFang SC", sans-serif; cursor: pointer; }
 .sure button.main { border-color: var(--honey); background: var(--honey); color: var(--honey-ink); font-weight: 700; }
+/* 还没到的图先占个位置、转圈，不是一条细线 */
+.row img.pic:not([data-got]) { min-width: min(100%, 160px); min-height: 120px; background: var(--wash) url(/loading.svg) center / 26px no-repeat; }
+/* 离线、这段又没存到这台设备上：说一声，不留一片空白 */
+:root[data-offline] #log:empty::before { content: "这台设备上还没有这段的记录，连上电脑就能看到"; display: block; padding: 30vh 24px 0; text-align: center; color: var(--mute); }
+:root[data-offline]:lang(en) #log:empty::before { content: "This chat isn’t saved on this device yet. It will show up once your computer is reachable."; }
+.row .picbad { display: inline-block; margin: 6px 0; padding: 8px 12px; border: 1px dashed var(--line); color: var(--mute); font-size: 13px; }
 .row img.pic { display: block; max-width: min(100%, 420px); max-height: 360px; margin: 6px 0; border-radius: 0; border: 1px solid var(--line); background: var(--wash); }
 
 .say .usage { display: inline-flex; gap: 4px; align-items: center; flex: none; }
@@ -463,6 +475,9 @@ body.resizing { user-select: none; cursor: row-resize; }
 .say .pic .fname { font-size: 12.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .say .pic[data-wait] > :not(.up):not(.x) { opacity: .45; }
 .say .pic .up { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--ink); text-shadow: 0 0 4px var(--paper); }
+/* 文件卡片：百分比放在类型角标那里，不压着名字 */
+.say .pic.doc .up { position: static; flex: none; min-width: 30px; }
+.say .pic.doc[data-wait] .badge { display: none; }
 .say .pic[data-bad] { box-shadow: 0 0 0 2px var(--bad, #d64541); cursor: default; }
 .say .pic[data-bad][data-retry] { cursor: pointer; }
 .say .pic[data-bad][data-retry]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgb(214 69 65 / .55) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-2.64-6.36'/%3E%3Cpath d='M21 3v6h-6'/%3E%3C/svg%3E") center / 22px 22px no-repeat; pointer-events: none; }

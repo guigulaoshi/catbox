@@ -13,12 +13,11 @@ import { createTree } from '../core/tree.mjs';
 import { createChats as createTalks, earlier } from '../core/chats.mjs';
 import { createSwitch } from '../lib/agent/switch.mjs';
 import { createAgents } from '../lib/agent/agents.mjs';
+import { until } from './_until.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await sleep(10); } };
 
 // 读 SSE 流前 n 条 data 消息
-async function readSse(url, headers, count = 1, timeoutMs = 2000) {
+async function readSse(url, headers, count = 1, timeoutMs = 20000) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   const out = [];
@@ -42,6 +41,7 @@ async function readSse(url, headers, count = 1, timeoutMs = 2000) {
     }
   } catch (e) {
     if (e.name !== 'AbortError') throw e;
+    assert.fail(`等不到：${url} 的 ${count} 条推送，只收到 ${out.length} 条`);
   } finally {
     clearTimeout(timer);
     ac.abort();
@@ -335,7 +335,14 @@ test('一句没聊过就换 Agent：不写交接稿、没有要带去的话；�
   const chat = { term: async api => (api === 'sessions' ? reply(200, { sessions: [{ id: 'proj', kind: 'chat', phase: 'idle' }] }) : api === 'agent/snapshot' ? snap : reply(200, {})), ensure: async () => ({ ok: true, kind: 'chat' }), logFor: async () => null };
   const sw = createSwitch({ agents, chat, store: talks, dir: handoffs, wait: 1 });
   assert.equal((await sw.move('proj', 'codex')).agent, 'codex'); assert.equal(existsSync(handoffs), false);
-  snap = reply(500, {}); await sw.move('proj', 'claude'); assert.equal((await readdir(handoffs)).length, 1, '读不出来的不当成没聊过');
+  snap = reply(404, {}); await sw.move('proj', 'claude'); assert.equal(existsSync(handoffs), false, '建好从没打开过的也算没聊过');
+  // 用户叫停以后再换：交接稿和带过去的那句都写明别自己接着做
+  snap = reply(200, { agent: 'claude', native: 'aaaaaaaa-1111', phase: 'done', items: [{ k: 'me', text: '跑一遍长任务', at: 1, endAt: 2, broke: 'stop' }, { k: 'note', text: '已停下', at: 2 }] });
+  await sw.move('proj', 'codex');
+  const stopped = (await readdir(handoffs)).find(f => /^handoff-\d+\.md$/.test(f)), said = await readFile(path.join(handoffs, stopped), 'utf8');
+  assert.match(said, /用户自己叫停的/); assert.doesNotMatch(said, /没做完的接着做完/);
+  await rm(handoffs, { recursive: true, force: true }); await talks.setHandoff('proj', null); await sw.move('proj', 'claude'); await rm(handoffs, { recursive: true, force: true }); await talks.setHandoff('proj', null);
+  snap = reply(500, {}); await sw.move('proj', 'codex'); assert.equal((await readdir(handoffs)).length, 1, '读不出来的不当成没聊过');
 });
 
 test('换 Agent 交接（switch.mjs）：Claude → Codex 写交接稿，换回 Claude 不复接旧会话而是在当前目录新开一段并带完整往来', async () => {

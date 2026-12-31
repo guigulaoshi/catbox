@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { lockResources } from '../core/lock-resources.mjs';
+import { until } from './_until.mjs';
 import { overlayBounds, overlayCopy, overlayHtml, pickScreenHolder, startScreenOverlay } from '../app/screen-overlay.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -102,7 +103,7 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
       body: JSON.stringify({ name: 'screen', chat: 'demo', what: '点击发布按钮', hold: true }),
     });
     assert.equal(takeRes.status, 200);
-    for (let i = 0; i < 60 && !(instances[0]?.visible); i++) await new Promise(r => setTimeout(r, 50));
+    await until(() => instances[0]?.visible, '浮窗亮出来');
 
     assert.equal(instances.length, 1);
     const w = instances[0];
@@ -126,7 +127,7 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
       body: JSON.stringify({ name: 'screen', chat: 'demo', hold: true }),
     });
     assert.equal(giveRes.status, 200);
-    for (let i = 0; i < 60 && w.visible; i++) await new Promise(r => setTimeout(r, 50));
+    await until(() => !w.visible, '浮窗收起');
     assert.equal(w.visible, false, '放锁后浮窗自动隐藏');
   } finally {
     ctl.stop();

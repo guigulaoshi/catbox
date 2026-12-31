@@ -33,8 +33,10 @@ final class Uploads implements UploadEngine.Env {
   static final int KEEP_FINISHED = 100, MAX_PENDING = 300;
 
   interface Listener { void changed(UploadEngine.Task t); }
+  interface UriGuard { boolean inUse(String uri); }
   static volatile Listener listener;       // 页面在时收事件
   static volatile Listener service;        // 上传服务画通知
+  static volatile UriGuard uriGuard;       // 本地素材仍在用的相册 URI 不撤长期读权限
 
   private static Uploads instance;
   static synchronized Uploads get(Context c) {
@@ -162,6 +164,18 @@ final class Uploads implements UploadEngine.Env {
     return t != null && t.host.equals(host) && !t.removed ? t : null;
   }
 
+  // 给 local.keep 找刚传完的任务：即使网页先调了 upload.remove，只要清单里还没过期就能登记
+  synchronized UploadEngine.Task findKeepable(String id, String host) {
+    UploadEngine.Task t = tasks.get(id);
+    return t != null && t.host.equals(host) ? t : null;
+  }
+
+  synchronized boolean usesUri(String uri) {
+    if (uri == null || uri.isEmpty()) return false;
+    for (UploadEngine.Task t : tasks.values()) if (uri.equals(t.uri)) return true;
+    return false;
+  }
+
   void cancel(UploadEngine.Task t) {
     engine.cancel(t);
     t.nextAt = 0;
@@ -200,6 +214,8 @@ final class Uploads implements UploadEngine.Env {
   }
   private void release(String uri) {
     for (UploadEngine.Task t : tasks.values()) if (t.uri.equals(uri)) return;
+    UriGuard g = uriGuard;
+    if (g != null && g.inUse(uri)) return;
     try { ctx.getContentResolver().releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) { }
   }
 

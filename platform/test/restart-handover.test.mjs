@@ -24,10 +24,10 @@ import { createRelay } from '../core/relay.mjs';
 import { createRuns } from '../core/runs.mjs';
 import { createSchedules } from '../core/schedules.mjs';
 import { IS_WIN, alive, killTree, shellArgv } from '../lib/os.mjs';
+import { until } from './_until.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, what, ms = 10000) => { for (const end = Date.now() + ms; !(await ok());) { if (Date.now() > end) assert.fail(`等不到：${what}`); await sleep(20); } };
 const temp = async t => { const d = await mkdtemp(path.join(tmpdir(), 'handover-')); t.after(() => rm(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })); return d; };
 const shell = shellArgv({ login: false });
 // 假驱动：记下送给 Agent 的话和当成回答的话，事件由测试发
