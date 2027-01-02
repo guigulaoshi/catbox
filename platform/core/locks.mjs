@@ -201,6 +201,19 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
     for (const e of all) if (map[e.chat]) { e.chat = map[e.chat]; hit = true; }
     if (hit) changed();
   }
+  // 彻底删掉的对话：释放它占着的锁和排队项
+  function forget(ids) {
+    const drop = new Set(ids || []);
+    if (!drop.size) return;
+    let touched = false;
+    const toDrop = new Set();
+    for (const h of holders.values()) if (drop.has(h.chat)) { delete h.under; toDrop.add(h.ticket); }
+    for (const t of toDrop) touched = releaseTicket(t) || touched;
+    const before = queue.length;
+    queue = queue.filter(e => !drop.has(e.chat));
+    if (queue.length !== before) touched = true;
+    if (settle() || touched) changed();
+  }
   function list() {
     const all = new Set(holders.keys());
     for (const e of queue) for (const n of e.names) all.add(n);
@@ -237,5 +250,5 @@ export function createLocks({ alive = aliveDefault, now = Date.now, onChange = n
     if (req.method === 'POST' && url.pathname === '/api/locks/give') return answer(async () => give(await body()));
     return false;
   }
-  return { take, give, list, waits, remap, tick, close, handle };
+  return { take, give, list, waits, remap, forget, tick, close, handle };
 }

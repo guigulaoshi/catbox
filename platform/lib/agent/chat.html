@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <script>(() => { const t = new URLSearchParams(location.search).get('tone'); if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.dataset.mode = 'dark'; })();</script>
-<script src="/i18n.js"></script>
 <style>
+/* 正文还没到时画的是空白画布：外壳是深色、这页还没说自己是什么色，Safari 会铺一层白的。底色和 color-scheme 写在最前面，不排在脚本和样式表后面 */
+html:not(.booted) { background: #fff; color-scheme: light; }
+:root[data-mode="dark"]:not(.booted) { background: #16171c; color-scheme: dark; }
 /* 样式表还没到（或者没加载成功正在重试）时，只露出一个加载转圈，不露出没样式的白底输入框 */
 html:not(.booted) body > :not(#boot) { visibility: hidden; }
 /* 和平台一样的蜂蜜色转圈（/loading.svg，和外壳垫的、.cb-page 同一点）：样式表还没到，写在这里 */
@@ -12,13 +14,14 @@ html:not(.booted) body > :not(#boot) { visibility: hidden; }
 :root[data-mode="dark"] #boot { background-color: #16171c; }
 html.booted #boot { display: none; }
 </style>
+<script src="/i18n.js"></script>
 <script>
 // 样式表没加载成功就换个地址重取几次；页面脚本没加载成功或者一直没起来，整页重开（一分钟内最多重开一次）
 (() => {
   const root = document.documentElement;
   let tries = 0, js = false;
   const ok = new WeakSet(); // 真加载成功的（失败的也会有一张空的 sheet，不能看 sheet 在不在）
-  const sheets = () => [...document.querySelectorAll('link[rel="stylesheet"]')];
+  const sheets = () => [...document.querySelectorAll('link[rel="stylesheet"][onload]')];   // 只等本页自己带的：正文里临时插的（公式样式）不会来报到，算进来就永远揭不开
   const check = () => { if (js && sheets().every(l => ok.has(l))) root.classList.add('booted'); };
   window.catboxCssOk = l => { ok.add(l); check(); };
   const reload = () => { let last = 0; try { last = +sessionStorage.getItem('catbox.bootReload') || 0; sessionStorage.setItem('catbox.bootReload', String(Date.now())); } catch { /* 存不了也照样重开 */ } if (Date.now() - last > 60000) location.reload(); };
@@ -89,6 +92,7 @@ html.booted #boot { display: none; }
 <script src="/raw/catbox/web/vendor/marked-katex-extension.umd.js"></script>
 <script src="/raw/catbox/web/headset.js"></script>
 <script src="/raw/catbox/web/enter.js"></script>
+<script src="/raw/catbox/web/mic-key.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

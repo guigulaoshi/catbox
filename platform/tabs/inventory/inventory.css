@@ -3,7 +3,7 @@
 @media (prefers-color-scheme: dark) { :root { --paper: #16171c; --ink: #eceef3; --mute: #9a9cab; --line: #2a2c35; --wash: #22242c; --honey-deep: #5b4a1c; --bad: #f87171; --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #9887ef; --s5: #e24d8b; --s6: #0aac23; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 -apple-system, "PingFang SC", sans-serif; -webkit-font-smoothing: antialiased; }
-main { padding: 18px 22px 48px; max-width: 760px; }
+main { padding: 18px 22px 48px; max-width: 880px; margin: 0 auto; }
 button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--honey); outline-offset: 1px; }
 .top { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 22px; }

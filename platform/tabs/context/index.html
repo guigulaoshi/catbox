@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/i18n.js"></script>
+<script src="/raw/catbox/web/keep.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档</title>
 <link rel="stylesheet" href="context.css">
@@ -15,6 +16,7 @@
     <button type="button" role="tab" data-tab="about" aria-selected="true">简介</button>
     <button type="button" role="tab" data-tab="rules" aria-selected="false">规范</button>
     <button type="button" role="tab" data-tab="files" aria-selected="false">文件</button>
+    <button type="button" role="tab" data-tab="size" aria-selected="false">大小</button>
   </nav>
   <div id="pane-about">
     <div id="list">
@@ -64,6 +66,7 @@
     <div id="file-crumbs" class="crumbs" translate="no"></div>
     <div id="file-list" class="rows"><div class="cb-loading cb-page"></div></div>
   </div>
+  <div id="pane-size" class="size-pane" hidden></div>
 </main>
 <script type="module" src="context.js"></script>
 </body>

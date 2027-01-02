@@ -3,11 +3,12 @@
 // 认完：对话服务在 /term/ 下面（term-proxy.mjs）；设备配对在本机管；改东西的请求要带本机请求标记 X-Catbox: 1；
 // 再按顺序交给各路由（handlers：ctx => 接了回真），都不接的 GET 问 files，最后是静态页（pages）。
 import http from 'node:http';
-import https from 'node:https';
+import http2 from 'node:http2';
 import { createHash, X509Certificate } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { deviceName, reachHosts } from './devices.mjs';
+import { cutRequest, cutResponse } from './proxy-relay.mjs';
+import { deviceName, isPad, reachHosts } from './devices.mjs';
 import { computerName } from './os.mjs';
 import { frameCsp } from './csp.mjs';
 import { ticketed } from './svc-proxy.mjs';
@@ -22,6 +23,37 @@ const sysSay = text => (DISK.test(text) ? '文件读写失败，看看磁盘是�
 // 没配对的请求：内容只收这么多、这么久（登录、输配对码只有几十个字）
 const GUEST_MAX = 4096, GUEST_MS = 15e3;
 const LOCAL = /^(127\.0\.0\.1|localhost)(:\d+)?$/;
+// HTTP/2 规范禁止的逐跳响应头（上游 HTTP/1.1 服务或 SSE 可能会带，经 4502 HTTP/2 返回时统一剔除）
+const H2_FORBIDDEN = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'http2-settings']);
+function cleanH2Headers(headers) {
+  if (!headers) return headers;
+  if (Array.isArray(headers)) {
+    const out = [];
+    for (let i = 0; i < headers.length; i += 2) {
+      if (!H2_FORBIDDEN.has(String(headers[i]).toLowerCase())) out.push(headers[i], headers[i + 1]);
+    }
+    return out;
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!H2_FORBIDDEN.has(k.toLowerCase()) && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+function h2Compat(req, res) {
+  if (req.httpVersionMajor < 2) return;
+  if (!req.headers.host && req.headers[':authority']) req.headers.host = req.headers[':authority'];
+  // HTTP/2 的 res 没有 destroyed：各处靠它认「对方走了」，这里补上
+  let gone = false;
+  res.stream?.once('close', () => { gone = true; });
+  Object.defineProperty(res, 'destroyed', { configurable: true, get: () => gone || !!res.stream?.destroyed });
+  const rawSet = res.setHeader.bind(res), rawHead = res.writeHead.bind(res);
+  res.setHeader = (name, value) => (H2_FORBIDDEN.has(String(name).toLowerCase()) ? res : rawSet(name, value));
+  res.writeHead = (status, ...rest) => {
+    const headers = rest.find(x => x && typeof x === 'object');
+    return headers ? rawHead(status, cleanH2Headers(headers)) : rawHead(status);
+  };
+}
 
 // devices：createDevices 造的；term：对话服务的转发；
 // landing(ua)：设备配对完跳到哪一页；pages：地址 → 静态文件（相对 root）；pageHeaders(地址)：静态页另加的响应头（内容安全策略这些）；
@@ -34,10 +66,14 @@ const LOST = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><met
 body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--ink)}
 main{padding:24px;text-align:center}h1{font-size:18px;margin:0 0 10px;white-space:nowrap}a{color:var(--mute);white-space:nowrap}</style><link rel="stylesheet" href="/theme.css"></head>
 <body><main><h1>页面不存在</h1><a href="/">回到首页</a></main></body></html>`;
-export function createPlatform({ devices, term, svc = null, handlers = [], files = [], pages = {}, root, pageHeaders = () => ({}), landing = () => '/', tls = null, sitePort = 4322, hosts = () => [], pairPage = '', open = {}, outPages = null, guestMs = GUEST_MS, onError = () => {} }) {
+const devToken = req => /(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1] || '';
+const whoOf = (ua, touch = false) => (ua ? { fp: `${deviceName(ua, touch)}|${ua.slice(0, 300)}`, pad: isPad(ua, touch) } : {});
+export function createPlatform({ devices, term, svc = null, handlers = [], files = [], pages = {}, root, pageHeaders = () => ({}), landing = () => '/', tls = null, sitePort = 4322, hosts = () => [], pairPage = '', open = {}, outPages = null, guestMs = GUEST_MS, h2TickMs = 30000, cutMs = 2000, onError = () => {} }) {
   // 各台设备现在开着的响应（长连接也在里面）：移除一台时当场断掉，不等它自己断
   const openBy = new Map();
-  const cut = (id, except) => { for (const r of openBy.get(id) || []) if (r !== except) r.destroy(); };
+  // 当前活跃请求清单与最近外网请求环形记录（只读诊断用：查长连接/SSE 占用、协议版本与最近请求状态）
+  const live = new Set(), recent = [];
+  const cut = (id, except) => { for (const r of openBy.get(id) || []) if (r !== except) cutResponse(r); };
   const looseFile = async at => {
     const name = /^\/([\w-]+(?:\.[\w-]+)*\.(?:js|css|svg|png))$/.exec(at)?.[1];
     return name && await stat(path.join(root, 'web', name)).then(s => s.isFile(), () => false) ? `web/${name}` : '';
@@ -51,18 +87,29 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
     } catch { return false; }
   };
   const handler = remote => async (req, res) => {
+    h2Compat(req, res);
     // HEAD 照 GET 走：保留 req.isHead 供大文件下载接口跳过正文读取
     if (req.method === 'HEAD') { req.isHead = true; req.method = 'GET'; }
     if (remote) gzipResponse(req, res);
     // 认出是配过对的才放开；没认出来的，回了话还没发完的就断开，不让它挂着占连接
     let known = !remote;
-    if (remote) res.once('finish', () => { if (known || req.complete) return; req.resume(); setTimeout(() => { if (!req.complete) req.destroy(); }, 2000).unref(); });
+    // HTTP/2 的 res 要等流关了才报 finish，那时已经没什么可断的：看流自己的
+    if (remote) (req.httpVersionMajor >= 2 ? res.stream : res).once('finish', () => { if (known || req.complete) return; req.resume(); setTimeout(() => { if (!req.complete) cutRequest(req); }, cutMs).unref(); });
     const from = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
     // 不管哪条路由发的（/raw、说明页、转发的服务页）默认都不许别的网站嵌；自己写了 CSP 的以它为准
     res.setHeader('Content-Security-Policy', frameCsp(remote));
     let url;
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); }
     catch { res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify({ error: '请求格式不正确' })); return; }
+    const conn = { remote, ver: req.httpVersion || '1.1', method: req.isHead ? 'HEAD' : req.method, path: url.pathname + url.search, device: '', at: Date.now() };
+    live.add(conn);
+    res.once('close', () => {
+      live.delete(conn);
+      if (remote) {
+        recent.push({ at: conn.at, ver: conn.ver, method: conn.method, path: url.pathname + (url.searchParams.has('id') ? `?id=${url.searchParams.get('id')}` : ''), status: res.statusCode || 0, ms: Date.now() - conn.at, device: conn.device });
+        if (recent.length > 300) recent.shift();
+      }
+    });
     const serve = async (file, at, more = {}) => {
       const data = await readFile(path.join(root, file));   // 先读：读不到时还没回头，下面能回 500 而不是一个空的 200
       // 页面（html）每次都整份发；脚本、样式、图标带版本号，每次来问一句，没变就回 304 不重发
@@ -105,10 +152,8 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       // 设备配对：配对地址换凭据（Cookie catbox_dev，一年）
       const pairing = remote && req.method === 'GET' ? /^\/p\/([0-9a-f]{18})$/.exec(url.pathname) : null;
       if (pairing) {
-        const ua = req.headers['user-agent'] || '';
-        const oldToken = /(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1] || '';
-        const fp = ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '';
-        const token = await devices.pair(pairing[1], deviceName(ua), { fp, oldToken });
+        const ua = req.headers['user-agent'] || '', oldToken = devToken(req);
+        const token = await devices.pair(pairing[1], deviceName(ua), { ...whoOf(ua), oldToken, from });
         // 码用过了或过期了：已经配对过的（App 重开又拿同一个地址进来）照常进去；没配对的去配对页，不露 JSON 报错
         if (!token) { res.writeHead(302, { Location: (await devices.check(oldToken)) ? landing(ua) : '/', 'Cache-Control': 'no-store' }); return res.end(); }
         res.writeHead(302, { Location: landing(ua), 'Set-Cookie': `catbox_dev=${token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict`, 'Cache-Control': 'no-store' });
@@ -117,15 +162,16 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       // 浏览器登录页查询当前是否开启了网页版密码登录（不暴露密码本身）
       if (remote && req.method === 'GET' && url.pathname === '/api/devices/auth-mode') {
         const info = devices.webInfo ? await devices.webInfo() : { enabled: false };
-        return send(200, { password: !!info.enabled });
+        const wait = info.enabled ? devices.webWait?.(from) || 0 : 0;   // 正锁着：刷新过的登录页接着倒数
+        const why = await devices.whyOut?.(devToken(req));   // 拿着被退出的旧凭据回来的：说得出为什么要重新登录
+        return send(200, { password: !!info.enabled, ...(why ? { why } : {}), ...(wait ? { retryAfter: wait } : {}) });
       }
       // 网页版固定密码登录：校验通过后与配对一致，发设备 Cookie 并记入设备列表
       if (remote && req.method === 'POST' && url.pathname === '/api/devices/login') {
         if (req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
         if (!devices.pairPassword) return send(403, { error: '网页版密码登录未开启' });
-        const ua = req.headers['user-agent'] || '';
-        const oldToken = /(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1] || '';
-        const r = await devices.pairPassword(String((await body()).password || ''), deviceName(ua), { fp: ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '', oldToken, from });
+        const ua = req.headers['user-agent'] || '', oldToken = devToken(req);
+        const j = await body(), r = await devices.pairPassword(String(j.password || ''), deviceName(ua, j.touch), { ...whoOf(ua, j.touch), oldToken, from });
         if (r.locked) return send(429, { error: '密码错太多次，请稍后再试', retryAfter: r.retryAfter || 60 });
         if (!r.ok || !r.token) return send(403, { error: '密码不对' });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `catbox_dev=${r.token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict`, 'Cache-Control': 'no-store' });
@@ -134,9 +180,8 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
       // 输 6 位数字配对（iPhone 主屏幕 App）：对上了和配对地址一样发凭据
       if (remote && req.method === 'POST' && url.pathname === '/api/devices/pin') {
         if (req.headers['x-catbox'] !== '1') return send(403, { error: '缺少本机请求标记' });
-        const ua = req.headers['user-agent'] || '';
-        const oldToken = /(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1] || '';
-        const token = await devices.pairPin(String((await body()).pin || ''), deviceName(ua), { fp: ua ? `${deviceName(ua)}|${ua.slice(0, 300)}` : '', oldToken, from });
+        const ua = req.headers['user-agent'] || '', oldToken = devToken(req);
+        const j = await body(), token = await devices.pairPin(String(j.pin || ''), deviceName(ua, j.touch), { ...whoOf(ua, j.touch), oldToken, from });
         if (!token) return send(403, { error: '配对码不对或过期了' });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': `catbox_dev=${token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict`, 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify({ ok: true, to: landing(ua) }));
@@ -145,10 +190,11 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         if (!remote && !LOCAL.test(req.headers.host || '')) return send(403, { error: '只接受本机访问' });
         return await outPages.serve({ req, res, url, remote });
       }
-      const device = remote ? await devices.check(/(?:^|;\s*)catbox_dev=([0-9a-f]+)/.exec(req.headers.cookie || '')?.[1]) : null;
+      const device = remote ? await devices.check(devToken(req), from) : null;
       const outside = remote && !device;
       known = !outside;
       if (device?.id) {
+        conn.device = device.name || device.id;
         const set = openBy.get(device.id) || openBy.set(device.id, new Set()).get(device.id);
         set.add(res);
         res.once('close', () => { set.delete(res); if (!set.size && openBy.get(device.id) === set) openBy.delete(device.id); });
@@ -184,7 +230,7 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         for (const id of out || []) cut(id, res);   // 退出的那几台正开着的连接当场断掉
         return;
       }
-      if (url.pathname === '/api/devices' && req.method === 'GET') return send(200, { devices: await devices.list() });
+      if (url.pathname === '/api/devices' && req.method === 'GET') return send(200, { devices: (await devices.list()).map(d => (d.id === device?.id ? { ...d, me: true } : d)) });
       if (url.pathname === '/api/devices/pair' && req.method === 'POST' && req.headers['x-catbox'] === '1') {
         const code = devices.newCode();
         const pin = tls?.cert ? createHash('sha256').update(new X509Certificate(tls.cert).raw).digest('hex') : '';
@@ -227,15 +273,16 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
         if (status === 413) {
           // 不带 Connection: close 也不立刻掐断 socket，让 req.resume() 排空剩余请求体，避免客户端还在写时触发 TCP RST 冲掉 413 响应；2 秒后仍未结束再强关防慢速占连接
           send(413, { error: error.message });
-          const killer = setTimeout(() => req.destroy(), 2000);
+          const killer = setTimeout(() => cutRequest(req), cutMs);
           killer.unref();
           req.once('end', () => clearTimeout(killer));
         } else send(status, { error: sys ? sysSay(String(error.code)) : plain ? error.message : error instanceof SyntaxError ? '请求内容读不懂' : '服务出错了' });
-      } else res.end();
+      } else if (!res.writableEnded) cutResponse(res);   // 发到一半出错：不补正常结尾，对方才知道没发完
     }
   };
   const server = http.createServer(handler(false));
-  const site = tls ? https.createServer(tls, handler(true)) : null;
+  // 外网口（4502）启用 HTTP/2（兼容 HTTP/1.1）：手机 WebView 与浏览器对同源 HTTP/1.1 仅有 6 条并发连接上限，多路 SSE/媒体/页面并发容易占满卡死；HTTP/2 复用单条连接彻底解除上限
+  const site = tls ? http2.createSecureServer({ ...tls, allowHTTP1: true }, handler(true)) : null;
   // 手机传大文件要好几分钟：不按 Node 默认的五分钟掐断（只收请求头仍有时限）；
   // keepAliveTimeout 拉长到 65 秒（Node 默认只有 5 秒，手机/Tailscale 稍歇几秒就会被服务端主动关连接，频繁重做 TLS 握手并触发误判离线）
   server.requestTimeout = 0;
@@ -245,6 +292,33 @@ export function createPlatform({ devices, term, svc = null, handlers = [], files
     site.requestTimeout = 0;
     site.keepAliveTimeout = 65000;
     site.headersTimeout = 70000;
+    // 连进来的全部记着：带 HTTP/2 的服务没有 closeAllConnections，要全断时自己断（HTTP/1.1 的也在里面）
+    const sockets = new Set(), h2Sessions = new Set();
+    site.on('connection', s => { sockets.add(s); s.once('close', () => sockets.delete(s)); });
+    site.on('session', s => {
+      h2Sessions.add(s); s.once('close', () => h2Sessions.delete(s));
+      // 上面的空闲时限管不到 HTTP/2：每半分钟问一声，连着三次对方一个字节都没来（换了网、半断的）就断开；连着三次没有请求在跑的正常收掉
+      let open = 0, read = -1, quiet = 0, idle = 0;
+      s.on('stream', x => { open++; x.once('close', () => { open--; }); });
+      const tick = setInterval(() => {
+        if (s.destroyed || s.closed) { if (s.destroyed) clearInterval(tick); else if (++quiet > 3) s.destroy(); return; }
+        const now = s.socket?.bytesRead ?? 0;
+        quiet = now === read ? quiet + 1 : 0; read = now; idle = open ? 0 : idle + 1;
+        if (quiet >= 3) s.destroy();
+        else if (idle >= 3) s.close();
+        else try { s.ping(() => {}); } catch { /* 正在收 */ }
+      }, h2TickMs);
+      tick.unref(); s.once('close', () => clearInterval(tick));
+    });
+    const rawCloseIdle = site.closeIdleConnections?.bind(site);
+    site.closeIdleConnections = () => {
+      rawCloseIdle?.();
+      for (const s of h2Sessions) { try { s.close(); } catch { /* ignore */ } }
+    };
+    site.closeAllConnections = () => {
+      for (const s of [...h2Sessions]) { try { s.destroy(); } catch { /* ignore */ } }
+      for (const s of [...sockets]) s.destroy();
+    };
   }
-  return { server, site };
+  return { server, site, activeConns: () => [...live], recentConns: () => [...recent] };
 }

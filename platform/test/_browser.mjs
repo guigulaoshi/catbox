@@ -49,6 +49,15 @@ export async function openBrowser({ own = false, args } = {}) {
   if (process.env.CATBOX_PW_WS && !own && !args) { const b = await pw.chromium.connect(process.env.CATBOX_PW_WS).catch(() => null); if (b) return b; }
   return pw.chromium.launch({ executablePath: headlessShell(), headless: true, args }).catch(e => missing(`无头浏览器起不来：${e.message}`));
 }
+// 只在 WebKit（iPhone、iPad 的 Safari 用它）上坏的用这个测。它不在工具清单里：没装、起不来一律回 null 跳过，推送档也不算没过
+export async function openWebkit() {
+  const pw = playwright(), cache = cacheDir();
+  if (!pw || !existsSync(cache)) return null;
+  const num = d => Number(d.split('-')[1]) || 0;
+  const bin = readdirSync(cache).filter(d => /^webkit-\d+$/.test(d)).sort((a, b) => num(b) - num(a))
+    .flatMap(d => ['pw_run.sh', 'Playwright.exe'].map(x => path.join(cache, d, x))).find(f => existsSync(f));
+  return bin ? pw.webkit.launch({ executablePath: bin, headless: true }).catch(() => null) : null;
+}
 // 平时缺浏览器就跳过界面测试；推送档（CATBOX_NEED_BROWSER）里算没过，不能整批没测还说全过
 function missing(why) { if (process.env.CATBOX_NEED_BROWSER === '1') throw new Error(why); return null; }
 export async function launchSharedBrowser() {
@@ -69,7 +78,7 @@ export async function phonePage(browser) {
 }
 
 // 对话页的假服务：handle(req, res, 路径) 写了回应就算它接了；没接的 /term/api/、/api/ 回 {}，其余照平台的路给对话页的静态文件
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.webp': 'image/webp' };
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png' };
 export async function chatPageServer(handle = () => false) {
   const server = http.createServer(async (req, res) => {
     const p = new URL(req.url, 'http://x').pathname;
@@ -86,7 +95,7 @@ export async function chatPageServer(handle = () => false) {
       if (candidate && candidate.startsWith(plat + path.sep)) file = candidate;
     }
     else if (p === '/i18n.js') file = path.join(plat, 'web/i18n.js');
-    else if (['/loading.css', '/loading.svg', '/android-bridge.js'].includes(p)) file = path.join(plat, 'web', p.slice(1));
+    else if (['/loading.css', '/loading.svg', '/android-bridge.js', '/logo-small.png'].includes(p)) file = path.join(plat, 'web', p.slice(1));
     else if (p === '/theme.css') { res.writeHead(200, { 'Content-Type': 'text/css' }); return res.end(''); }
     const body = file && await readFile(file).catch(() => null);
     if (!body) { res.writeHead(404); return res.end(); }

@@ -391,7 +391,7 @@ test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更�
     await page.waitForSelector('#desk-refresh:not(.offline)', { state: 'attached', timeout: 15000 });
     await page.waitForFunction(() => {
       const b = document.getElementById('offbar');
-      return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '还有 2 处没交上，打开对话看原因';
+      return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '有 2 句离线时写的话，等你定还发不发';
     }, null, { timeout: 10000 });
     await chatFrame.waitForFunction(() => document.querySelectorAll('#heldsay .heldrow button').length >= 4);
 
@@ -399,7 +399,7 @@ test('离线排队消息冲突确认：处理一条时顶部 #offbar 立刻更�
     await chatFrame.locator('#heldsay .heldrow').first().locator('button:has-text("不发了")').click();
     await page.waitForFunction(() => {
       const b = document.getElementById('offbar');
-      return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '还有 1 处没交上，打开对话看原因';
+      return b && !b.hidden && b.dataset.kind === 'todo' && document.getElementById('offbar-text')?.textContent === '有 1 句离线时写的话，等你定还发不发';
     });
 
     // 点第二条「发送」：发完后 #heldsay 与顶部 #offbar 立刻隐藏（不等 12 秒到期）

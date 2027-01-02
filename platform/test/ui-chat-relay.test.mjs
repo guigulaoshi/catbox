@@ -96,3 +96,26 @@ for (const [where, lang, reqBadge, repBadge, fromWord] of [
     }
   });
 }
+
+for (const [where, lang, from, more] of [['桌面', 'zh', '来自 剪辑', '给 Agent 的说明'], ['手机', 'en', 'From Edit', 'Details for the Agent']]) {
+  test(`用户在剪辑页提交的批注（${where}、${lang}）：像自己说的话，细节收着，点开才看`, { skip }, async () => {
+    const items = [{ k: 'me', at: 1000, text: '【用户在「剪辑」页提交】\n1. [00:01.0] 标题底色改成深绿色\n2. [00:05.0] 这里慢一点\n\n【给 Agent 的说明】\n请按这 2 条批注修改剪辑工程 project/剪辑.otio' }];
+    const srv = await chatPageServer(async (req, res, p) => {
+      const json = b => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(b)); };
+      if (p === '/term/api/open') return json({ kind: 'chat' });
+      if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items, phase: 'idle', now: Date.now() })}\n\n`); }
+    });
+    const page = where === '手机' ? await phonePage(browser) : await browser.newPage({ viewport: { width: 900, height: 700 } });
+    try {
+      await page.goto(`${srv.base}/term/chat?id=x&lang=${lang}`);
+      await page.waitForFunction(t => document.querySelector('.frompage .page-src')?.textContent === t, from);
+      assert.equal(await page.textContent('.page-said'), '1. [00:01.0] 标题底色改成深绿色\n2. [00:05.0] 这里慢一点');
+      assert.equal(await page.locator('.relay, .relay-badge').count(), 0);
+      assert.equal(await page.isVisible('.page-note .schedfull'), false);
+      if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${lang}.png` });
+      await page.getByText(more).click();
+      assert.match(await page.locator('.page-note .schedfull').innerText(), /project\/剪辑\.otio/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || /【/.test(document.querySelector('.row.me').textContent)), false);
+    } finally { await page.close(); srv.close(); }
+  });
+}

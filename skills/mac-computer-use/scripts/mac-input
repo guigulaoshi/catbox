@@ -1,14 +1,14 @@
 #!/bin/zsh
-# 前台像人一样操作鼠标键盘（按源码哈希自动编译并缓存，无常驻进程）；用法跑 human 不带参数看
+# 前台直接操作鼠标键盘（按源码哈希自动编译并缓存，无常驻进程）；用法跑 mac-input 不带参数看
 set -euo pipefail
 
 script_dir="${0:A:h}"
-src="$script_dir/human.swift"
+src="$script_dir/mac-input.swift"
 cache_dir="${CATBOX_MAC_AX_CACHE:-$HOME/.cache/catbox-mac-ax}"
 mkdir -p "$cache_dir"
 
 hash="$(/usr/bin/shasum -a 256 "$src" | /usr/bin/awk '{print substr($1,1,12)}')"
-bin="$cache_dir/human-$hash"
+bin="$cache_dir/mac-input-$hash"
 
 # 前台真正动键鼠前续占猫窝的 screen 锁（屏幕右上角浮窗提醒用户别动键鼠）；别的对话占着时最多等 60 秒，等不到退出 75。连不上平台、单独用时直接做
 if (( $# > 0 )) && [[ "$1" != "where" && "$1" != "-h" && "$1" != "--help" && " $* " != *" --dry "* ]]; then
@@ -43,14 +43,14 @@ if [[ ! -x "$bin" ]]; then
     echo "error: swiftc not found; install Xcode Command Line Tools (xcode-select --install)" >&2
     exit 1
   fi
-  tmp="$cache_dir/.human-$hash.$$"
+  tmp="$cache_dir/.mac-input-$hash.$$"
   trap 'rm -f "$tmp"' EXIT
   swiftc -O -framework AppKit -framework CoreGraphics "$src" -o "$tmp" 2>&1 | grep -v "^$" >&2 || true
   [[ -x "$tmp" ]] || { echo "error: 编译失败" >&2; exit 1; }
   chmod +x "$tmp"
   mv -f "$tmp" "$bin"
   trap - EXIT
-  for old in "$cache_dir"/human-*(N); do
+  for old in "$cache_dir"/mac-input-*(N); do
     [[ "$old" != "$bin" ]] && rm -f "$old"
   done
 fi

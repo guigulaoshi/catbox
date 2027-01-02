@@ -21,6 +21,15 @@ export const defaultChats = () => {
   if (r) return path.join(r, 'chats');
   return path.join(homedir(), 'Workspace');
 };
+// 传给 Agent 和模板服务的工具目录（CATBOX_TOOLS_DIR）：模板可能是软链进来的，照自己的真实路径往上找不到这一套。
+// 工作树里的认外面的主目录；打包的应用里没带 tools/、单独跑平台的不给，让它们照自己的规矩找。不用 CATBOX_TOOLS：那是指定实例用哪份的开关，传下去会让 Agent 另起的实例也指回来
+export function toolsEnv(base = process.env, from = plat) {
+  if (base.CATBOX_TOOLS) return { CATBOX_TOOLS_DIR: base.CATBOX_TOOLS };
+  let root = '';
+  for (let d = from; ; d = path.dirname(d)) { if (existsSync(path.join(d, 'platform', 'tools.json'))) root = d; if (path.dirname(d) === d) break; }
+  const dir = root && path.join(root, 'tools');
+  return dir && existsSync(dir) ? { CATBOX_TOOLS_DIR: dir } : {};
+}
 // 平台自己的个人数据（对话清单、归档的对话、已没了的对话的档案）：对话目录的 .catbox/，随快照备份
 export const personalDir = () => {
   if (process.env.CATBOX_DATA) return process.env.CATBOX_DATA;

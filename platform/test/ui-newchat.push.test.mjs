@@ -34,7 +34,7 @@ test('新建对话框：空白最前，再是专属这个上级的（suggests �
     await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
     await page.click('.addroot');
     await page.waitForSelector('#ask[open]:not(:has(.cb-loading))');
-    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「+ 新对话」默认放在最上层，不跟着当前选中的子对话');
+    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「新对话」默认放在最上层，不跟着当前选中的子对话');
     await page.selectOption('#ask-in', 'media');
     await page.click('#ask-tpl-btn');
     const got = await page.$$eval('#ask-tpl-list > *', els => els.map(e => (e.classList.contains('tplsep') ? '|' : e.querySelector('.tplname').textContent)));
@@ -48,7 +48,7 @@ test('新建对话框：空白最前，再是专属这个上级的（suggests �
     await page.click('#ask-no');
     await page.click('.addroot');
     await page.waitForSelector('#ask[open]:not(:has(.cb-loading))');
-    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「+ 新对话」默认放在最上层，不跟着当前选中的子对话');
+    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「新对话」默认放在最上层，不跟着当前选中的子对话');
     await page.selectOption('#ask-in', 'media');
     assert.equal(await page.$eval('#ask-skill', s => s.value), '', '首次新建默认是空白对话');
     await page.click('#ask-tpl-btn');
@@ -66,7 +66,7 @@ test('新建对话框：空白最前，再是专属这个上级的（suggests �
     await page.click('#ask-no');
     await page.click('.addroot');
     await page.waitForSelector('#ask[open]:not(:has(.cb-loading))');
-    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「+ 新对话」默认放在最上层，不跟着当前选中的子对话');
+    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「新对话」默认放在最上层，不跟着当前选中的子对话');
     await page.selectOption('#ask-in', 'media');
     assert.equal(await page.$eval('#ask-skill', s => s.value), 'vibecut', '下次新建默认是上次选的模板');
     await page.click('#ask-tpl-btn');
@@ -76,7 +76,7 @@ test('新建对话框：空白最前，再是专属这个上级的（suggests �
     await page.waitForFunction(() => !document.getElementById('ask').open);
     await page.click('.addroot');
     await page.waitForSelector('#ask[open]:not(:has(.cb-loading))');
-    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「+ 新对话」默认放在最上层，不跟着当前选中的子对话');
+    assert.equal(await page.$eval('#ask-in', s => s.value), '', '点底部「新对话」默认放在最上层，不跟着当前选中的子对话');
     await page.selectOption('#ask-in', 'media');
     assert.equal(await page.$eval('#ask-skill', s => s.value), '', '上次选了空白，下次默认回到空白');
   } finally {

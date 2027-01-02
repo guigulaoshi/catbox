@@ -16,7 +16,7 @@ export const COMMIT_GOAL_MS = 120_000;
 
 // 提交档核心那批「最近用多久」：最近三次不忙时（开跑时一分钟负载不超过 CPU 数）跑的中位数；没有不忙时跑的回 null
 export function calmMedian(runs, cpus = availableParallelism()) {
-  const calm = runs.filter(r => r.durationMs && r.load != null && r.load <= cpus).slice(0, 3).map(r => r.durationMs).sort((a, b) => a - b);
+  const calm = runs.filter(r => !r.picked && r.durationMs && r.load != null && r.load <= cpus).slice(0, 3).map(r => r.durationMs).sort((a, b) => a - b);
   return calm.length ? calm[Math.floor(calm.length / 2)] : null;
 }
 
@@ -28,7 +28,7 @@ export const isPushTest = f => f.endsWith('.push.test.mjs');
 export const PLATFORM_COVER = ['platform', 'skills', 'AGENTS.md', 'DESIGN.md', '.githooks'];
 export const coverOf = (top, rel) => (rel === 'platform' ? PLATFORM_COVER.filter(p => existsSync(path.join(top, p))) : [rel || '.']);
 // 平台里查模板、直接读或跑模板里文件的几份测试：只改了模板的合回前也跑（几秒），不等到下次有人改平台才发现
-export const TEMPLATE_GUARDS = ['agent-ask-env', 'cards', 'compat', 'convert-schedule', 'dead-imports', 'empty-states', 'export-oss', 'live-clips', 'loading-one', 'login-env', 'no-fixed-sleep', 'os', 'oss-icon', 'portable', 'preview-bench-args', 'private-data', 'project-skills', 'python-utf8', 'release-ci', 'repo-rules', 'review-rules-guards', 'runs', 'safe-area', 'svc-ports', 'template-check', 'template-deps', 'template-ports', 'template-ui-first', 'template-words', 'test-export', 'trip-open-ui-root', 'vendor'].map(n => `test/${n}.test.mjs`);
+export const TEMPLATE_GUARDS = ['agent-ask-env', 'cards', 'compat', 'convert-schedule', 'dead-imports', 'empty-states', 'export-oss', 'export-scope', 'keep-place', 'live-clips', 'loading-one', 'login-env', 'no-fixed-sleep', 'os', 'oss-icon', 'portable', 'preview-bench-args', 'private-data', 'project-skills', 'python-utf8', 'release-ci', 'repo-rules', 'review-rules-guards', 'runs', 'safe-area', 'skill-docs', 'svc-ports', 'template-check', 'template-deps', 'template-ports', 'template-ui-first', 'template-words', 'test-export', 'tone-one', 'trip-open-ui-root', 'vendor', 'tmp-clean'].map(n => `test/${n}.test.mjs`);
 export { chatServerFiles } from '../lib/restart-scope.mjs';
 export const platformTouched = files => files.some(f => PLATFORM_COVER.some(p => f === p || f.startsWith(`${p}/`)));
 
@@ -139,10 +139,10 @@ export function patchStamp(dir) {
 export const inWorktree = plat => path.basename(path.dirname(path.dirname(path.resolve(plat)))) === '.worktrees';
 const pendingFile = home => path.join(home, 'dev-tests-pending.json');
 export function savePendingRun(home, file, entry) {
-  if (!entry?.ok || !entry.stamp) return;
+  if (!entry?.stamp) return;
   const all = readJsonSync(pendingFile(home), {});
   const list = (Array.isArray(all[file]) ? all[file] : []).filter(r => r?.stamp && r.stamp !== entry.stamp && (!entry.patch || r.patch !== entry.patch));
-  list.unshift(entry);
+  if (entry.ok) list.unshift(entry);   // 没过的只划掉同一份代码以前过的那次
   all[file] = list.slice(0, 10);
   try { writeFileSync(pendingFile(home), JSON.stringify(all)); } catch { /* 暂存失败只会导致并树时重跑 */ }
 }
@@ -234,11 +234,24 @@ export function changedLines(dir) {
   if (!git('rev-parse', '--show-toplevel').trim()) return {};
   const branch = git('rev-parse', '--abbrev-ref', 'HEAD').trim();
   const base = (branch && branch !== 'main' ? git('merge-base', 'HEAD', 'main').trim() : '') || 'HEAD';
+  // 跟基点比（含工作区里没提交的）
+  const out = linesOf(git('diff', '-U0', '--no-color', '--no-ext-diff', base));
+  for (const l of git('ls-files', '--others', '--exclude-standard').split('\n')) if (l) out[l] = true;
+  return out;
+}
+// 添了、删了、改名的文件（相对 main 的分叉点，含没提交的）
+export function listedFiles(dir) {
+  const git = (...a) => { try { return execFileSync('git', ['-C', dir, '-c', 'core.quotePath=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 }); } catch { return ''; } };
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD').trim(), base = (branch && branch !== 'main' ? git('merge-base', 'HEAD', 'main').trim() : '') || 'HEAD';
+  const top = git('rev-parse', '--show-toplevel').trim();
+  return Object.fromEntries([...git('diff', '--name-only', '--no-renames', '--diff-filter=AD', base).split('\n'), ...git('-C', top || dir, 'ls-files', '--others', '--exclude-standard').split('\n')].filter(Boolean).map(f => [f, true]));
+}
+// git diff -U0 → 各文件改了哪几行：@@ -起,行数 @@ 是改之前的行号
+function linesOf(text) {
   const out = {};
   const add = (f, r) => { if (out[f] === true) return; if (r === true) out[f] = true; else (out[f] ||= []).push(r); };
-  // 跟基点比（含工作区里没提交的）：-U0 的 @@ -起,行数 @@ 是改之前的行号
   let file = '';
-  for (const l of git('diff', '-U0', '--no-color', '--no-ext-diff', base).split('\n')) {
+  for (const l of text.split('\n')) {
     let m;
     if ((m = /^diff --git a\/(.+?) b\/(.+)$/.exec(l))) { file = m[1]; if (m[1] !== m[2]) { add(m[1], true); add(m[2], true); } continue; }
     if (/^(new|deleted) file mode|^Binary files/.test(l)) { add(file, true); continue; }
@@ -248,7 +261,6 @@ export function changedLines(dir) {
       add(file, n ? [st, st + n - 1] : [Math.max(1, st), st + 1]);
     }
   }
-  for (const l of git('ls-files', '--others', '--exclude-standard').split('\n')) if (l) add(l, true);
   return out;
 }
 
@@ -256,6 +268,49 @@ export function changedLines(dir) {
 const overlap = (a, b) => a === true || b === true || a.some(([x, y]) => b.some(([p, q]) => x <= q && p <= y));
 export function affectedPushTests(pushFiles, changed, touch = {}, platRel = 'platform') {
   return pushFiles.filter(f => changed[`${platRel}/test/${f}`] || Object.entries(touch[f] || {}).some(([src, lines]) => changed[src] && overlap(changed[src], lines)));
+}
+
+// 合回前只跑受影响的（夜里推送前跑全量兜底）。对照表里的行号是记它那时的（@head 那个提交），拿那时到现在的差别去对，不然隔了几个提交行号就错位。
+// 回 { files, full }：full 是为什么得整档跑（改了测试工具、对照表还没有）
+const WHOLE = [/^platform\/bin\/test\.mjs$/, /^platform\/core\/test-plan\.mjs$/, /^platform\/test\/_(?:tmp|touch|dur-reporter)\.mjs$/, /(?:^|\/)package(?:-lock)?\.json$/];
+// 改了什么都跑的几份：又快、又最容易被别处带坏（规矩、引用都在、服务起得来、中英文）
+export const SMOKE = ['repo-rules', 'dead-imports', 'catbox', 'i18n-missing', 'test-cover'].map(n => `${n}.test.mjs`);
+// 删数据、备份、设备、离线没交的、升级、钥匙：改到它们专管的代码（碰得到这几行的推送档不超过 NARROW 份）就必跑，不受时间限制；大家都跑到的公共代码不算
+const CAREFUL = /wipe|snapshot|backup|recycle|trash|archive|outbox|offline|sync|device|pair|self-update|restart|secret|auth|move/, NARROW = 15;
+export function diffSince(dir, from, files) {
+  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'core.quotePath=false', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 64 << 20 });
+  try { return linesOf(git('diff', '-U0', '--no-color', '--no-ext-diff', '--no-renames', from, '--', ...files)); } catch { return null; }
+}
+export function pickCommitTests({ files, changed, listed = {}, touch, since = () => changed, rel = 'platform', text = () => '' }) {
+  const names = Object.keys(changed), why = names.find(f => WHOLE.some(r => r.test(f)));
+  if (why) return { files, full: `改了 ${why}` };
+  if (!files.some(f => touch[f]?.['@head'])) return { files, full: '还没有对照表（推送档跑一遍就有）' };
+  // 改了共用的测试零件（test/_x.mjs）：用到它的都跑，隔一层引的也算
+  const parts = new Set(names.filter(f => f.startsWith(`${rel}/test/`) && !f.endsWith('.test.mjs')).map(f => path.posix.basename(f)));
+  const uses = (f, hop = 0) => { const src = text(f); return [...parts].some(p => src.includes(p)) || (hop < 3 && [...src.matchAll(/['"]\.\/(_[\w-]+\.mjs)['"]/g)].some(m => uses(m[1], hop + 1))); };
+  const heads = new Map(), at = h => { if (!heads.has(h)) heads.set(h, since(h)); return heads.get(h); };
+  return { full: '', files: files.filter(f => {
+    const mine = touch[f];
+    if (changed[`${rel}/test/${f}`] || SMOKE.includes(f) || !mine?.['@head']) return true;   // 自己改了的、没记过的
+    if (parts.size && uses(f)) return true;
+    if (mine['@git'] && Object.keys(listed).length) return true;
+    for (const n of Object.keys(listed)) for (let d = path.posix.dirname(n), up = 0; d !== '.'; d = path.posix.dirname(d), up++) if (mine[`${d}/**`] || (!up && mine[`${d}/*`])) return true;
+    const now = at(mine['@head']);
+    return !now || names.some(s => mine[s] && (!now[s] ? changed[s] === true : overlap(now[s], mine[s])));
+  }) };
+}
+// 受影响的推送档（界面、整套起停，慢）：自己改了的、看着要紧的全跑；别的按「越专管这处的越先」挑到 budget 毫秒，剩下的留给夜里
+export function pickPushTests({ files, changed, touch, since = () => changed, durations = {}, budget = 60_000, rel = 'platform', text = () => '' }) {
+  const hits = files.filter(f => changed[`${rel}/test/${f}`] || (touch[f] && !touch[f]['@head'] ? affectedPushTests([f], changed, touch, rel).length : pickCommitTests({ files: [f], changed, touch: touch[f] ? touch : {}, since, rel, text }).files.length && touch[f]));
+  const onto = {}, heads = new Map(), now = f => { const h = touch[f]?.['@head']; if (!h) return changed; if (!heads.has(h)) heads.set(h, since(h) || changed); return heads.get(h); };
+  const on = (f, s) => !!touch[f]?.[s] && overlap(now(f)[s] || changed[s], touch[f][s]);
+  for (const f of hits) for (const s of Object.keys(changed)) if (on(f, s)) onto[s] = (onto[s] || 0) + 1;
+  const near = f => Object.keys(changed).reduce((n, s) => n + (on(f, s) ? 1 / onto[s] : 0), 0);
+  const must = f => changed[`${rel}/test/${f}`] || (CAREFUL.test(f) && Object.keys(changed).some(s => on(f, s) && onto[s] <= NARROW));
+  const run = hits.filter(must);
+  let left = budget;
+  for (const f of hits.filter(x => !run.includes(x)).sort((a, b) => near(b) - near(a) || (durations[a] || 0) - (durations[b] || 0))) { const ms = durations[f] ?? 5000; if (ms <= left) { left -= ms; run.push(f); } }
+  return { run, later: hits.filter(f => !run.includes(f)) };
 }
 
 // 从 git diff -U0 里提取被删掉/改掉的界面文字（同一文件的 + 行里已不再出现的）：用来找出还认旧文字的推送档测试
@@ -368,9 +423,18 @@ export function touchedFiles(covDir, readLog, root) {
     const r = path.relative(root, abs).split(path.sep).join('/');
     return r && !r.startsWith('..') && !path.isAbsolute(r) && !/(^|\/)(node_modules|test)\//.test(r) ? r : '';
   };
-  if (readLog && existsSync(readLog)) for (const l of readFileSync(readLog, 'utf8').split('\n')) { const r = l && rel(l); if (r) hit[r] = true; }
+  const ran = new Map(), put = new Set();   // ran：进程号 → 它载入过的脚本；put：写出了覆盖率的进程
+  if (readLog && existsSync(readLog)) for (const l of readFileSync(readLog, 'utf8').split('\n')) {
+    let m;
+    if (!l) continue;
+    if (l === 'G') hit['@git'] = true;
+    else if ((m = /^D (.+?)( \*)?$/.exec(l))) { const r = rel(m[1]); if (r) hit[`${r}/${m[2] ? '**' : '*'}`] = true; }
+    else if ((m = /^M (\d+) (.+)$/.exec(l))) { const r = rel(m[2]); if (r) { if (!ran.has(m[1])) ran.set(m[1], new Set()); ran.get(m[1]).add(r); } }
+    else { const r = rel(l); if (r) hit[r] = true; }
+  }
   if (covDir && existsSync(covDir)) {
     for (const f of readdirSync(covDir).filter(x => x.endsWith('.json'))) {
+      put.add(/^coverage-(\d+)-/.exec(f)?.[1]);
       const data = readJsonSync(path.join(covDir, f), {});
       for (const s of data.result || []) {
         if (!String(s.url).startsWith('file:')) continue;
@@ -387,6 +451,8 @@ export function touchedFiles(covDir, readLog, root) {
       }
     }
   }
+  // 被强杀的进程没写出覆盖率：不知道跑到哪几行，整份算
+  for (const [pid, files] of ran) if (!put.has(pid)) for (const r of files) hit[r] = true;
   return hit;
 }
 

@@ -1,6 +1,6 @@
 {
   "catbox": {
-    "logo": "/raw/catbox/web/logo.svg",
+    "logo": "/logo-small.png",
     "repo": "https://github.com/guigulaoshi/catbox",
     "intro": "猫窝是你的自定义工作台。",
     "detail": "每段对话都可以是一款软件，有自己的页面、资料和做事方式。你可以随时换 Agent 接着做，也可以加页面、改流程，连猫窝本身都能改。",
@@ -26,6 +26,14 @@
       { "label": "写口播稿" },
       { "label": "开始剪辑" },
       { "label": "准备发布" }
+    ]
+  },
+  "series": {
+    "intro": "在这里管一个多集系列。",
+    "actions": [
+      { "label": "新建一集", "template": "vibecut", "child": true, "install": "帮我装好剪辑模板，再在这个合集下新建一集。" },
+      { "label": "规划整个系列" },
+      { "label": "看各集进度" }
     ]
   },
   "live": {

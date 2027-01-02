@@ -296,8 +296,8 @@ export function cleanConfig(raw, file, hidden = []) {
 // 看内容的：设置、说明、脚本，和 .env、改名留底的、没有扩展名的
 const CONFIG_LIKE = /\.(?:json[c5]?|toml|md|rules|ya?ml|txt|sh|js|mjs|ts|py|ini|conf|cfg|bak|old|orig|backup)$|^\.env(?:\.|$)|\.env$|^[^.]+$/i;
 // files：要备的 Agent 设置（文件或目录，目录里的逐个看）；dir：个人数据目录。每次整份重做
-// 回 { exclude: 不直接备的原件, manifest }；哪份读不了、读不懂经 onWarn 报，那份不备
-export function cleanCopies({ files, dir, hidden = [], onWarn = () => {} }) {
+// 回 { exclude: 不直接备的原件, manifest }；哪份读不了、读不懂经 onWarn 报（中英文由 say 挑），那份不备
+export function cleanCopies({ files, dir, hidden = [], onWarn = () => {}, say = zh => zh }) {
   // 逐份换上、最后清掉不要的，不先整个清空：另一次快照正读着时不会少
   const out = path.join(dir, AGENT_CONFIG), exclude = [], list = [], seen = new Set();
   const write = (name, text) => {
@@ -321,7 +321,7 @@ export function cleanCopies({ files, dir, hidden = [], onWarn = () => {} }) {
       const name = `${createHash('sha256').update(file).digest('hex').slice(0, 10)}-${path.basename(file)}`;
       write(name, got.text);
       list.push({ from: file, copy: name, gone: got.gone });
-    } catch (e) { if (e?.code === 'ENOENT') return; exclude.push(file); onWarn(`${file}：${e instanceof SyntaxError ? '读不懂，分不出哪里是密钥' : e.message}，没备份`); }
+    } catch (e) { if (e?.code === 'ENOENT') return; exclude.push(file); onWarn(say(`${file}：${e instanceof SyntaxError ? '读不懂，分不出哪里是密钥' : e.message}，没备份`, `${file}: ${e instanceof SyntaxError ? 'could not be parsed, so keys cannot be told apart' : e.message}; not backed up`)); }
   };
   for (const f of files) one(f);
   try {

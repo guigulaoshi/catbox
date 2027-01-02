@@ -90,6 +90,8 @@ export function createGoogleAuth({ dir, fetch: get = fetch, now = Date.now, onDe
     if (!c) throw new Error('还没配 Google 客户端：跟猫窝说「帮我配好 Google 连接」');
     const r = await get(TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, refresh_token: t.refresh_token, grant_type: 'refresh_token' }) });
     const j = await r.json().catch(() => ({}));
+    // 只有 400、401 是谷歌明说钥匙不行；别的（它出错、太忙）是一时的，不记成失效
+    if (![200, 400, 401].includes(r.status)) throw Object.assign(new Error(`谷歌暂时没回应（${r.status}），过一会儿再试`), { status: 503 });
     if (!r.ok || !j.access_token) {
       const errMsg = j.error_description || j.error || `刷新失败（${r.status}）`;
       await inLine(async () => {

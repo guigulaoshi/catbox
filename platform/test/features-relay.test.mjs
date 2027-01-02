@@ -165,7 +165,7 @@ test('跨对话读记录：对话没开着、运行目录里也没缓存（刚�
   await mkdir(path.join(life, '.catbox', 'history', '2026-12'), { recursive: true });
   await writeFile(path.join(life, '.catbox', 'chat.json'), JSON.stringify({ id: 'life', name: '生活' }));
   await writeFile(path.join(life, '.catbox', 'history', '2026-12', 'talk.jsonl'), [
-    { key: 'a', k: 'me', text: '归档前说的', at: 1797500000000 },
+    { key: 'a', k: 'me', text: '归档前说的', at: 1797500000000, mid: 'say-old-0001' },
     { key: 'b', k: 'ai', text: '归档前答的', at: 1797500001000 },
   ].map(x => JSON.stringify(x)).join('\n') + '\n');
   await mkdir(home, { recursive: true });
@@ -179,6 +179,7 @@ test('跨对话读记录：对话没开着、运行目录里也没缓存（刚�
     const got = await relay.read('life', 8);
     assert.deepEqual(got.items.map(x => x.text), ['归档前说的', '归档前答的']);
     assert.equal(got.live, false);
+    assert.equal(got.items[0].mid, 'say-old-0001', '带着编号：离线补交认得出已经送到的');
   } finally { await rm(top, { recursive: true, force: true }); }
 });
 
@@ -348,4 +349,28 @@ test('跨对话：对方干到一半对话服务重启（会话暂时没了）�
     await sending;
     assert.deepEqual([got.ok, got.reply], [true, '最后的结果']);
   } finally { relay.stopAll(); quick.stopAll(); c.s.close(); await rm(top, { recursive: true, force: true }); }
+});
+
+test('用户在模板页面上提交的（page）：不写成跨对话派活、不回传，给 Agent 的说明另放；只能发给自己下面的对话；跳数照样接着数', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'catbox-relay-page-')), sent = [], live = [], items = [];
+  const nodes = [['media', ''], ['media.clip', 'media'], ['life', '']].map(([id, parent]) => ({ id, parent, name: id, dir: home, uid: id }));
+  const ok = data => ({ ok: true, status: 200, json: async () => data });
+  const relay = createRelay({ home, tree: { nodes: async () => nodes }, talks: { all: async () => ({}) }, pollMs: 5, chat: {
+    ensure: async () => ({ ok: true, kind: 'chat' }),
+    term: async (api, { body } = {}) => { if (api === 'agent/send') sent.push(body.text); return ok(api === 'sessions' ? { sessions: live } : { items }); },
+  } });
+  try {
+    const r = await relay.send({ from: 'media', to: 'media.clip', page: '剪辑', text: '[00:01.0] 慢一点\n\n【给 Agent 的说明】\n工程在 project/剪辑.otio' });
+    assert.equal(r.callback, false);
+    assert.equal(sent[0], '【用户在「剪辑」页提交】\n[00:01.0] 慢一点\n\n【给 Agent 的说明】\n工程在 project/剪辑.otio');
+    await assert.rejects(relay.send({ from: 'media', to: 'life', page: '剪辑', text: 'x' }), /下面的对话/);
+    await assert.rejects(relay.send({ from: '', to: 'life', page: '剪辑', text: 'x' }), /下面的对话/);
+    assert.equal(relay.isOpen('media.clip'), false);
+    live.push({ id: 'media', phase: 'run' });
+    items.push({ k: 'me', text: '【跨对话消息 #ab 来自「别的」】（第 2 跳）\n做事' });
+    await relay.send({ from: 'media', to: 'media.clip', page: '剪辑', text: 'x' });
+    assert.match(sent[1], /^【用户在「剪辑」页提交】（第 2 跳）\nx$/);
+    items.splice(0, 1, { k: 'me', text: '【用户在「剪辑」页提交】（第 3 跳）\nx' });
+    await assert.rejects(relay.send({ from: 'media', to: 'life', text: 'x' }), /最大跳数/, '不能借它把跳数洗掉');
+  } finally { relay.stopAll(); await rm(home, { recursive: true, force: true }); }
 });

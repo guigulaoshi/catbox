@@ -232,6 +232,33 @@ export function fullerThan(list, pick) {
   return [...list].filter(s => +new Date(s.time) < +new Date(pick.time)).sort((a, b) => +new Date(b.time) - +new Date(a.time)).filter((s, i) => i < 60 || who(s) !== who(pick)).find(s => files(s) > 50 && files(s) > mine * 2) || null;
 }
 
+// 源码安装的快照里光程序就有几千个文件，新电脑的空壳按文件数看不出来：再比对话数。
+// 要比哪几张：别的电脑各自最近的一张，和这台自己前一张、之前几天每天最后一张（不把每一张都翻一遍，备在网盘里的会很慢）
+const whose = s => `${s.hostname || ''} ${[...(s.tags || [])].sort().join(' ')}`;
+export function rivals(list, pick, days = 5) {
+  const older = [...list].filter(s => s.id !== pick.id && +new Date(s.time) <= +new Date(pick.time)).sort((a, b) => +new Date(b.time) - +new Date(a.time));
+  const seen = new Set(), out = [];
+  for (const s of older) {
+    const mine = whose(s) === whose(pick), d = new Date(s.time), key = mine ? `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` : whose(s);
+    if (seen.has(key) || (mine && [...seen].filter(k => /^\d+-\d+-\d+$/.test(k)).length >= days)) continue;
+    seen.add(key); out.push(s);
+  }
+  return out;
+}
+// 一张快照里有几段对话：给它所有 chat.json 的路径（/ 分隔）。猫窝自己、归档里的、对话总目录之外的不算
+export function countChats(files) {
+  const tail = '/.catbox/chat.json', dirs = [...new Set(files)].filter(f => f.endsWith(tail)).map(f => f.slice(0, -tail.length));
+  const home = dirs.filter(d => d.endsWith('/猫窝') && !d.includes('/.catbox/')).map(d => d.slice(0, -'/猫窝'.length));
+  const tops = home.length ? home : [...new Set(dirs.map(d => /^(.*?\/chats)\//.exec(d)?.[1]).filter(Boolean))];
+  return Math.max(0, ...tops.map(top => dirs.filter(d => d.startsWith(`${top}/`) && d !== `${top}/猫窝` && !`${d.slice(top.length)}/`.includes('/.catbox/')).length));
+}
+// counts：快照编号 → 对话数。别的电脑那张对话更多、或这台以前的多出一倍以上，回对话最多的那张（一样多取新的）；没有回 null
+export function moreChats(list, pick, counts) {
+  const mine = counts.get(pick.id) || 0;
+  return rivals(list, pick).filter(s => { const n = counts.get(s.id) || 0; return whose(s) === whose(pick) ? n > mine * 2 : n > mine; })
+    .sort((a, b) => counts.get(b.id) - counts.get(a.id) || +new Date(b.time) - +new Date(a.time))[0] || null;
+}
+
 // 对话声明的相对路径展开（支持单段通配符 *，如 trip/*/attachments）
 export function expandRel(baseDir, pattern) {
   let cur = [''];
@@ -344,9 +371,9 @@ export const keepPath = rel => rel.split('/').map(s => s === '.local' ? 'local' 
 const keptName = (parent, name) => name !== '.local' ? name : existsSync(path.join(parent, 'local')) ? 'local~dot' : 'local';
 // 每张快照前：把对话 .local/ 等不备份的地方里声明为不可再生的（模板 template.json 或对话 chat.json 的 backup.keep，路径相对对话目录）
 // 拷进对话的 .catbox/keep/<原相对路径，.local 写成 local>（路径里带 .local 会被快照的排除规则一起排掉），随快照一起备；SQLite（单个的、声明的目录里的）用 VACUUM INTO 拍一份一致的（正在写的库直接拷会坏）。每次整份重做，不再声明的自然没了。
-// 哪一项拷不了就经 onWarn 报一句「对话/路径：原因」，别的照拷：一个坏文件不挡全部快照。
+// 哪一项拷不了就经 onWarn 报一句「对话/路径：原因」（中英文由 say 挑），别的照拷：一个坏文件不挡全部快照。
 // 回：[{ dir, rel }] 拷了哪些；没声明的对话不留 .catbox/keep。
-export async function keepCopies({ chatsDir, templatesDir, root = path.dirname(path.resolve(chatsDir)), dataDir = path.join(chatsDir, '.catbox'), onWarn = () => {} }) {
+export async function keepCopies({ chatsDir, templatesDir, root = path.dirname(path.resolve(chatsDir)), dataDir = path.join(chatsDir, '.catbox'), onWarn = () => {}, say = zh => zh }) {
   const done = [];
   const { DatabaseSync } = await import('node:sqlite');
   // 归档里的对话（个人数据目录 archived/、改名前的 trash/）和根外对话也算：.local 要留的照样进快照
@@ -368,7 +395,7 @@ export async function keepCopies({ chatsDir, templatesDir, root = path.dirname(p
         const src = path.join(dir, rel), dest = path.join(out, ...kept);
         // 隔着一层软链声明的：真正的位置在对话目录外面不拷；那层链接已经拷过来的不再往里写（会写回原件上）
         let up; try { lstatSync(src); up = realpathSync.native(path.dirname(src)); } catch { continue; }
-        if (!inside(realDir, up)) { bad(src, new Error('在指到对话目录外面的链接里，没备份')); continue; }
+        if (!inside(realDir, up)) { bad(src, new Error(say('在指到对话目录外面的链接里，没备份', 'inside a link that points outside the chat folder; not backed up'))); continue; }
         if (underLink(out, dest)) continue;
         segs.forEach((s, i) => { if (s === '.local') renamed(path.join(out, ...kept.slice(0, i + 1))); });
         copyKeep(DatabaseSync, src, dest, bad, realDir, renamed);

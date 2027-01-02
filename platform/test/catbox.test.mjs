@@ -918,7 +918,7 @@ test('归档：子项目归档后能原样恢复（清单位置、目录、对�
   const [kid] = await bin.items();
   assert.ok(kid.gone, '留着记录，标本地已删');
   assert.equal(kid.from, path.join(life, 'kid'), '记着原来在哪，好去备份里找');
-  await assert.rejects(bin.restore(kidTid), /只在备份里有/);
+  await assert.rejects(bin.restore(kidTid), /先从备份取回/);
   await bin.purge(kidTid);
   assert.equal((await bin.items()).length, 0);
   await assert.rejects(bin.restore(kidTid), /没有这一条/);
@@ -987,6 +987,34 @@ test('归档：本地删了的能从备份取回再恢复到原处；记下的�
   void book;
 });
 
+test('归档：本地删了再从备份取回、恢复，还用原来的 Agent、模型和强度；会话编号不留', async () => {
+  const { createRecycle } = await import('../core/recycle.mjs');
+  const { cp } = await import('node:fs/promises');
+  const { tree, home } = await world();
+  const own = { agent: 'claude', tunes: { claude: { model: 'haiku', effort: 'low' } }, image: 'codex' };
+  const book = { 'life.seaside': { ...own, natives: { claude: 'sess-1' }, past: [{ at: 1, natives: { claude: 'sess-0' } }] } };
+  const talks = { all: async () => ({ ...book }), forget: async ids => { for (const id of ids) delete book[id]; }, putBack: async recs => { for (const [k, v] of Object.entries(recs || {})) book[k] ||= v; } };
+  const saved = path.join(home, '..', 'saved');
+  const bin = createRecycle({ home, tree, talks, pull: async dest => { await cp(saved, dest, { recursive: true }); return { ok: true }; }, log: () => {} });
+  const r = await bin.put('life.seaside');
+  await cp(r.trashed, saved, { recursive: true });
+  const { tid } = (await bin.items())[0];
+  await bin.purge(tid);
+  assert.doesNotMatch(await readFile(path.join(home, 'archived', 'index.json'), 'utf8'), /sess-/, '本地删了就不留会话编号');
+  await bin.fetchBack(tid);
+  await bin.restore(tid);
+  assert.deepEqual(book['life.seaside'], own);
+  // 无痕的彻底删，一条记录都不留
+  book['life.kid'] = { ...own };
+  const meta = path.join((await tree.find('life.kid')).dir, '.catbox', 'chat.json');
+  await mkdir(path.dirname(meta), { recursive: true });
+  await writeFile(meta, JSON.stringify({ ...JSON.parse(await readFile(meta, 'utf8').catch(() => '{}')), hidden: true }));
+  assert.ok((await tree.find('life.kid')).hidden);
+  await bin.put('life.kid');
+  assert.equal(book['life.kid'], undefined);
+  assert.deepEqual(await bin.items(), []);
+});
+
 test('归档：先归档下级再归档上级，先点恢复下级：说先恢复上级，下级留在归档里；上级恢复后下级照样能恢复', async () => {
   const { createRecycle } = await import('../core/recycle.mjs');
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-')), home = path.join(top, 'home'), box = path.join(top, 'box');
@@ -1032,6 +1060,7 @@ test('定时出错的一句：Google 授权过期直接说怎么办，别的挑�
   const { failLine } = await import('../core/schedules.mjs');
   assert.equal(failLine('x\nError: Google 授权失效了：invalid_grant\n    at foo (a.mjs:1:2)\nNode.js v26'), 'Google 授权过期了，去「设置 › 连接」重新授权');
   assert.equal(failLine('Traceback (most recent call last):\n  File "w.py", line 52, in _token\n    urllib.request.urlopen("http://127.0.0.1:4500/api/connections/token?id=google")\nurllib.error.HTTPError: HTTP Error 400: Bad Request'), 'Google 授权过期了，去「设置 › 连接」重新授权');
+  assert.match(failLine('  File "w.py", line 52\n    urlopen("http://127.0.0.1:4500/api/connections/token?id=google")\nurllib.error.HTTPError: HTTP Error 503: Service Unavailable'), /HTTP Error 503/, '谷歌一时没回应不叫人重新授权');
   assert.equal(failLine('Traceback (most recent call last):\n  File "x.py", line 1\nKeyError: \'a\''), "KeyError: 'a'");
   assert.equal(failLine('rsync: 断了'), 'rsync: 断了');
 });
@@ -1076,6 +1105,36 @@ test('归档：没设备份或靠整机备份的，本地删掉后不给「从�
   const [it] = await bin.items();
   assert.equal(it.canFetch, true);
   assert.equal(it.backup, undefined);
+});
+
+test('归档：从本地删之前查备份里有没有；没备份过的删了写明找不回来、不给取回；查过的不再查一遍；没查成不挡删', async () => {
+  const { createRecycle } = await import('../core/recycle.mjs');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-')), home = path.join(top, 'home'), box = path.join(top, 'box');
+  await mkdir(home, { recursive: true }); await mkdir(path.join(box, '.catbox'), { recursive: true });
+  await writeFile(path.join(box, '.catbox/chat.json'), JSON.stringify({ id: 'box', name: '箱子' }));
+  await writeFile(path.join(home, 'roots.json'), JSON.stringify([{ id: 'box', dir: box }]));
+  const tree = createTree({ home, self: { id: 'catbox', dir: path.join(top, 'self'), name: '平台' }, trash: path.join(top, 'trash') });
+  const talks = { all: async () => ({}), forget: async () => {}, putBack: async () => {} };
+  let found, asked = [], kind = 'folder';
+  const bin = createRecycle({ home, tree, talks, pull: async () => {}, backup: async () => kind, log: () => {}, saved: async (...a) => { asked.push(a); if (found instanceof Error) throw found; return found; } });
+  const look = async tid => { let got; await bin.handle({ req: { method: 'POST' }, url: new URL('http://x/api/trash/check'), send: (code, j) => { got = { code, ...j }; }, body: async () => ({ tid }) }); return got; };
+  const at = '2026-06-01T01:00:00.000Z';
+  for (const [name, answer, state, canFetch] of [['全的', { at, whole: true }, 'full', true], ['旧的', { at, whole: false }, 'old', true], ['没有', { at: null, whole: false }, 'none', false], ['查不成', new Error('断网'), 'unknown', true]]) {
+    found = answer; asked = [];
+    const { tid } = await bin.put(await tree.add({ parent: 'box', name })), got = await look(tid);
+    assert.equal(got.state, state); if (state === 'old') assert.equal(got.at, Date.parse(at));
+    assert.equal((await bin.items()).find(x => x.tid === tid).gone, 0, '只查，没删');
+    assert.ok(asked[0][2].uid, '带上编号，原来的位置上同名的另一段不算');
+    await bin.purge(tid);
+    assert.equal(asked.length, 1, '刚查过的不再查');
+    const it = (await bin.items()).find(x => x.tid === tid);
+    assert.ok(it.gone); assert.equal(it.saved, state); assert.equal(it.canFetch, canFetch);
+  }
+  // 直接删的（旧页面、过期清理）自己查一次
+  found = { at: null }; const { tid } = await bin.put(await tree.add({ parent: 'box', name: '直接删' }));
+  await bin.purge(tid); assert.equal((await bin.items()).find(x => x.tid === tid).saved, 'none');
+  kind = 'none'; const last = await bin.put(await tree.add({ parent: 'box', name: '没设' })); asked = [];
+  assert.equal((await look(last.tid)).state, 'unset'); assert.equal(asked.length, 0);
 });
 
 test('归档：主服务按备份设置告诉归档页能不能取回（没设备份的不给取回）', async t => {

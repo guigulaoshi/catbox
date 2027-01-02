@@ -75,7 +75,7 @@ git clone https://github.com/guigulaoshi/catmoney.git $HOME/CatBox/skills/play-m
 curl -s -X POST http://127.0.0.1:4500/api/addons/install -H 'X-Catbox: 1' -H 'Content-Type: application/json' -d '{"url":"https://github.com/<作者>/<仓库>"}'
 ```
 
-装完在猫窝左栏「+ 新对话」，选对应的模板。用户要你接着用（比如规划一趟旅行）就在猫窝里新建那段对话去做；模板的页面（行程页这类）在猫窝里那段对话的右栏，做好了让用户切过去看，不要另开系统浏览器。模板要的工具（剪辑要 ffmpeg 这类）没装时，打开那段对话的页会先列出缺什么、一键装；也可以 `node $HOME/CatBox/platform/bin/tools.mjs ensure <编号>`（不带参数跑一遍看全部）。
+装完在猫窝左栏「新对话」，选对应的模板。用户要你接着用（比如规划一趟旅行）就在猫窝里新建那段对话去做；模板的页面（行程页这类）在猫窝里那段对话的右栏，做好了让用户切过去看，不要另开系统浏览器。模板要的工具（剪辑要 ffmpeg 这类）没装时，打开那段对话的页会先列出缺什么、一键装；也可以 `node $HOME/CatBox/platform/bin/tools.mjs ensure <编号>`（不带参数跑一遍看全部）。
 
 Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；CupCat 的直播暂时只支持 macOS，剪辑（`templates/vibecut`）单独跑，照它的 `SKILL.md` 做。
 
@@ -97,7 +97,7 @@ Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；C
 - ★ **提示提交问题**：默认开，Agent 修好或碰到猫窝自己的问题时，回复末尾出一张卡片，由用户决定要不要报给作者。不想看到就 `POST /api/theme` 带 `{ "issueCard": false }`，界面上是「通用 › 提示提交问题」。
 - ★ **额度用完时**：`{ "onLimit": { … } }`，一般不用动：默认等额度恢复自动接着做；界面「额度用完时」还能选停下不动，或按用户勾的顺序换备用模型（没勾的不会用）。
 - **语言**：装的时候 `setup.mjs --lang` 已经设了；以后在「语言」里改。
-- **备份**：「设置 › 连接 › 备份与仓库」选 Google Drive、某个文件夹（外置盘、云盘的同步文件夹）或「整机备份」。没选这一行是红的；对话和文档只在这台电脑上，务必请用户选一个。
+- **备份**：「设置 › 连接 › 备份与仓库」选 Google Drive、某个文件夹（外置盘、云盘的同步文件夹）或「整机备份」。没选这一行是红的；对话和文档只在这台电脑上，务必请用户选一个。选完马上拍第一张，拍成了那一行才变绿；以后想马上备一次，点「设置 › 备份 › 立刻备份」，怎么恢复也在那一页。
 - **账号**：「设置 › 连接 › 账号」里授权 Google（Drive、Photos、YouTube、Health、Gmail）和各平台网页登录，Instagram 粘贴自己 Meta 应用里生成的钥匙。只有模板要用时才需要，授权都在浏览器里由用户完成。
 - **手机与网页版**：手机照第 5 步；在别的电脑或手机浏览器里用，在「设置 › 连接 › 网页版」打开，把地址和固定密码给用户。
 - **定时任务**：写在对话的 `.catbox/schedules.json`，或在对话里让 Agent 加，在「系统 › 任务」里看和管理；不要用系统的 cron、launchd 或 Agent 自带的定时。
@@ -177,10 +177,11 @@ Windows 上：旅游（trip-planner）和 CupCat 的数据页可以直接用；C
 
 下面的命令在源码版里。装的是桌面发行版（dmg / zip）的，先退出它，照第 1–3 步装源码版再恢复；对话都在 `$HOME/CatBox/chats/`，两种装法是同一处。
 
-1. 新电脑先照第 1–3 步装好。**先别去「备份与仓库」选地方**：一选就开始给这台空的拍快照。工具先装上：`node $HOME/CatBox/platform/bin/tools.mjs ensure restic`（备在 Google Drive 的再装 `rclone`，并请用户在「设置 › 连接 › 账号」授权 Google）。
-2. 看有哪些快照，文件数正常的才是要的：备在文件夹里的 `node $HOME/CatBox/platform/bin/snapshot.mjs list --repo <放备份的文件夹>`，备在 Drive 的不加 `--repo`。
-3. 恢复到一个空的临时目录：`node $HOME/CatBox/platform/bin/snapshot.mjs restore <临时目录> --repo <放备份的文件夹>`。要更早的加 `--at "YYYY-MM-DD HH:mm"`。它停下来说最新一张少了一大半时，照它给的 `--at` 再跑。个别数据坏了会说清哪几处没恢复，别的照样恢复。
-4. 里面按旧电脑的绝对路径摆着。先停服务（`node $HOME/CatBox/platform/bin/start.mjs stop`），把其中 `CatBox/chats/` 里的全部内容（带上隐藏的 `.catbox/`）拷进新电脑的 `$HOME/CatBox/chats/`，用户自己加的模板、技能拷进 `templates/`、`skills/`。新电脑上已经有内容的先另存一份再拷。
+1. 新电脑先照第 1–3 步装好。**先别去「备份与仓库」选地方**：一选就马上给这台空的拍快照。工具先装上：`node $HOME/CatBox/platform/bin/tools.mjs ensure restic`（备在 Google Drive 的再装 `rclone`，并请用户在「设置 › 连接 › 账号」授权 Google）。
+2. 看有哪些快照，要的是旧电脑拍的（写着「别的电脑」；新电脑的空壳也有几千个文件，别只看文件数）：备在文件夹里的 `node $HOME/CatBox/platform/bin/snapshot.mjs list --repo <放备份的文件夹>`，备在 Drive 的不加 `--repo`。
+3. 恢复到一个空的临时目录：`node $HOME/CatBox/platform/bin/snapshot.mjs restore <临时目录> --repo <放备份的文件夹>`。要更早的加 `--at "YYYY-MM-DD HH:mm"`。它停下来说最新一张对话少、少了一大半时，照它给的命令再跑。个别数据坏了会说清哪几处没恢复，别的照样恢复。
+4. 里面按旧电脑的绝对路径摆着。先停服务（`node $HOME/CatBox/platform/bin/start.mjs stop`），把其中 `CatBox/chats/` 里的全部内容（带上隐藏的 `.catbox/`）拷进新电脑的 `$HOME/CatBox/chats/`，用户自己加的模板、技能拷进 `templates/`、`skills/`。
+   新电脑上已经建过对话的，直接拷会盖掉对话清单，那几段从左栏消失（文件夹还在）。这样做：拷之前把新电脑的 `chats/` 整个另存一份；跟旧电脑同名的文件夹先改名，另存的清单里的 `id`、`dir` 一起改；拷完以后，把另存的 `chats/.catbox/roots.json` 里旧清单没有的那几条，加到现在的 `chats/.catbox/roots.json` 末尾（都是 JSON 数组，`id` 不能重复）；新电脑上归档过的，`chats/.catbox/archived/index.json` 也照样补。都做完再起服务。
 5. Agent 的设置和记忆在旧用户目录下的 `.claude`、`.codex`、`.gemini` 里，逐个问过用户再放回 `$HOME` 下。备份里不带密钥，要重填的列在临时目录的「要重新填的密钥.txt」里，由用户自己填。
 6. 起服务，跟用户一起看对话、待办都在，再到「设置 › 连接 › 备份与仓库」选备份地方，最后删掉临时目录。无痕对话和视频从来不进备份，找不回来，跟用户说清。
 
@@ -250,7 +251,7 @@ When CatBox or its chats won't open, or something is off after an update. **Neve
 
 These commands come with the source install. If this computer has the desktop package (dmg / zip), quit it and do the source install first; both keep chats in `$HOME/CatBox/chats/`.
 
-Install CatBox on the new computer first, but do not choose a location under Backup & Repository yet: choosing one starts taking snapshots of the empty install. Install the tool with `tools.mjs ensure restic` (plus `rclone` and a Google sign-in for Drive backups). List snapshots with `snapshot.mjs list --repo <backup folder>` (leave out `--repo` for Drive), then run `snapshot.mjs restore <empty temporary folder> --repo <backup folder>`; add `--at "YYYY-MM-DD HH:mm"` for an earlier one. If it stops because the newest snapshot is much smaller than earlier ones, run it again with the `--at` it suggests. Files are laid out by their old absolute paths: stop the services, copy everything inside the old `CatBox/chats/` (including the hidden `.catbox/`) into `$HOME/CatBox/chats/`, after saving a copy of anything already there. Ask before putting agent settings back. Secrets are never backed up; the list to fill in again is in the temporary folder. Start the services, check the chats with the user, then choose the backup location and delete the temporary folder. Incognito chats and videos are never in a backup.
+Install CatBox on the new computer first, but do not choose a location under Backup & Repository yet: choosing one takes a snapshot of the empty install right away. Install the tool with `tools.mjs ensure restic` (plus `rclone` and a Google sign-in for Drive backups). List snapshots with `snapshot.mjs list --repo <backup folder>` (leave out `--repo` for Drive), then run `snapshot.mjs restore <empty temporary folder> --repo <backup folder>`; add `--at "YYYY-MM-DD HH:mm"` for an earlier one. Pick one taken by the old computer (listed as 别的电脑, "another computer"); an empty install also has thousands of files, so do not judge by the file count. If it stops because the newest snapshot has fewer chats or far fewer files, run the command it prints. Files are laid out by their old absolute paths: stop the services, copy everything inside the old `CatBox/chats/` (including the hidden `.catbox/`) into `$HOME/CatBox/chats/`. If chats were already created on the new computer, a plain copy overwrites the chat list and they disappear from the sidebar (their folders stay). In that case: save a copy of the new computer's whole `chats/` first; rename any folder that has the same name as an old one, and change its `id` and `dir` in the saved list to match; after copying, append the entries of the saved `chats/.catbox/roots.json` that the restored one lacks to the current `chats/.catbox/roots.json` (both are JSON arrays; each `id` must be unique); do the same for `chats/.catbox/archived/index.json` if anything was archived there. Start the services only after that. Ask before putting agent settings back. Secrets are never backed up; the list to fill in again is in the temporary folder. Start the services, check the chats with the user, then choose the backup location and delete the temporary folder. Incognito chats and videos are never in a backup.
 
 ### Desktop packages (dmg / zip)
 

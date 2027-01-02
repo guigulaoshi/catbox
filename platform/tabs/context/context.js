@@ -3,6 +3,7 @@
 // 文件一变外壳转发 context 事件、对话增删改名发 chats，原地重画（记住展开状态和正在看的文件）。
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+import { createDocSize } from './size.js';
 import { fileImgUrl, followLink, md, resolveRel, splitFragment, toHeading } from './md.js';
 const id = new URLSearchParams(location.search).get('id') || 'catbox';
 const isDark = () => {
@@ -28,8 +29,9 @@ window.addEventListener('load', () => syncShots());
 
 const EMPTY = { template: {}, tabs: [], subs: [], manage: false, readme: null };
 let levels = [], view = EMPTY, openDoc = null, readmeLang = '', readmeAnchor = '', editingReadme = false;
-let fileScopes = [], designDocs = [], curTab = ['files', 'rules'].includes(new URLSearchParams(location.search).get('view')) ? new URLSearchParams(location.search).get('view') : 'about';
-let curScope = '', curPath = '';
+const TABS = ['about', 'rules', 'files', 'size'], { catboxKeep } = window;
+let fileScopes = [], designDocs = [], curTab = catboxKeep.get('tab', TABS) || (TABS.includes(new URLSearchParams(location.search).get('view')) ? new URLSearchParams(location.search).get('view') : 'about');
+let curScope = catboxKeep.get('scope') || '', curPath = catboxKeep.get('path') || '';
 const openState = new Map();
 const docName = rel => rel.replace(/\.(md|markdown|txt)$/i, '');
 function openPopupPage(title, url) {
@@ -391,8 +393,13 @@ function syncSubtabs() {
   $('pane-about').hidden = curTab !== 'about';
   $('pane-files').hidden = curTab !== 'files';
   $('pane-rules').hidden = curTab !== 'rules';
+  $('pane-size').hidden = curTab !== 'size';
   syncSubtabFade();
 }
+// 「大小」：文档多大、怎么变、该不该瘦（size.js）。头一次打开转圈，以后切回来先看到上回的、后台重读
+const size = createDocSize({ scopeId: id, isIncognito: new URLSearchParams(location.search).get('hidden') === '1', container: () => (curTab === 'size' ? $('pane-size') : null),
+  offline: retry => { const box = el('div', 'empty'), again = el('button', 'btn sm', '重试'); again.type = 'button'; again.onclick = () => { box.replaceWith(el('div', 'cb-loading cb-page')); retry(); }; box.append(el('span', '', '没连上，稍后再试'), ' ', again); return box; } });
+function loadSize() { if (!$('pane-size').childElementCount) $('pane-size').append(el('div', 'cb-loading cb-page')); void size.render(); }
 // 「规范」：这段对话的 Agent 读到的规范，按继承顺序一级一级列；每份折起来，点开看全文；搜的时候只留对得上的、自动展开
 let rules = null, rulesState = 'wait';
 const RULE_KIND = { agents: '规矩', template: '模板说明', skill: '做法' };
@@ -464,6 +471,7 @@ let scopesState = 'wait';
 const filesFail = () => el('div', 'empty', '没连上，稍后再试');
 async function loadFiles() {
   const seq = ++fileSeq;
+  if (curScope) { catboxKeep.set('scope', curScope); catboxKeep.set('path', curPath); }
   const list = $('file-list');
   if (scopesState === 'wait') { $('file-crumbs').textContent = ''; list.replaceChildren(el('div', 'cb-loading cb-page')); filesShown = ''; return; }
   const sc = fileScopes.find(s => s.key === curScope);
@@ -474,8 +482,9 @@ async function loadFiles() {
   const key = `${curScope}\n${curPath}`;
   if (key !== filesShown) list.replaceChildren(el('div', 'cb-loading cb-page'));
   const qs = new URLSearchParams({ id, scope: curScope, ...(curPath ? { path: curPath } : {}) });
-  const j = await fetch(`/api/files?${qs}`, { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const r = await fetch(`/api/files?${qs}`, { cache: 'no-store' }).catch(() => null), j = r?.ok ? await r.json().catch(() => null) : null;
   if (seq !== fileSeq) return;
+  if (r?.status === 404 && curPath) { curPath = ''; return loadFiles(); }   // 记着的目录没有了：回最上面
   if (!j || !Array.isArray(j.entries)) { list.replaceChildren(filesFail()); filesShown = ''; return; }
   filesShown = key;
   drawCrumbs(j.root || sc.path, j.path || '');
@@ -500,10 +509,11 @@ async function loadFiles() {
 }
 for (const b of document.querySelectorAll('#subtabs button')) {
   b.onclick = () => {
-    curTab = b.dataset.tab;
+    curTab = b.dataset.tab; catboxKeep.set('tab', curTab);
     syncSubtabs();
     if (curTab === 'files') { if (scopesState === 'fail') { scopesState = 'wait'; void load(); } drawScopePills(); void loadFiles(); }
     if (curTab === 'rules' && !rules) void loadRules();
+    if (curTab === 'size') loadSize();
   };
 }
 
@@ -558,7 +568,8 @@ async function load() {
     if (loadAgain) { loadAgain = false; void load(); }
   }
 }
-const onEvent = () => void load();
+const onEvent = () => { void load(); if (curTab === 'size') loadSize(); };
+if (curTab === 'size') { syncSubtabs(); loadSize(); }
 if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => { if (['context', 'skills', 'chats'].includes(e.data?.topic)) onEvent(); });
 else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); es.addEventListener('context', onEvent); es.addEventListener('skills', onEvent); es.addEventListener('tree', onEvent); }
 await load();

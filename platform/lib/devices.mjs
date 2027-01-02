@@ -20,22 +20,33 @@ const genPassword = () => {
 };
 
 // 设备叫什么：从浏览器标识里认系统和浏览器；安卓报了机型的直接用机型（猫窝安卓 App 里只写机型，浏览器里再带上浏览器名）
-export function deviceName(ua = '') {
+// touch：登录页说它是触屏的（iPad 的 Safari 把自己报成 Mac，Mac 没有触屏）。只用来起名、认手机，不当凭据
+export const isPad = (ua = '', touch = false) => touch === true && /Macintosh/.test(ua);
+export function deviceName(ua = '', touch = false) {
   const model = /Android [\d.]+; (?:[a-z]{2}[-_][A-Za-z]{2}; )?([^;)]+?)(?: Build\/[^;)]*)?[;)]/.exec(ua)?.[1]?.trim() || '';
   const known = model && model !== 'K' && !/^(Linux|wv|Mobile|U)$/i.test(model);
-  const os = /iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? (known ? model : '安卓') : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '设备';
+  const os = /iPad/.test(ua) || isPad(ua, touch) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? (known ? model : '安卓') : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '设备';
   if (known && /; wv\)/.test(ua)) return os;
   const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : '';
   return br ? `${os} ${br}` : os;
 }
 // 指纹里「名字|浏览器标识」，比对和起名只看浏览器标识那段（名字的认法改了也认得出是同一台）
 const uaOf = fp => String(fp || '').slice(String(fp || '').indexOf('|') + 1);
+// 是不是手机、平板：看浏览器标识；以前连的没记标识，看名字不是电脑的就算
+export const isPhone = ({ name = '', fp = '', pad = false } = {}) => pad || (uaOf(fp) ? /iPad|iPhone|Android/.test(uaOf(fp)) : !/^(?:Mac|Windows|Linux)\b/.test(name));
 
-// 这台电脑能被连到的地址：Tailscale 的（100.64.0.0/10）排前面，再是局域网的，最后 主机名.local
+// 对方地址的最后一段：同名的几台靠它和连接时间分清，不存整个地址
+const tailOf = ip => /([0-9a-f]+)(?:%.*)?$/i.exec(String(ip || ''))?.[1]?.toLowerCase() || '';
+
+// 这台电脑能被连到的地址：过滤不可达的代理 TUN 虚拟网卡（198.18.0.0/15）与链路本地地址（169.254.0.0/16）；
+// 排序：Tailscale（100.64.0.0/10）→ 局域网私有网段（RFC 1918）→ 其他地址 → 主机名.local
 export function reachHosts(nets = networkInterfaces(), host = hostname()) {
-  const ips = Object.values(nets).flat().filter(n => n && n.family === 'IPv4' && !n.internal).map(n => n.address);
-  const tail = ip => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b < 128; };
-  return [...new Set([...ips.filter(tail), ...ips.filter(ip => !tail(ip)), `${host.replace(/\.local$/, '')}.local`])];
+  const parts = ip => ip.split('.').map(Number);
+  const skip = ip => { const [a, b] = parts(ip); return (a === 198 && (b === 18 || b === 19)) || (a === 169 && b === 254); };
+  const tail = ip => { const [a, b] = parts(ip); return a === 100 && b >= 64 && b < 128; };
+  const lan = ip => { const [a, b] = parts(ip); return a === 192 && b === 168 || a === 10 || (a === 172 && b >= 16 && b <= 31); };
+  const ips = Object.values(nets).flat().filter(n => n && n.family === 'IPv4' && !n.internal && !skip(n.address)).map(n => n.address);
+  return [...new Set([...ips.filter(tail), ...ips.filter(ip => !tail(ip) && lan(ip)), ...ips.filter(ip => !tail(ip) && !lan(ip)), `${host.replace(/\.local$/, '')}.local`])];
 }
 
 // 试错的闸。按来源（对方的地址）算：连错 max 次，这个来源先挡 LOCK_MS，别的来源照常。
@@ -77,6 +88,7 @@ function createGuard({ max, now, later }) {
   return { left, turn, miss, ok: from => by.delete(from), reset: () => by.clear() };
 }
 
+const GONE_MS = 365 * 86400e3, GONE_MAX = 200;   // 被退出的设备记多久（跟凭据 Cookie 一样一年）、最多几台：它再连上时说得出原因，那边靠这句清掉存着的对话（web/wipe.js）
 const LEAVE_MS = 10 * 60e3;   // 移除最后一台设备后，外面的口再留这么久
 export function createDevices({ file, now = Date.now, later = setTimeout, onChange = null, onCode = null }) {
   const codes = new Map();
@@ -140,7 +152,8 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
   }
   const pinOf = code => [...pins].find(([, x]) => x.code === code)?.[0] || '';
   // 输 6 位数字配对：对上了就当那条配对地址用。from：对方的地址；同一个来源连错 10 次先挡一分钟，码和配对地址都不作废
-  async function pairPin(pin, name, { from = '', ...opts } = {}) {
+  async function pairPin(pin, name, opts = {}) {
+    const { from = '' } = opts;
     const wait = () => { const sec = pinGuard.left(from); if (sec) throw Object.assign(new Error('配对码错太多次，请稍后再试'), { status: 429, retryAfter: sec }); };
     wait();
     if (!await pinGuard.turn(from)) throw Object.assign(new Error('配对码错太多次，请稍后再试'), { status: 429, retryAfter: 60 });
@@ -155,7 +168,7 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
   // 同一个来源密码连错 5 次锁定 1 分钟防撞库；校验通过后发与配对一致的设备凭据（Cookie），并记入设备列表可随时单独移除；换了密码，用密码登录的设备全部退出。
   const pwGuard = createGuard({ max: PW_MAX_MISSES, now, later });
   // pw：用哪个密码登录的（用配对码的没有）；排到时密码已经换了的不发
-  async function issueToken(name, { fp = '', oldToken = '', pw = '' } = {}) {
+  async function issueToken(name, { fp = '', oldToken = '', pw = '', from = '', pad = false } = {}) {
     return inLine(async () => {
       const token = randomBytes(32).toString('hex');
       const b = await load({ strict: true });
@@ -163,12 +176,22 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
       const label = String(name || '设备').slice(0, 60);
       const oldHash = /^[0-9a-f]{64}$/.test(oldToken || '') ? sha(oldToken).toString('hex') : '';
       const idx = oldHash ? b.devices.findIndex(x => x.hash === oldHash) : -1;
-      const rec = { id: idx >= 0 ? b.devices[idx].id : randomBytes(4).toString('hex'), name: label, by: pw ? 'pw' : 'code', ...(fp ? { fp } : {}), hash: sha(token).toString('hex'), at: now(), seen: now() };
+      const rec = { id: idx >= 0 ? b.devices[idx].id : randomBytes(4).toString('hex'), name: label, by: pw ? 'pw' : 'code', ...(fp ? { fp } : {}), ...(pad ? { pad: true } : {}), ...(tailOf(from) ? { tail: tailOf(from) } : {}), hash: sha(token).toString('hex'), at: now(), seen: now() };
       if (idx >= 0) b.devices[idx] = rec; else b.devices.push(rec);
+      if (oldHash && b.gone) b.gone = b.gone.filter(x => x.hash !== oldHash);
       await save();
       onChange?.();
       return token;
     });
+  }
+  // 被退出的记下凭据的 sha256 和原因（removed 移除的、password 换了访问密码）：拿着那把旧凭据回来的才告诉它
+  const noteGone = (b, list, why) => { b.gone = [...(Array.isArray(b.gone) ? b.gone : []), ...list.filter(d => d.hash).map(d => ({ hash: d.hash, why, at: now() }))].filter(x => now() - x.at < GONE_MS).slice(-GONE_MAX); };
+  async function whyOut(token) {
+    if (!/^[0-9a-f]{64}$/.test(token || '')) return '';
+    const b = await load(), h = sha(token).toString('hex');
+    if (b.devices.some(d => d.hash === h) || !Array.isArray(b.gone)) return '';
+    const hit = b.gone.find(x => x?.hash === h && now() - x.at < GONE_MS);
+    return ['removed', 'password'].includes(hit?.why) ? hit.why : '';
   }
   async function webInfo() {
     const b = await load();
@@ -191,7 +214,7 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
       }
       const changed = !!prev.password && nextPw !== prev.password, others = changed ? b.devices.filter(d => d.id !== keep) : [];
       const out = others.filter(d => d.by === 'pw').map(d => d.id), unsure = others.filter(d => !d.by).length;
-      if (out.length) { b.devices = b.devices.filter(d => !out.includes(d.id)); leftAt = now(); }
+      if (out.length) { noteGone(b, b.devices.filter(d => out.includes(d.id)), 'password'); b.devices = b.devices.filter(d => !out.includes(d.id)); leftAt = now(); }
       b.web = { enabled: nextEnabled, password: nextPw, at: now() };
       pwGuard.reset();
       await save();
@@ -199,7 +222,8 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
       return { enabled: !!(b.web.enabled && b.web.password), password: String(b.web.password || ''), at: Number(b.web.at || 0), ...(changed ? { out, unsure } : {}) };
     });
   }
-  async function pairPassword(input, name, { from = '', ...opts } = {}) {
+  async function pairPassword(input, name, opts = {}) {
+    const { from = '' } = opts;
     const locked = () => { const sec = pwGuard.left(from); return sec ? { ok: false, locked: true, retryAfter: sec } : null; };
     if (locked()) return locked();
     if (!await pwGuard.turn(from)) return { ok: false, locked: true, retryAfter: 60 };
@@ -227,7 +251,7 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
   }
   // 带来的凭据是哪台配过对的设备：回那台（没有就回空）；内存实时记上次活跃时间，每 5 分钟落盘一次
   const savedAt = new Map();
-  async function check(token) {
+  async function check(token, from = '') {
     if (!/^[0-9a-f]{64}$/.test(token || '')) return null;
     const b = await load();
     const h = sha(token);
@@ -235,14 +259,23 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
     if (!d) return null;
     const t = now();
     d.seen = t;
+    if (tailOf(from)) d.tail = tailOf(from);
     if (!corrupt && t - (savedAt.get(d.id) || 0) > 300e3) { savedAt.set(d.id, t); await inLine(() => save()).catch(() => {}); }
     return d;
   }
-  const list = async () => (await load()).devices.map(({ id, name, fp, at, seen }) => ({ id, name: fp ? deviceName(uaOf(fp)) : name, at, seen, online: !!(seen && now() - seen < 15 * 60e3) }));
+  // tail（地址尾段）只在有同名的时候给
+  const list = async () => {
+    const all = (await load()).devices.map(({ id, name, fp, pad, tail = '', at, seen }) => ({ id, name: fp ? deviceName(uaOf(fp), pad) : name, tail, at, seen, online: !!(seen && now() - seen < 15 * 60e3) }));
+    return all.map(({ tail, ...d }) => ({ ...d, ...(tail && all.some(x => x.id !== d.id && x.name === d.name) ? { tail } : {}) }));
+  };
+  const hasPhone = async () => (await load()).devices.some(isPhone);
+  // 这个来源还要等几秒才能再试密码（没锁是 0）
+  const webWait = from => pwGuard.left(from);
   async function remove(id) {
     return inLine(async () => {
       const b = await load({ strict: true });
       const n = b.devices.length;
+      noteGone(b, b.devices.filter(d => d.id === id), 'removed');
       b.devices = b.devices.filter(d => d.id !== id);
       if (b.devices.length !== n) { leftAt = now(); await save(); onChange?.(); }
       return n !== b.devices.length;
@@ -256,5 +289,5 @@ export function createDevices({ file, now = Date.now, later = setTimeout, onChan
     if ((await webInfo()).enabled) return true;
     return (await load()).devices.length > 0;
   }
-  return { newCode, pinOf, pair, pairPin, pairPassword, webInfo, setWeb, check, list, remove, needSite };
+  return { newCode, pinOf, pair, pairPin, pairPassword, webInfo, setWeb, check, list, hasPhone, webWait, whyOut, remove, needSite };
 }

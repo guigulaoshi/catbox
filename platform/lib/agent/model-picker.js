@@ -1,4 +1,4 @@
-// 选模型的那张卡（Agent / 模型 / 思考强度三栏 + 额度圆环 + 底下额度条）：对话框选模型（chat.js）和设置里「选备用模型」（apps/settings/fallback.html）共用这一份。
+// 选模型的那张卡（Agent / 模型 / 思考强度三栏 + 额度圆环 + 底下额度条）：对话框选模型（chat.js）和设置里「添加备用模型」（tabs/settings/fallback.html）共用这一份。
 // 样子在 model-picker.css。用法：window.catboxPicker.card({ models, draft, usage, loaded, ... }) 回一个 .mp-card；draft 是 { agent, model, effort }，点了就改它再调 onChange 重画。
 (() => {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -149,7 +149,7 @@
   // models：[{ agent, group, model, name, efforts }]；draft：{ agent, model, effort }（点了就改它）；
   // usage(agent)：{ windows, byModel, authNeeded } 或 null；loaded：各家额度读完没有；
   // prefer(agent)：切到这一家时置顶并选中的模型、强度（{ model, effort }）；login(agent, label)：没登录时的「去登录」按钮（不给就不画）；
-  // badge(agent, model)：模型右边要不要多一个小号码（选备用模型时的先后）；pickModel(m)：点模型时另有打算（不给就是选它）；
+  // badge(agent, model)：模型右边要不要多一个小号码（已经在备用列表里的先后）；pickModel(m)：点模型时另有打算（不给就是选它）；
   // pickEffort(effort)：点强度时另有打算；onChange()：改了以后重画
   function card({ models, draft, usage = () => null, loaded = true, prefer = () => ({}), login = null, badge = null, pickModel = null, pickEffort = null, onChange = () => {} }) {
     const modelsOf = agent => models.filter(x => x.agent === agent);

@@ -32,3 +32,7 @@ test('重新点「更新」：上一次留下的进度和方案不当成这次�
   v = await upgradeView(home);
   assert.deepEqual([v.step, v.hasPlan], ['', false]);
 });
+
+test('更新成了以后给用户看的那几句：要求写成已经更新好的样子', () => {
+  for (const kind of ['upgrade', 'after']) assert.match(taskText(kind, { home: '/h', lang: 'zh', after: ['x'] }), /summary 在重启完、更新成了以后才给用户看.*不写还在等重启/);
+});

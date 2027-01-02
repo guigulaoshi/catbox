@@ -5,6 +5,7 @@
 // 单独一个进程：和主服务互不拖累（重启主服务不打断对话）。只听 127.0.0.1，要口令（运行目录 term.json，只有本人读得到）。
 // 这个进程要由CatBox应用带起来（scripts/start.sh）：macOS 的“辅助功能”“屏幕录制”权限是按“谁带起来的”算的，
 // 从别的程序里起它，里面的 Agent 操作电脑的权限就算到那个程序头上（实测）。
+import { toolsEnv } from '../places.mjs';
 import { isolated, isolateLine, isolationEnv } from '../agent-isolate.mjs';
 import { agentPath, lockEnv } from '../agent/proc.mjs';
 import http from 'node:http';
@@ -21,6 +22,8 @@ import { readJson, writeJson } from '../agent/jsonfile.mjs';
 import { hasPty, interactiveShell, toJpeg, withPath } from '../os.mjs';
 import { createAgentHost } from '../agent/host.mjs';
 import { explainError } from '../agent/plain.mjs';
+import { keepName } from '../agent/upload-names.mjs';
+import { keepSmall, SMALL_MAX } from '../agent/small-pic.mjs';
 import { NAMES } from '../agent/session.mjs';
 import { etagOf, sameTag } from '../slim.mjs';
 import { createVoiceTranscriber } from './voice.mjs';
@@ -62,7 +65,7 @@ export function sessionEnv(base, extra) {
     if (sessionVar(k) || ['CLAUDECODE', 'AI_AGENT', 'BAGGAGE', 'CLAUDE_PID', 'ELECTRON_RUN_AS_NODE'].includes(k) || INSTANCE_ENV.test(k)) continue;
     env[k] = v;
   }
-  return { ...loginEnv(withPath(env, { first: agentPath(base) })), CATBOX_API: apiOf(base), ...lockEnv(base), ...isolationEnv(base), TERM: 'xterm-256color', LANG: env.LANG || 'zh_CN.UTF-8', LC_CTYPE: env.LC_CTYPE || 'zh_CN.UTF-8', ...extra };
+  return { ...loginEnv(withPath(env, { first: agentPath(base) })), CATBOX_API: apiOf(base), ...toolsEnv(base), ...lockEnv(base), ...isolationEnv(base), TERM: 'xterm-256color', LANG: env.LANG || 'zh_CN.UTF-8', LC_CTYPE: env.LC_CTYPE || 'zh_CN.UTF-8', ...extra };
 }
 
 // 用的一方交进来：idOk 认一条的编号；resolve(id) 回这一条在哪个目录、开起来打什么命令；onNative 对话里新开了一段时报一声；uploadDir(cwd) 贴进来的文件存哪（回空存运行目录）
@@ -73,7 +76,7 @@ async function alive({ port, token }) {
     return r.ok;
   } catch { return false; }
 }
-export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onHandoffDone = () => {}, onLimit = () => {}, uidOf = null, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
+export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', uploadsDir = '', shell = interactiveShell(), bridge = path.join(here, 'pty-bridge.py'), python = '/usr/bin/python3', idOk = id => typeof id === 'string' && /^[^\/\\\x00-\x1f]{1,200}$/.test(id), resolve = async () => null, onNative = () => {}, onHandoffDone = () => {}, onLimit = () => {}, uidOf = null, uploadDir = () => '', idleMs = IDLE_MS, stillWaiting = async () => false, locationFor = null, lang, drivers, agentTune, transcribe = null, onQuit = null } = {}) {
   const voice = transcribe ? null : createVoiceTranscriber({ env: () => sessionEnv(process.env) });
   const doTranscribe = transcribe || voice.transcribe;
   await mkdir(runtimeDir, { recursive: true });
@@ -83,7 +86,7 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
   const token = /^[0-9a-f]{32,}$/.test(saved.token || '') ? saved.token : randomBytes(24).toString('hex');
   const sessions = new Map(), fails = new Map(), whys = new Map();   // whys：上一次没起来的原因
   // 对话（不是终端）的会话：见 platform/agent/host.mjs。一条要么是终端、要么是对话
-  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onHandoffDone, onLimit, stillWaiting, locationFor, uidOf, refresh: id => resolve(id).catch(() => null), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
+  const agents = createAgentHost({ runtimeDir, archiveDir, uploadsDir, onNative, onHandoffDone, onLimit, stillWaiting, locationFor, ...(lang ? { lang } : {}), uidOf, refresh: id => resolve(id).catch(() => null), ...(drivers ? { drivers } : {}), ...(agentTune ? { tune: agentTune } : {}) });
   const ptyOpen = id => { const s = sessions.get(id); return !!s && !s.exited; };
 
   // 会话里直接跑那条命令（登录 shell 的 -c），不先开 shell 再替人打：用户不该看到 shell 的存在，
@@ -214,8 +217,9 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
     // HEIC 照片（iPhone、Mac「照片」拖出来的）：Agent 看不了，转一份 JPEG 交出去，原图留着
     if (/^\.hei[cf]$/.test(ext) || /^image\/hei[cf]/.test(mime)) {
       const jpg = saved.replace(/\.[^./]*$/, '') + '.jpg';
-      if (await toJpeg(saved, jpg)) return { file: jpg, name: orig || path.basename(jpg), kind: 'image' };
+      if (await toJpeg(saved, jpg)) { await keepName(jpg, orig); return { file: jpg, name: orig || path.basename(jpg), kind: 'image' }; }
     }
+    await keepName(saved, orig);
     const kind = IMAGE_MIME[mime] || /\.(png|jpe?g|gif|webp)$/i.test(ext) ? 'image' : (mime === 'application/pdf' || ext === '.pdf') ? 'pdf' : 'file';
     return { file: saved, name: orig || path.basename(saved), kind };
   }
@@ -392,6 +396,10 @@ export async function createTerm({ port = 4359, runtimeDir, archiveDir = '', upl
       }
       if (await agents.handle({ req, res, url, id, send, readBody })) return;
       if (req.method === 'POST' && url.pathname === '/api/file' && agents.get(id) && !sessions.get(id)) return send(200, await saveUpload(req, agents.get(id).cwd, id));
+      if (req.method === 'POST' && url.pathname === '/api/file/small' && agents.get(id)) {
+        const dir = await uploadDir(agents.get(id).cwd, id);
+        return send(200, { ok: !!dir && await keepSmall(dir, String(url.searchParams.get('path') || ''), await readBody(req, SMALL_MAX)) });
+      }
       const s = sessions.get(id);
       if (!s) return send(404, { error: '这一条还没有会话' });
       if (req.method === 'GET' && url.pathname === '/api/out') {

@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { IS_WIN, killTree, shellArgv, withPath } from '../lib/os.mjs';
+import { IS_WIN, stopTree, shellArgv, withPath } from '../lib/os.mjs';
 import { sendFile } from '../lib/send-file.mjs';
 
 const PKG = 'local.catbox.workbench';
@@ -114,11 +114,13 @@ export function createAndroidUpdate({ selfDir, home, onChange = null, runBuild =
       const push = d => out.push(d);
       p.stdout.on('data', push);
       p.stderr.on('data', push);
-      const timer = setTimeout(() => { killTree(p.pid, 'SIGTERM'); reject(new Error('打包超时，请稍后再试')); }, 120000);
+      let late = false;
+      const timer = setTimeout(() => { late = true; void stopTree(p.pid).then(() => reject(new Error('打包超时，请稍后再试'))); }, 120000);
       timer.unref?.();
       p.on('error', e => { clearTimeout(timer); reject(e); });
       p.on('close', code => {
         clearTimeout(timer);
+        if (late) return;   // 是超时收掉的：等整组收完由上面报
         if (code === 0) resolve();
         else {
           const text = Buffer.concat(out).toString('utf8').trim();

@@ -67,7 +67,8 @@ export function createDrive({ dir, fetch: get = fetch, token = null } = {}) {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, refresh_token: t.refresh_token, grant_type: 'refresh_token' }),
     });
-    const j = await r.json();
+    const j = await r.json().catch(() => ({}));
+    if (![200, 400, 401].includes(r.status)) throw new Error(`谷歌暂时没回应（${r.status}），过一会儿再试`);   // 一时的，不记成授权失效
     if (!r.ok || !j.access_token) {
       await saveToken({ ...t, error: j.error_description || j.error || '刷新令牌失败' });
       throw new Error(`Drive 授权失效：${j.error || r.status}`);

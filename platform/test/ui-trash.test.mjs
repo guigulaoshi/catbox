@@ -124,3 +124,36 @@ test('存储页与归档页：首次加载断网/502 显示友好提示不留白
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test('归档页从本地删：先查备份，没备份过、只有旧的、没查成的写明后果等用户定；删完不说「只在备份里有」', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-trash-look-')), home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  const cb = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => cb.server.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage({ viewport: { width: 360, height: 780 } });
+  const at = new Date(2026, 5, 2, 9, 5).getTime(), base = { at, until: at + 1, moved: true, from: '/x', count: 1 };
+  let items = [], answer = {}, purged = 0;
+  try {
+    await page.route('**/api/trash', r => r.fulfill({ json: { days: 30, items } }));
+    await page.route('**/api/trash/check', r => r.fulfill(answer));
+    await page.route('**/api/trash/purge', r => { purged++; items = [{ ...base, tid: 't', id: 'a', name: '甲', gone: 1, saved: 'none', canFetch: false }]; return r.fulfill({ json: { ok: true } }); });
+    for (const [reply, said] of [[{ json: { state: 'old', at } }, /备份里只有 6月2日 09:05 的，之后改的找不回来/], [{ status: 502, body: '' }, /没查到备份里有没有/], [{ json: { state: 'none' } }, /还没备份过，删了找不回来/]]) {
+      answer = reply; items = [{ ...base, tid: 't', id: 'a', name: '甲', gone: 0 }];
+      await page.goto(`http://127.0.0.1:${cb.server.address().port}/raw/catbox/tabs/trash/index.html?lang=zh`);
+      await page.click('.item button.danger');
+      await page.waitForSelector('.item .what .err');
+      assert.match(await page.textContent('.item .what .err'), said); assert.equal(await page.textContent('.item button.danger'), '确认从本地删除'); assert.equal(purged, 0, '等用户定');
+    }
+    await page.click('.item button.danger.sure');
+    await page.waitForSelector('.item.gone');
+    assert.match(await page.textContent('.item.gone .what'), /没备份过，找不回来/); assert.equal(await page.locator('.item button.main').count(), 0);
+    items = ['full', ''].map((saved, i) => ({ ...base, tid: `g${i}`, id: `g${i}`, name: '乙', gone: 1, canFetch: true, ...(saved ? { saved } : {}) }));
+    await page.reload(); await page.waitForSelector('.item.gone');
+    const said = await page.$$eval('.item.gone small:first-of-type', xs => xs.map(x => x.textContent));
+    assert.match(said[0], /只在备份里有/); assert.match(said[1], /备份里有的话能取回/, '以前删的没记下有没有，不打包票');
+  } finally {
+    await page.close();
+    cb.server.closeAllConnections?.(); cb.server.close();
+    await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});

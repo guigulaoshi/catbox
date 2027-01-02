@@ -1,11 +1,11 @@
-// 发布：放弃没发完的一版只改本机（清待发布、删没推上去的本机标签，线上不动）；导出和发布互斥。全在临时目录里的假仓库上跑
+// 发布：放弃没发完的一版只改本机（清待发布、删没推上去的本机标签，线上不动）；导出和发布互斥；导出默认锁上次推送的提交。全在临时目录里的假仓库上跑
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { abortPending, releaseLock } from '../core/release.mjs';
+import { abortPending, lastPushed, releaseLock } from '../core/release.mjs';
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const g = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -40,5 +40,24 @@ test('放弃待发布：推上去的记进已发，没推的删本机标签；�
     assert.equal(existsSync(lock), false);
     writeFileSync(lock, '999999999'); // 占锁的进程没了
     releaseLock(lock)();
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('导出默认锁上次推送的提交：main 上还没推送的不带，没推送过说不知道', () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'release-pushed-'));
+  try {
+    const bare = path.join(top, 'hive.git'), dir = path.join(top, 'hive');
+    mkdirSync(bare); mkdirSync(dir);
+    g(bare, 'init', '-q', '--bare');
+    g(dir, 'init', '-q', '-b', 'main'); g(dir, 'remote', 'add', 'origin', bare);
+    const commit = name => { writeFileSync(path.join(dir, 'a'), name); g(dir, 'add', 'a'); g(dir, 'commit', '-qm', name); return g(dir, 'rev-parse', 'HEAD'); };
+    const ask = (...a) => { try { return g(dir, ...a); } catch { return null; } };
+    const pushed = commit('one');
+    assert.equal(lastPushed(ask), '');
+    g(dir, 'push', '-qu', 'origin', 'main');
+    commit('two');
+    assert.equal(lastPushed(ask), pushed);
+    g(dir, 'checkout', '-qb', 'other');
+    assert.equal(lastPushed(ask), pushed);
   } finally { rmSync(top, { recursive: true, force: true }); }
 });

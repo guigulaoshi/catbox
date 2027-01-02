@@ -1,4 +1,4 @@
-// 设置页版式：整列靠左、随右栏变宽到上限为止，区块都占满整列；写了 hidden 的（「选备用模型」那一块）真藏起来。
+// 设置页版式：整列靠左、随右栏变宽到上限为止，区块都占满整列；写了 hidden 的（「添加备用模型」那一块）真藏起来。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -29,7 +29,10 @@ test('设置 › Agent：复选框启停对话模型，展示安装与发行版�
   try {
     const url = `http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/settings/index.html?lang=zh#agent`;
     await page.goto(url);
-    const opus = page.getByRole('checkbox', { name: 'Opus 5.5' });
+    const opus = page.getByRole('checkbox', { name: 'Opus 5.5' }), using = page.locator('#chat-models .ag-who small');
+    // 一家一行，收着时名字下面写着在用哪几个；点开才是版本和勾选，刷新后照旧开着
+    await using.waitFor(); assert.match(await using.textContent(), /^Fable 5\.2、Opus 5\.5/); assert.equal(await opus.isVisible(), false);
+    await page.click('#chat-models .ag-head');
     await opus.waitFor();
     assert.equal(await opus.evaluate(input => input.tagName + ':' + input.type), 'INPUT:checkbox');
     assert.equal(await opus.isChecked(), true);
@@ -40,10 +43,13 @@ test('设置 › Agent：复选框启停对话模型，展示安装与发行版�
     await opus.waitFor();
     assert.equal(await opus.isChecked(), false);
     assert.equal(await page.getByRole('checkbox', { name: 'Fable 5.2' }).isChecked(), true);
-    const release = page.locator('[data-agent-version="claude"] .ag-version-release');
-    const update = release.getByRole('button', { name: '有新版 · 更新' });
+    assert.doesNotMatch(await using.textContent(), /Opus/);
+    const facts = page.locator('[data-agent-version="claude"]'), update = page.locator('#chat-models .ag-head').getByRole('button', { name: '更新', exact: true });
     await update.waitFor();
-    assert.match(await release.textContent(), /^最新版本2\.1\.354有新版 · 更新$/);
+    assert.equal(await update.getAttribute('title'), '有新版 2.1.354');
+    // 点更新不顺带把这一行收起来
+    await page.route('**/api/agents/update', r => (r.request().method() === 'POST' ? r.fulfill({ json: { ok: true } }) : r.continue()));
+    await update.click(); assert.equal(await page.$eval('#chat-models .ag', d => d.open), true); await update.waitFor();
     assert.deepEqual(await page.locator('[data-agent-version="claude"] .ag-version-value').allTextContents(), ['2.1.337', '2.1.354', '5天前']);
     assert.equal(await page.getByRole('button', { name: /全选|仅留默认/ }).count(), 0);
     assert.doesNotMatch(await page.locator('#chat-models .ag-head').textContent(), /\b\d+\/\d+\b/);
@@ -51,8 +57,8 @@ test('设置 › Agent：复选框启停对话模型，展示安装与发行版�
     Object.assign(claude, { current: claude.latest, canUpdate: false });
     await cache();
     await page.reload();
-    await release.getByText('已是最新', { exact: true }).waitFor();
-    assert.equal(await release.getByRole('button').count(), 0);
+    await facts.getByText('已是最新', { exact: true }).waitFor();
+    assert.equal(await page.locator('#chat-models .ag-head button').count(), 0);
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();
@@ -78,14 +84,23 @@ test('设置页：存储旁边写一共占多大；备用模型那块只在「�
     await page.click('#subtabs > :nth-child(2)');
     await page.waitForSelector('#limit-modes .pill');
     const shown = () => page.$eval('#limit-backups', e => getComputedStyle(e).display !== 'none');
-    assert.equal(await shown(), false, '「等恢复后接着做」时不显示选备用模型');
+    assert.equal(await shown(), false, '「等恢复后接着做」时不显示备用模型');
     await page.click('#limit-modes .pill:nth-child(3)');
     await page.waitForFunction(() => !document.getElementById('limit-backups').hidden);
     assert.equal(await shown(), true, '「换备用模型」时显示');
 
     const width = sel => page.$eval(sel, e => Math.round(e.getBoundingClientRect().width));
     const col = await width('#pane-agent');
-    assert.equal(await width('.winrow'), col, '上下文窗口滑条占满整列');
+    // 上下文窗口：「默认」不露滑条，选「自定」才出来、占满那个框；再选「默认」收回去
+    assert.equal(await page.isVisible('#windows'), false);
+    await page.click('#winmode .pill:nth-child(2)'); await page.waitForSelector('#windows:visible');
+    assert.deepEqual([await width('.winrow'), await width('#pane-agent .gen-group')], [col - 2, col], '上下文窗口滑条占满整列');
+    await page.click('#winmode .pill:nth-child(1)'); await page.waitForSelector('#windows', { state: 'hidden' });
+    // 说明只在问号里：点开一张小气泡，不出屏幕；页面上没有大段说明
+    for (const tip of await page.locator('#pane-agent .tip:visible').all()) {
+      await tip.click(); const b = await page.$eval('.tip-pop:popover-open', p => { const x = p.getBoundingClientRect(); return { n: p.textContent.length, fits: x.left >= 0 && x.right <= innerWidth && x.top >= 0 && x.bottom <= innerHeight }; });
+      assert.ok(b.n > 10 && b.fits, JSON.stringify(b)); await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('.tip-pop:popover-open'));
+    }
     await page.click('#subtabs > :nth-child(4)');
     await page.waitForSelector('.bk-stats');
     assert.equal(await width('.bk-stats'), await width('#pane-data'), '数据页统计格占满整列');
@@ -96,6 +111,20 @@ test('设置页：存储旁边写一共占多大；备用模型那块只在「�
     await page.waitForSelector('#limit-modes .pill');
     const cut = await page.$$eval('#limit-modes .pill', l => l.filter(b => { const r = b.getBoundingClientRect(), box = b.parentElement.getBoundingClientRect(); return r.right > Math.min(innerWidth, box.right) + 1; }).map(b => b.textContent));
     assert.deepEqual(cut, [], '选项被切掉了');
+    assert.equal(await page.$$eval('#limit-modes .pill', l => new Set(l.map(b => Math.round(b.getBoundingClientRect().top))).size), 1, '三个排在一行');
+    // 选中的那道黄线整条画得出来：不伸出会被裁掉的框
+    for (const url of ['settings/index.html', 'context/index.html?id=catbox']) {
+      await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/${url}`); await page.waitForSelector('#subtabs [aria-selected="true"]');
+      assert.deepEqual(await page.$eval('#subtabs [aria-selected="true"]', b => { const s = getComputedStyle(b, '::after'), bar = b.parentElement; return [s.height, parseFloat(s.bottom) >= 0, b.getBoundingClientRect().bottom <= bar.getBoundingClientRect().top + bar.clientTop + bar.clientHeight + .5]; }), ['2px', true, true], url);
+    }
+    // 没选备份存哪：那句点得动，直接到「连接 › 备份与仓库」
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/settings/index.html?lang=zh`);
+    await page.click('#subtabs > :nth-child(4)'); await page.click('.bk-go');
+    await page.waitForFunction(() => !document.getElementById('pane-conn').hidden && document.getElementById('sec-backup').getBoundingClientRect().top < innerHeight);
+    // 「存储」弹窗里内容左右留白一样宽
+    await page.setViewportSize({ width: 880, height: 620 });
+    await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/inventory/storage.html?id=catbox`); await page.waitForSelector('main');
+    assert.ok(await page.$eval('main', m => { const r = m.getBoundingClientRect(); return Math.abs(r.left - (document.documentElement.clientWidth - r.right)) <= 1 && r.width >= 850; }), '存储页偏在一边');
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();
@@ -458,8 +487,8 @@ test('设置页英文界面：Agent 名、模型名、生图档位、备份说�
     await page.route('**/api/dev/integrations', json({ backup: { kind: 'drive', configured: true }, git: { configured: false } }));
     await page.goto(`http://127.0.0.1:${box.server.address().port}/raw/catbox/tabs/settings/index.html?lang=en`);
     await page.waitForSelector('.int-val', { state: 'attached' });
-    await page.waitForSelector('#image-models .mchip', { state: 'attached' });
-    const han = await page.evaluate(() => [...document.querySelectorAll('#chat-models .ag-head b, #chat-models .model-check, #image-models .ag-head b, #image-models .ag-head small, #image-models .mchip, .int-val')].map(e => e.textContent).join('\n').match(/[一-鿿]+/g));
+    await page.waitForSelector('#image-models .picksel', { state: 'attached' });
+    const han = await page.evaluate(() => [...document.querySelectorAll('#chat-models .ag-head b, #chat-models .model-check, #image-models h3, #image-models option, .int-val')].map(e => e.textContent).join('\n').match(/[一-鿿]+/g));
     assert.equal(han, null, `没有中文：${han}`);
     const text = await page.evaluate(() => document.body.textContent);
     for (const want of ['Goose (local)', 'Hy4 flash', 'gpt-image-1.5 · High', 'gpt-image-1.5 · Medium', 'Local (Z-Image)', 'Hourly incremental snapshots', 'No remote repository set up']) assert.ok(text.includes(want), want);
@@ -497,7 +526,8 @@ test('设置 › 备份：没选时标红；选文件夹挂上猫窝的三条快
     await page.click('.int-folder .int-btn');
     await page.waitForSelector('.int-pick', { state: 'detached' });
     assert.match(await row().locator('.int-val').textContent(), /catbox-snapshots/);
-    assert.match(await row().locator('.int-dot').getAttribute('class'), /\bon\b/);
+    assert.match(await row().locator('.int-dot').getAttribute('class'), /\bwarn\b/);
+    assert.equal(await row().locator('.int-status').textContent(), '还没拍成过', '只选了位置不亮绿');
     assert.deepEqual(JSON.parse(await readFile(path.join(home, 'backup.json'), 'utf8')), { kind: 'folder', folder: dest });
     let list = await tasks();
     assert.deepEqual(list.map(t => [t.id, !!t.off]), [['hourly-snapshot', false], ['daily-snapshot-prune', false], ['monthly-restore-drill', false]]);
@@ -677,7 +707,43 @@ test('设置页和备用模型弹窗：没读到就说没连上、给重试，�
   assert.equal(await page.isDisabled('#ok'), true);
   down = false;
   await page.click('#card .load-fail button');
-  await page.waitForFunction(() => document.querySelectorAll('#order .mp-chip').length === 2 && !document.getElementById('ok').disabled);
+  await page.waitForFunction(() => !document.getElementById('ok').disabled && document.querySelector('#card .mp-opt'));
+});
+
+test('备用模型是一张有先后的列表：能挪、能删、能加；到头的钮按不动；没存上照原来的；手机宽、中英文都放得下', { skip: noUi }, async t => {
+  const a = 'claude:opus|high', b = 'claude:sonnet|high';
+  let broken = false;
+  const { page, base, said, saved } = await settingsPage(t, { onLimit: { mode: 'switch', fallbacks: [a, b, 'gone:old'] } }, route => (broken && route.request().method() === 'POST' ? route.fulfill({ status: 500, body: '{}' }) : 'pass'));
+  const list = async () => (await saved()).onLimit.fallbacks, is = async (want, what) => { await until(async () => JSON.stringify(await list()) === JSON.stringify(want), what); await page.waitForFunction(n => document.querySelectorAll('#limit-list li .bk-name').length === n && !document.querySelector('#limit-list li:first-child [data-act="删掉"]:disabled'), want.length); };
+  const tap = (row, act) => page.click(`#limit-list li:nth-child(${row}) [data-act="${act}"]`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#agent`);
+  await page.waitForSelector('#limit-list li:nth-child(3) .bk-name');
+  assert.deepEqual(await page.$$eval('#limit-list button:disabled', l => l.map(x => x.dataset.act)), ['往前挪', '往后挪'], '头一个不能再往前，最后一个不能再往后');
+  await tap(2, '往前挪'); await is([b, a, 'gone:old'], '往前挪');
+  await tap(1, '往后挪'); await is([a, b, 'gone:old'], '往后挪');
+  await tap(3, '删掉'); await is([a, b], '删掉认不出的那个');
+  broken = true; await tap(1, '删掉'); await until(() => said.length === 1, '没存上说一声'); broken = false;
+  await page.waitForFunction(() => document.querySelectorAll('#limit-list li .bk-name').length === 2);
+  await tap(1, '删掉'); await is([b], '删掉');
+  await page.click('#limit-list [data-act="删掉"]'); await page.waitForSelector('#limit-list .none'); assert.deepEqual(await list(), []);
+
+  // 加：弹窗里选一个，接在最后；已经有的再选是改强度，不多出一个
+  const [add] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => { window.open('about:blank'); })]);
+  for (const [want, pick] of [[1, null], [1, 'again'], [2, 'other']]) {
+    await add.goto(`${base}/raw/catbox/tabs/settings/fallback.html?lang=zh`);
+    await add.waitForFunction(() => !document.getElementById('ok').disabled && document.querySelector('#card .mp-opt'));
+    if (pick === 'again') await add.locator('#card .mp-opt:has(.mp-no)').click();
+    const done = add.waitForResponse(r => r.url().endsWith('/api/agents') && r.request().method() === 'POST');
+    await add.click('#ok'); await done;
+    assert.equal((await list()).length, want, String(pick));
+  }
+  assert.equal(new Set((await list()).map(x => x.split('|')[0])).size, 2);
+  await page.waitForFunction(() => document.querySelectorAll('#limit-list li .bk-name').length === 2);
+  await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=en#agent`);
+  await page.waitForSelector('#limit-list li:nth-child(2) .bk-name');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.doesNotMatch(await page.$eval('#limit-backups', e => [e.innerText, ...[...e.querySelectorAll('button')].map(x => x.title + x.getAttribute('aria-label'))].join(' ')), /[\u4e00-\u9fff]/);
 });
 
 test('停用模型：连点几个都存上，存着的时候晚到的旧清单不盖；没存上就说一声、勾选退回', { skip: noUi }, async t => {
@@ -689,6 +755,7 @@ test('停用模型：连点几个都存上，存着的时候晚到的旧清单�
     return 'pass';
   });
   await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#agent`);
+  await page.click('#chat-models .ag-head');
   const boxes = page.locator('#chat-models .model-check input');
   await boxes.first().waitFor();
   const n = await boxes.count();
@@ -723,9 +790,41 @@ test('备份页没读到：说没连上、给重试，不说「还没选备份�
   await page.waitForFunction(() => /整机备份/.test(document.getElementById('bk-head').textContent));
 });
 
+test('手机上备份页的四格：下面的小字放得下，长了折行不截断', { skip: noUi }, async t => {
+  const { page, base } = await settingsPage(t, {}, () => 'pass');
+  await page.setViewportSize({ width: 360, height: 780 });
+  const at = new Date(2026, 5, 2, 9, 5).toISOString();
+  await page.route('**/api/dev/backup-stats', r => r.fulfill({ json: { target: { kind: 'drive', configured: true }, made: true, runs: { backup: { ok: true, at } }, stats: { at, repo: { size: 123456789012, raw: 223456789012, count: 1 }, snapshots: [{ time: at, id: 'a', files: 10, bytes: 123456789, added: 5 }], history: [{ at, size: 5, local: 5 }] } } }));
+  for (const lang of ['en', 'zh']) {
+    await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=${lang}#data`);
+    await page.waitForFunction(() => document.querySelectorAll('.bk-stat-note').length >= 3);
+    const notes = await page.$$eval('.bk-stat-note', l => l.map(e => ({ text: e.textContent, cut: e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight + 1 })));
+    if (lang === 'en') assert.ok(notes.some(n => /a few more/.test(n.text)) && notes.some(n => /Before compression/.test(n.text)), JSON.stringify(notes));
+    assert.deepEqual(notes.filter(n => n.cut), []);
+  }
+});
+
+test('快照跑完（schedules 事件）：开着的「备份」页和「连接」那一行当场换成新结果；正在填备份地方的不打断', { skip: noUi }, async t => {
+  const { page, base } = await settingsPage(t, {}, () => 'pass');
+  let run = { ok: true, at: new Date(2026, 5, 2, 9, 5).toISOString() }, asked = 0;
+  await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); (window.streams ||= []).push(this); } close() {} }; window.fire = topic => window.streams.forEach(s => s.dispatchEvent(new MessageEvent(topic, { data: '{}' }))); });
+  await page.route('**/api/dev/backup-stats', r => r.fulfill({ json: { target: { kind: 'folder', folder: '/盘', configured: true }, made: true, runs: { backup: run }, stats: null } }));
+  await page.route('**/api/dev/integrations', r => { asked++; return r.fulfill({ json: { backup: { kind: 'folder', folder: '/盘', configured: true, made: true, last: run }, git: { configured: false } } }); });
+  await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#data`);
+  await page.waitForFunction(() => /6\/2 09:05/.test(document.getElementById('bk-head').textContent) && /上次 6\/2 09:05/.test(document.getElementById('integrations').textContent));
+  run = { ok: false, at: new Date(2026, 5, 2, 10, 7).toISOString(), error: '放备份的地方没有权限' };
+  await page.evaluate(() => window.fire('schedules'));
+  await page.waitForFunction(() => /10:07.*没有权限/s.test(document.getElementById('bk-head').textContent) && /上次失败.*没有权限/s.test(document.getElementById('integrations').textContent));
+  await page.click('#subtabs [data-tab="conn"]'); await page.click('#integrations .int-row .int-btn'); await page.click('#integrations .int-chip:nth-child(2)');
+  await page.fill('#integrations .int-folder input', '/新盘');
+  const was = asked, back = page.waitForResponse('**/api/dev/integrations'); await page.evaluate(() => window.fire('schedules')); await back;
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.ok(asked > was); assert.equal(await page.evaluate(() => document.activeElement?.value), '/新盘', '字和光标都在');
+});
+
 test('备份页：快照拍成了但有几项没备好，列出是哪几项', { skip: noUi }, async t => {
   const { page, base } = await settingsPage(t, {}, () => 'pass');
-  await page.route('**/api/dev/backup-stats', r => r.fulfill({ json: { target: { kind: 'drive', configured: true }, runs: { backup: { ok: true, at: new Date().toISOString(), warnings: ['甲/.local/bad.sqlite3：打不开'] } }, stats: null } }));
+  await page.route('**/api/dev/backup-stats', r => r.fulfill({ json: { target: { kind: 'drive', configured: true }, made: true, runs: { backup: { ok: true, at: new Date().toISOString(), warnings: ['甲/.local/bad.sqlite3：打不开'] } }, stats: null } }));
   await page.goto(`${base}/raw/catbox/tabs/settings/index.html?lang=zh#data`);
   await page.waitForSelector('#bk-head .bk-err');
   assert.match(await page.textContent('#bk-head'), /1 项没备好.*甲\/\.local\/bad\.sqlite3：打不开/);
@@ -768,13 +867,11 @@ test('窄桌面（260px）英文模式：通用/Agent/备份无横向溢出、Th
   }
 
   await page.click('#subtabs > :nth-child(2)');
-  await page.waitForSelector('#image-models .mchip');
+  await page.waitForSelector('#image-models .picksel');
   await noOverflow('Agent 页');
-  const winautoOver = await page.evaluate(() => [...document.querySelectorAll('#pane-agent .winauto')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).map(e => e.textContent.trim()));
-  assert.deepEqual(winautoOver, [], `勾选文案越界：${JSON.stringify(winautoOver)}`);
   const imgTexts = await page.evaluate(() => ({
-    subs: [...document.querySelectorAll('#image-models .ag-head small')].map(e => e.textContent.trim()),
-    chips: [...document.querySelectorAll('#image-models .mchip')].map(e => e.textContent.trim()),
+    subs: [...document.querySelectorAll('#image-models .picksel')].map(e => e.selectedOptions[0].textContent.trim()),
+    chips: [...document.querySelectorAll('#image-models option')].map(e => e.textContent.trim()),
   }));
   assert.deepEqual(imgTexts.subs, ['gpt-image-1.5 · Medium']);
   assert.ok(imgTexts.chips.includes('gpt-image-1.5 · High') && imgTexts.chips.includes('gpt-image-1.5 · Medium'), JSON.stringify(imgTexts));
@@ -812,6 +909,8 @@ test('设置 › 连接 › 设备：刚配过一台马上点「连一台新的�
     await page.getByRole('button', { name: '怎么连？' }).click();   // 重画一遍
     await page.getByRole('button', { name: '连一台新的' }).waitFor();
     assert.equal(await page.locator('#devices .pairpin').count(), 0);
+    // 移除拦不住知道网页版密码的人：说明里写清要重置密码
+    assert.match(await page.locator('#devices .pairhelp').textContent(), /知道密码的还能再登；要彻底断开，再到「网页版」重置密码/);
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();

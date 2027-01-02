@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
+import { shellBox } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -71,4 +72,17 @@ test('待办页：点叉删了一条，原处留「已删除 · 撤销」，点�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('离线时待办页：没有待议就不多出一栏「没连上」；在线却没读到的照说', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await shellBox([]), page = await browser.newPage();
+  try {
+    await page.route('**/api/cluster*', r => r.abort('failed'));
+    await page.goto(`${s.base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=zh`);
+    await page.waitForSelector('.need-sec .empty');
+    await page.evaluate(() => window.postMessage({ catbox: 'offline', on: true }, '*'));
+    await page.waitForSelector('.need-sec', { state: 'hidden' });
+    await page.evaluate(() => window.postMessage({ catbox: 'offline', on: false }, '*'));
+    await page.waitForSelector('.need-sec .empty');
+  } finally { await page.close(); await s.close(); }
 });

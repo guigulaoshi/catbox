@@ -517,7 +517,7 @@ const NOT_PAGES = {
   'templates/media/skills/code-publish/': '发到游戏平台上的页面和片段',
   'templates/vibecut/engine/tools/preview-bench/page.html': '命令行测速用的页面',
   'templates/media/media/server.mjs': '告诉主播平板打开哪个地址的说明页，在电脑上看',
-  'templates/media/media/common/instagram-api.mjs': '哈基杯独立运行时在浏览器里开的贴钥匙页',
+  'templates/media/media/common/instagram-api.mjs': 'CupCat 模板独立运行时在浏览器里开的贴钥匙页',
 };
 test('13. 模板页守卫：每一页都认 ?lang= 和外壳换语言，读数据时有加载动画，不轮询 4500/api/theme', t => {
   if (!existsSync(path.join(repoRoot, 'templates', 'media'))) { t.skip('独立导出的 platform 仓库不含 templates/'); return; }
@@ -581,7 +581,7 @@ test('14. 样式：font 简写里不拿 inherit 当字体（「font: 14px/1.5 in
   for (const f of out) {
     const file = path.join(repoRoot, f);
     if (!existsSync(file)) continue;
-    readFileSync(file, 'utf8').split('\n').forEach((line, i) => { if (/font:\s*[\d.]+px\/[\d.]+\s+inherit\b/.test(line)) bad.push(`${f}:${i + 1}`); });
+    readFileSync(file, 'utf8').split('\n').forEach((line, i) => { if (/font:\s*(?:[\w-]+\s+)*[\d.]+(?:px|r?em)(?:\/[\d.]+)?\s+inherit\b/.test(line)) bad.push(`${f}:${i + 1}`); });
   }
   assert.deepEqual(bad, []);
 });

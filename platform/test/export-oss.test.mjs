@@ -96,9 +96,9 @@ test('公开导出与本地版共用公开项目的欢迎词和标志', async t 
     for (const dir of manifest.include) await mkdir(path.join(src, dir.from), { recursive: true });
     const localConfig = await readFile(new URL(`../../${welcome}`, import.meta.url), 'utf8');
     const config = JSON.parse(localConfig);
-    assert.deepEqual(Object.keys(config), ['catbox', 'media', 'vibecut', 'live', 'trip-planner', 'play-money']);
+    assert.deepEqual(Object.keys(config), ['catbox', 'media', 'vibecut', 'series', 'live', 'trip-planner', 'play-money']);
     for (const entry of Object.values(config)) assert.ok(entry.intro && entry.actions.length > 0);
-    const files = [welcome, ...Object.values(config).flatMap(entry => entry.logo ? [entry.logo.replace('/raw/catbox/', 'platform/')] : [])];
+    const files = [welcome, ...Object.values(config).flatMap(entry => entry.logo ? [entry.logo.startsWith('/raw/catbox/') ? entry.logo.replace('/raw/catbox/', 'platform/') : `platform/web${entry.logo}`] : [])];
     for (const file of files) {
       await mkdir(path.dirname(path.join(src, file)), { recursive: true });
       await writeFile(path.join(src, file), await readFile(new URL(`../../${file}`, import.meta.url)));

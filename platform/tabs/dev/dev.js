@@ -2,7 +2,7 @@
 import { mountSched } from './sched.js';
 import { createDeps } from './deps.js';
 import { parseTriage } from './triage.js';
-import { pushSummary, commitsSinceLabel, commitsSincePushLabel, isManualTier, issuesFoundLabel, summaryLine } from './summary.js';
+import { pushSummary, commitsSinceLabel, commitsSincePushLabel, isManualTier, issuesFoundLabel, summaryLine, tierBarMark, tierResultLabel } from './summary.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const errOf = (r, j, fb = '没连上，稍后再试') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
@@ -37,6 +37,9 @@ const ago = t => {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
   return `${Math.floor(s / 86400)} 天前`;
 };
+// 页面开着不动，「几秒前」也要跟着走：写着它的那格记下时间，隔一会儿重算
+const agoEl = t => { const e = el('span', 'mute', ago(t)); e.dataset.ago = t; return e; };
+setInterval(() => { if (!document.hidden) for (const e of document.querySelectorAll('[data-ago]')) { const s = ago(Number(e.dataset.ago)); if (e.dataset.said !== s) e.textContent = e.dataset.said = s; } }, 20000);
 
 const params = new URLSearchParams(location.search);
 const scopeId = params.get('id') || 'catbox';
@@ -117,6 +120,7 @@ const selectedIds = new Set();
 const goneTodos = new Map();
 // 待议行内小讨论的未发送草稿、正在思考集合、乐观展示消息、行内报错（SSE 局部重画时保留）
 const triageDrafts = new Map();
+const appending = new Set();   // 正在追加指示的待办
 const triageBusy = new Set();
 const triagePending = new Map();
 const triageErr = new Map();
@@ -184,7 +188,7 @@ const makeCommitRow = c => {
   const stat = el('div', 'stat');
   if (c.unpushed) stat.append(el('span', 'tag', '未推送'));
   const hash = el('span', 'mono mute', c.hash); hash.translate = false;
-  stat.append(hash, el('span', 'mute', ago(c.at)), el('span', 'commit-more', '›'));
+  stat.append(hash, agoEl(c.at), el('span', 'commit-more', '›'));
   row.append(name, stat);
   row.onclick = () => openCommit(c);
   return row;
@@ -260,7 +264,7 @@ function drawTiers(tiers, { pushPending, pushOverview } = {}) {
       sum.append(el('span', 'mono', `${whenText(last.at)} · ${durText(last.durationMs)}`));
       if (last.automated) sum.append(el('span', 'tag', '自动验收'));
       else if (manual) sum.append(el('span', 'tag', issuesFoundLabel(last.bugs)));
-      else sum.append(el('span', `tag ${last.ok ? 'ok' : 'bad'}`, last.ok ? `${last.pass} 通过` : `${last.fail} 失败`));
+      else sum.append(el('span', `tag ${last.ok ? 'ok' : 'bad'}`, tierResultLabel(t.id, last)));
       head.append(sum);
     }
     row.append(head);
@@ -273,7 +277,7 @@ function drawTiers(tiers, { pushPending, pushOverview } = {}) {
       b.type = 'button';
       b.style.height = `${Math.max(10, Math.round(((r.durationMs || 0) / maxMs) * 100))}%`;
       if (!r.running) paintBar(b, r, manual);
-      const checked = r.ok ? `${r.pass} ✓` : `${r.fail} ✗`;
+      const checked = T0(tierBarMark(t.id, r));
       const result = r.automated ? `${T0('自动验收')} · ${checked}` : manual ? T0(issuesFoundLabel(r.bugs)) : checked + (r.bugs ? ` · ${r.bugs} 个问题` : '');
       b.title = r.running
         ? `${whenText(r.at)} · ${T0('正在跑')}${manual && Number.isInteger(r.bugs) ? ` · ${result}` : ''}`
@@ -395,8 +399,15 @@ let showHiddenChats = (() => { try { return JSON.parse(localStorage.getItem('cat
 let hiddenIds = new Set(), hiddenReady = null;
 function syncHidden() {
   if (showHiddenChats) { hiddenIds = new Set(); hiddenReady = null; return Promise.resolve(); }
-  hiddenReady = fetch('/api/tree').then(r => (r.ok ? r.json() : null)).catch(() => null)
-    .then(t => { if (showHiddenChats) hiddenIds = new Set(); else if (Array.isArray(t?.nodes)) hiddenIds = new Set(t.nodes.filter(n => n.hidden).map(n => n.id)); });
+  // 没取到就接着取：当成一段都没藏，就把藏着的露出来了
+  const get = async (wait = 500) => {
+    const t = await fetch('/api/tree').then(r => (r.ok ? r.json() : null)).catch(() => null);
+    if (showHiddenChats) { hiddenIds = new Set(); return; }
+    if (Array.isArray(t?.nodes)) { hiddenIds = new Set(t.nodes.filter(n => n.hidden).map(n => n.id)); return; }
+    await new Promise(r => setTimeout(r, wait));
+    return get(Math.min(5000, wait * 2));
+  };
+  hiddenReady = get();
   return hiddenReady;
 }
 const isHid = id => hiddenIds.has(id);
@@ -590,6 +601,9 @@ const minsOf = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m >
 const BG_KIND = { test: '测试', job: '后台命令', agent: '子 Agent', wake: '定时回来', monitor: '后台命令' };
 const runChatOf = it => it.runBy || targetOf(it);
 const justSent = it => it.startedAt > 0 && Date.now() - it.startedAt < 15000;
+// 整个离线（外壳报的）时顶上已经写了：「待议」没有东西就不另占一栏说没连上；在线却没读到的照说
+let netOff = false;
+window.addEventListener('message', e => { if (e.data?.catbox !== 'offline' || netOff === !!e.data.on) return; netOff = !!e.data.on; if (hasLive()) drawLive(); });
 const hasLive = () => activeTab === 'todo' || activeTab === 'procs';
 async function tickLive() {
   if (!hasLive()) { clearInterval(liveTimer); liveTimer = 0; return; }
@@ -631,8 +645,9 @@ function drawLive() {
   needWhy.hidden = !n;
   needGrp.classList.toggle('some', n > 0);
   needRuns.replaceChildren(...need);
-  if (!n && liveOff) needRuns.append(el('div', 'empty', '没连上，稍后再试'));
-  needGrp.hidden = !n && !needAsks.childElementCount && !liveOff;   // 刚删的待议那行「撤销」也在这一栏
+  const unread = liveOff && !netOff;
+  if (!n && unread) needRuns.append(el('div', 'empty', '没连上，稍后再试'));
+  needGrp.hidden = !n && !needAsks.childElementCount && !unread;   // 刚删的待议那行「撤销」也在这一栏
   staleRuns.replaceChildren(...stale);
   // 只数「进行中」里看得到的：停了的、停下来问的就在这一页，不算
   const to = document.querySelector('.todo-doing'), inRun = new Set(live.map(c => c.dataset.chat)), going = liveDoing.filter(it => inRun.has(runChatOf(it))).length;
@@ -643,9 +658,11 @@ function drawLive() {
 // 开这一轮的那句话。平台替人发的（定时任务、跨对话）跟对话里的气泡写法一致：只写是什么、谁派的、要做什么，给 Agent 的固定说明不露（开头的样子见 lib/agent/chat.js 的 SCHEDULED、RELAY_HEAD）
 function askLine(text) {
   const box = el('div', 'run-ask'), raw = s => { const x = el('span', '', s); x.translate = false; return x; };
-  const sched = /^【定时任务「(.+?)」\d{1,2}月\d{1,2}日 \d{1,2}:\d\d】/.exec(text);
+  const page = /^【用户在「([^」\n]+)」页提交】(?:（第 \d+ 跳）)?\n/.exec(text);
+  const sched = /^(?:【定时任务「(.+?)」\d{1,2}月\d{1,2}日 \d{1,2}:\d\d】|\[Scheduled task "(.+?)" \d{1,2}\/\d{1,2} \d{1,2}:\d\d\])/.exec(text);
   const relay = /^【跨对话(消息|回复) #[\w-]+ 来自「([^」]+)」(?:（id:[^）]*）)?】(?:（第 \d+ 跳）)?\s*(?:对方通过 CatBox 跨对话接口[^。]*。|（这是此前跨对话派发任务的回传结果[^）]*）)?\s*/.exec(text);
-  if (sched) box.append(el('span', '', '定时任务：'), raw(sched[1]));
+  if (sched) box.append(el('span', '', '定时任务：'), raw(sched[1] || sched[2]));
+  else if (page) box.append(raw(text.slice(page[0].length).split(/\n\n【给 Agent 的说明】/)[0]));
   else if (relay) box.append(el('span', '', /^【跨对话回/.test(text) ? '跨对话回复' : '跨对话协作'), ' · ', raw(relay[2]), ...(text.length > relay[0].length ? [' · ', raw(text.slice(relay[0].length))] : []));
   else box.append(raw(text));
   return box;
@@ -689,7 +706,7 @@ function runCard(id) {
     row.append(el('span', 'todo-mark run-mark', '▸'), todoMain(it), rstat);
     card.append(row);
   }
-  if (!todos.length && fg?.ask && !/^【(?:执行待办|待议讨论)/.test(fg.ask)) card.append(askLine(fg.ask));
+  if (!todos.length && fg?.ask && !/^(?:【(?:执行待办|待议讨论)|\[Run to-dos )/.test(fg.ask)) card.append(askLine(fg.ask));
   if (stale && todos.length) card.append(el('div', 'run-hint', '这段对话已经停了，待办还挂着：做完了就勾完成，没做完就退回'));
   // 现在到哪了：第几步 · 在干什么（等回答的已经有「去回答」）
   if (fg && !asking) {
@@ -730,7 +747,7 @@ function runCard(id) {
 // 知会：只要用户知道一下的，不能勾选执行；看过点「知道了」，真要办的转成待办
 function fyiRow(it) {
   const row = el('div', 'todo-row fyi'), stat = el('div', 'stat');
-  if (it.at) stat.append(el('span', 'mute', ago(it.at)));
+  if (it.at) stat.append(agoEl(it.at));
   const act = (label, body) => {
     const b = el('button', 'gact todo-move', label); b.type = 'button';
     b.onclick = () => runBusy(b, '处理中…', async () => { await todoPost({ id: ownerOf(it), itemId: it.id, ...body }); await refreshDevPartial('todos'); });
@@ -859,7 +876,46 @@ function drawTodoPanel(body, items) {
   }
   if (!open.length && !fyi.length && !broken.length) grp.append(el('div', 'empty todo-empty', '还没有待办'));
 
-  // 待办的一行：能勾选执行，右边是多久前、转待议、删除；带过小讨论记录的折成一行可展开
+  // 一行输入加发送钮：打到一半的字按 key 记着，重画不丢
+  const askLine = ({ key, hint, say = '发送', off = false, send }) => {
+    const ask = el('div', 'triage-ask');
+    const inp = el('input', 'triage-input');
+    inp.type = 'text';
+    inp.enterKeyHint = 'send';
+    inp.dataset.triageInput = key;
+    inp.placeholder = hint;
+    inp.value = triageDrafts.get(key) || '';
+    inp.disabled = off;
+    let composing = false;
+    const syncDraft = () => { triageDrafts.set(key, inp.value); };
+    inp.addEventListener('compositionstart', () => { composing = true; });
+    inp.addEventListener('compositionend', () => { composing = false; syncDraft(); });
+    inp.addEventListener('input', syncDraft);
+    inp.addEventListener('change', syncDraft);
+    const sendBtn = el('button', 'btn sm triage-send', say);
+    sendBtn.type = 'button';
+    sendBtn.disabled = off;
+    const doSend = () => {
+      if (off) return;
+      const val = inp.value.trim();
+      if (!val) { inp.focus(); return; }
+      inp.blur();
+      void send(val, sendBtn);
+    };
+    // 手机上点发送：别让输入框失焦（失焦会先收键盘、整页跳位导致 click 落空）；只拦 mousedown，拦 pointerdown 在 WebKit 触屏上会吞掉点击
+    const keepFocus = e => { if (document.activeElement === inp) e.preventDefault(); };
+    sendBtn.addEventListener('mousedown', keepFocus);
+    sendBtn.onclick = doSend;
+    inp.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || composing || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      doSend();
+    });
+    ask.append(inp, sendBtn);
+    return ask;
+  };
+
+  // 待办的一行：能勾选执行，右边是多久前、等别人、追加指示、删除；带过小讨论记录的折成一行可展开
   const openRow = it => {
     const key = todoKey(it);
     const picked = selectedIds.has(key);
@@ -882,7 +938,7 @@ function drawTodoPanel(body, items) {
       main.append(det);
     }
     const rstat = el('div', 'stat');
-    if (it.at) rstat.append(el('span', 'mute', ago(it.at)));
+    if (it.at) rstat.append(agoEl(it.at));
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
     del.title = '删除';
@@ -904,18 +960,27 @@ function drawTodoPanel(body, items) {
         await refreshDevPartial('todos');
       });
     };
-    const mv = el('button', 'gact todo-move', '转待议');
-    mv.type = 'button';
-    mv.onclick = e => {
+    // 追加指示：点开在这一行下面写，接在原文后面，执行时一起发给 Agent
+    const noteKey = `add:${key}`, more = el('button', 'gact todo-more', '追加指示');
+    more.type = 'button';
+    more.setAttribute('aria-expanded', String(appending.has(key)));
+    more.onclick = e => {
       e.stopPropagation();
-      void runBusy(mv, '处理中…', async () => {
-        selectedIds.delete(key);
-        await todoPost({ id: ownerOf(it), action: 'kind', itemId: it.id, kind: 'triage' });
-        await refreshDevPartial('todos');
-      });
+      if (appending.delete(key)) { drawTodo(lastData); return; }
+      appending.add(key);
+      drawTodo(lastData);
+      document.querySelector(`[data-triage-input="${CSS.escape(noteKey)}"]`)?.focus();
     };
-    rstat.append(wt, mv, del);
+    rstat.append(wt, more, del);
     row.append(cb, main, rstat);
+    if (appending.has(key)) {
+      const line = askLine({ key: noteKey, hint: '还要补充什么…', say: '追加', send: (text, btn) => runBusy(btn, '处理中…', async () => {
+        if (await todoPost({ id: ownerOf(it), action: 'append', itemId: it.id, text })) { triageDrafts.delete(noteKey); appending.delete(key); }
+        await refreshDevPartial('todos');
+      }) });
+      line.onclick = e => e.stopPropagation();
+      row.append(line);
+    }
     swipeDelete(row, del, T0('删除'));
     return row;
   };
@@ -932,7 +997,7 @@ function drawTodoPanel(body, items) {
     const picker = targetPicker(it, busy);
     meta.append(picker);
     const rstat = el('div', 'stat');
-    if (it.at) rstat.append(el('span', 'mute', ago(it.at)));
+    if (it.at) rstat.append(agoEl(it.at));
     const mv = el('button', 'gact todo-move', '转待办');
     mv.type = 'button';
     mv.disabled = busy;
@@ -987,42 +1052,7 @@ function drawTodoPanel(body, items) {
       row.append(optsWrap);
     }
 
-    const ask = el('div', 'triage-ask');
-    const inp = el('input', 'triage-input');
-    inp.type = 'text';
-    inp.enterKeyHint = 'send';
-    inp.dataset.triageInput = key;
-    inp.placeholder = '输入自定义决定，直接转待办…';
-    inp.value = triageDrafts.get(key) || '';
-    inp.disabled = busy;
-    let composing = false;
-    const syncDraft = () => { triageDrafts.set(key, inp.value); };
-    inp.addEventListener('compositionstart', () => { composing = true; });
-    inp.addEventListener('compositionend', () => { composing = false; syncDraft(); });
-    inp.addEventListener('input', syncDraft);
-    inp.addEventListener('change', syncDraft);
-    const sendBtn = el('button', 'btn sm triage-send', busy ? '思考中…' : '发送');
-    sendBtn.type = 'button';
-    sendBtn.disabled = busy;
-    const doSend = () => {
-      if (busy) return;
-      const val = inp.value.trim();
-      if (!val) { inp.focus(); return; }
-      inp.blur();
-      void submitTriageReply(it, { text: val, target: picker.value || targetOf(it) });
-    };
-    // 手机上点发送：按下那一刻别让输入框失焦（失焦会先收键盘、整页跳位导致手指抬起时 click 落空）
-    const keepFocus = e => { if (document.activeElement === inp) e.preventDefault(); };
-    sendBtn.addEventListener('pointerdown', keepFocus);
-    sendBtn.addEventListener('mousedown', keepFocus);
-    sendBtn.onclick = doSend;
-    inp.addEventListener('keydown', e => {
-      if (e.key !== 'Enter' || composing || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      doSend();
-    });
-    ask.append(inp, sendBtn);
-    row.append(ask);
+    row.append(askLine({ key, hint: '输入自定义决定，直接转待办…', say: busy ? '思考中…' : '发送', off: busy, send: text => submitTriageReply(it, { text, target: picker.value || targetOf(it) }) }));
 
     const errMsg = triageErr.get(key) || it.thinkError || '';
     if (errMsg) {
@@ -1086,7 +1116,7 @@ function drawTodoPanel(body, items) {
     const row = el('div', 'todo-row done');
     const mark = el('span', 'todo-mark', '✓');
     const rstat = el('div', 'stat');
-    if (it.doneAt || it.at) rstat.append(el('span', 'mute', ago(it.doneAt || it.at)));
+    if (it.doneAt || it.at) rstat.append(agoEl(it.doneAt || it.at));
     const del = el('button', 'todo-del', '×');
     del.type = 'button';
     del.title = '删除';
@@ -1913,5 +1943,5 @@ $('refresh').onclick = () => void runBusy($('refresh'), '', () => {
   return load();
 });
 syncTabs();
-// 「进行中」「资源」「任务」不用等开发数据（测试、提交那些），直接画
+// 「进行中」「资源」「任务」「文档」不用等开发数据（测试、提交那些），直接画
 if (activeTab === 'procs') void drawProcs(); else if (activeTab === 'run') void drawRun(); else if (activeTab === 'res') void drawRes(); else load();

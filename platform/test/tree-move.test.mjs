@@ -149,6 +149,18 @@ test('左栏 UI 拖拽：上边缘排序、中部放进下级，以及不合法�
       return ids.indexOf(first) >= 0 && ids.indexOf(first) < ids.indexOf(second);
     }, { first: b, second: a });
 
+    // 拖「乙」到底下的「新对话」钮 → 排到最上层的最后
+    await page.evaluate(id => {
+      const src = document.querySelector(`.node[data-id="${id}"]`), dst = document.getElementById('addroot'), at = { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() };
+      for (const [el, type] of [[src, 'dragstart'], [dst, 'dragover'], [dst, 'drop'], [src, 'dragend']]) el.dispatchEvent(new DragEvent(type, at));
+    }, b);
+    await page.waitForFunction(id => [...document.querySelectorAll('#tree .node')].at(-1).dataset.id === id, b);
+    await page.evaluate(({ a, b }) => {   // 放回去，接着测
+      const src = document.querySelector(`.node[data-id="${b}"]`), dst = document.querySelector(`.node[data-id="${a}"]`), r = dst.getBoundingClientRect(), at = { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + r.height * 0.1, dataTransfer: new DataTransfer() };
+      for (const [el, type] of [[src, 'dragstart'], [dst, 'dragover'], [dst, 'drop'], [src, 'dragend']]) el.dispatchEvent(new DragEvent(type, at));
+    }, { a, b });
+    await page.waitForFunction(id => document.querySelector('#tree .node').dataset.id === id, b);
+
     // 2. 拖「乙」到「甲」的中部（rel=0.5）→ 成为「甲」的下级对话
     await page.evaluate(({ fromId, toId }) => {
       const src = document.querySelector(`.node[data-id="${fromId}"]`);

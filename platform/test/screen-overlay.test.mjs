@@ -81,6 +81,8 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
     show() { this.visible = true; }
     hide() { this.visible = false; this.hideCount++; }
     isVisible() { return this.visible; }
+    getBounds() { return this.bounds; }
+    isFullScreen() { return false; }
     isDestroyed() { return this.destroyed; }
     on() {}
     destroy() { this.destroyed = true; this.visible = false; }
@@ -110,6 +112,8 @@ test('screen-overlay：监听真实主服务 screen 锁 SSE，占锁自动不抢
     assert.equal(w.visible, true, '占锁后浮窗自动显示');
     assert.equal(w.showInactiveCount, 1, '使用 showInactive 不抢前台焦点');
     assert.equal(w.opts.focusable, false, '浮窗不可聚焦');
+    assert.equal(w.opts.fullscreenable, false, '不可全屏：主窗口全屏时不被系统一起拉成整屏');
+    assert.deepEqual([w.opts.maxWidth, w.opts.maxHeight], [344, 68]);
     assert.equal(w.opts.skipTaskbar, true, '不占任务栏/程序坞');
     assert.equal(w.opts.type, process.platform === 'darwin' ? 'panel' : undefined, 'macOS 浮窗使用 panel，避免干扰主应用窗口层级');
     assert.equal(w.ignoreMouse?.flag, true, '浮窗鼠标穿透，不挡点击');
@@ -140,7 +144,7 @@ test('screen-overlay：放锁后旧的一次回得晚不再把浮窗亮出来；
   const made = [];
   class Win {
     constructor() { made.push(this); this.visible = false; }
-    on() {} setIgnoreMouseEvents() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} setBounds() {} destroy() {}
+    on() {} setIgnoreMouseEvents() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} setBounds() {} destroy() {} getBounds() { return { width: 344, height: 68 }; } isFullScreen() { return false; }
     isDestroyed() { return false; } isVisible() { return this.visible; }
     showInactive() { this.visible = true; } hide() { this.visible = false; }
     async loadURL() {}
@@ -176,4 +180,31 @@ test('screen-overlay：放锁后旧的一次回得晚不再把浮窗亮出来；
   late.resolve(held);
   await run;
   assert.equal(made.length, 0);
+});
+
+test('screen-overlay：被系统拉成整屏就当场收掉，不再重开；大小正常的不动', async t => {
+  const made = [];
+  let grow = null;
+  class Win {
+    constructor(o) { made.push(this); this.size = { width: o.width, height: o.height }; this.on_ = {}; this.visible = this.gone = this.full = false; }
+    on(e, f) { this.on_[e] = f; } setIgnoreMouseEvents() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} setBounds() {}
+    destroy() { this.gone = true; } isDestroyed() { return this.gone; } isVisible() { return this.visible; } hide() { this.visible = false; }
+    getBounds() { return this.size; } isFullScreen() { return this.full; }
+    showInactive() { this.visible = true; grow?.(this); }
+    async loadURL() {}
+  }
+  const screen = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1050 } }), on() {}, removeListener() {} };
+  t.mock.method(globalThis, 'fetch', async url => (String(url).endsWith('api/locks') ? { ok: true, json: async () => ({ locks: [{ name: 'screen', holder: { chat: '', what: 'x' } }] }) } : { ok: false }));
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const big = w => { w.size = { width: 1920, height: 1080 }; w.full = true; };
+  for (const mode of ['immediate', 'fullscreen', 'resize']) {   // 一亮就拉大；亮了以后全屏；非全屏被 resize 拉大
+    made.length = 0; grow = mode === 'immediate' ? big : null;
+    const logs = [], ov = startScreenOverlay({ home: 'http://x/', BrowserWindow: Win, screen, log: m => logs.push(m) });
+    await ov.sync();
+    if (mode === 'fullscreen') { assert.equal(made[0].gone, false, '大小正常的留着'); big(made[0]); made[0].on_['enter-full-screen'](); }
+    if (mode === 'resize') { assert.equal(made[0].gone, false, '大小正常的留着'); made[0].size = { width: 900, height: 600 }; made[0].full = false; made[0].on_.resize(); }
+    await ov.sync();
+    assert.deepEqual([made.length, made[0].gone, logs.length], [1, true, 1]);
+    ov.stop();
+  }
 });

@@ -115,7 +115,7 @@ test('隐藏模式 UI：新建勾选、左栏隐私锁、一键藏起与搜索�
     await page.waitForFunction(id => !document.querySelector(`.node[data-id="${id}"]`), hidId);
     await page.fill('#treeq', '私密草稿');
     await page.waitForSelector('.noresult');
-    await page.fill('#treeq', '');
+    await page.fill('#treeq', ''); await page.press('#treeq', 'Escape');   // 退出搜索，别的钮才回来
 
     // 3. 再点显示隐藏 -> 回来
     await page.click('#toggle-hidden');
@@ -265,4 +265,22 @@ test('彻底删除：这台设备离线缓存里存着的它的接口数据、�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('藏着无痕对话时打开待办页，头几次没取到对话清单：不把藏着的当成没藏，取到了再画', { skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-hidden-late-')), home = path.join(top, 'home'), chats = path.join(top, 'chats');
+  await mkdir(home, { recursive: true }); await mkdir(chats, { recursive: true }); await writeFile(path.join(home, 'roots.json'), '[]');
+  const box = createCatbox({ home, selfDir: plat, chatsDir: chats, catboxDir: path.join(chats, '猫窝'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`, post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(body) }).then(r => r.json());
+  const page = await browser.newPage();
+  try {
+    const id = (await post('/api/tree/add', { name: '私密箱', hidden: true })).id;
+    await post('/api/dev/todos', { id, action: 'add', text: '私密的事' }); await post('/api/dev/todos', { id: 'catbox', action: 'add', text: '普通的事' });
+    await page.addInitScript(() => { localStorage.setItem('catbox.showHidden', 'false'); window.leaked = false; new MutationObserver(() => { if (/私密/.test(document.body?.innerText || '')) window.leaked = true; }).observe(document, { childList: true, subtree: true }); });
+    let bad = 2; await page.route('**/api/tree', r => (bad-- > 0 ? r.abort() : r.continue()));
+    await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=zh`);
+    await page.waitForFunction(() => /普通的事/.test(document.body.innerText));
+    assert.equal(await page.evaluate(() => window.leaked), false);
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

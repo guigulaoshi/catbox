@@ -19,100 +19,135 @@
     <button type="button" role="tab" data-tab="data" aria-selected="false">备份</button>
   </nav>
   <div id="pane-general" class="pane">
-    <div class="gen-group">
-      <section class="gen-row gen-stack">
-        <div class="gen-label"><h2>皮肤</h2></div>
-        <div class="gen-ctrl"><div id="modes" class="pills" role="radiogroup" aria-label="皮肤"><span class="cb-loading inline"></span></div></div>
-      </section>
-      <section class="gen-row gen-stack">
-        <div class="gen-label"><h2>语言</h2></div>
-        <div class="gen-ctrl"><div id="langs" class="pills" role="radiogroup" aria-label="语言"><span class="cb-loading inline"></span></div></div>
-      </section>
-      <section class="gen-row gen-stack">
-        <div class="gen-label"><h2>对话里的回车键</h2></div>
-        <div class="gen-ctrl"><div id="enterkey" class="pills" role="radiogroup" aria-label="对话里的回车键"></div></div>
-      </section>
-    </div>
-
-    <div class="gen-group">
-      <section class="gen-row">
-        <div class="gen-label">
-          <h2>存储</h2>
-          <div class="gen-sub"><b id="storage-size" class="storesize" translate="no"><span class="cb-loading inline"></span></b></div>
-        </div>
-        <div class="gen-ctrl"><button id="storage-open" type="button" class="pickbtn">查看</button></div>
-      </section>
-      <section class="gen-row">
-        <div class="gen-label"><h2>版本</h2></div>
-        <div class="gen-ctrl"><div id="self-version" class="storerow selfver"><span class="cb-loading inline"></span></div></div>
-      </section>
-      <section class="gen-row">
-        <div class="gen-label"><h2>反馈问题</h2></div>
-        <div class="gen-ctrl"><button id="feedback-open" type="button" class="pickbtn">填写</button></div>
-      </section>
-      <section class="gen-row">
-        <div class="gen-label"><h2>提示提交问题</h2></div>
-        <div class="gen-ctrl"><input id="issuecard" type="checkbox" disabled class="toggle" aria-label="提示提交问题"></div>
-      </section>
-      <section id="sec-addons" class="gen-row addons">
-        <div class="gen-label"><h2>模板和技能</h2></div>
-        <form id="addon-form" class="addon-form"><input id="addon-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="GitHub 链接" aria-label="GitHub 链接"><button id="addon-add" type="submit" class="pickbtn">安装</button></form>
-        <div class="addon-note">别人做的，非官方，风险自负</div>
-        <div id="addon-list" class="addon-list"><div class="cb-loading"></div></div>
-      </section>
-      <section id="sec-relaunch" class="gen-row gen-actions" aria-label="重启" hidden>
-        <button id="relaunch" type="button" class="pickbtn" title="让电脑上的猫窝 App 退出再自动打开，服务全部重起">重启猫窝</button>
-        <button id="relaunch-svc" type="button" class="pickbtn" title="电脑上的猫窝服务全部停掉再起来，App 不动">重启服务</button>
-      </section>
-    </div>
-
-    <div class="gen-group">
-      <section id="sec-app-update" class="gen-row gen-app-row" hidden>
-        <div class="gen-label"><h2>手机应用</h2></div>
-        <div id="app-update" class="app-update"><span class="cb-loading inline"></span></div>
-      </section>
-      <section id="sec-notify" class="gen-row gen-stack" hidden>
-        <div class="gen-label"><h2>通知</h2></div>
-        <div class="gen-ctrl">
-          <div id="notify" class="pills" role="radiogroup" aria-label="通知"></div>
-          <div id="notify-swipe" class="note" hidden>划掉猫窝后，常驻通知会收起，有事仍会提醒</div>
-          <div id="notify-off" class="storerow notify-off" hidden><span>系统没允许猫窝发通知</span><button id="notify-allow" type="button" class="pickbtn">去允许</button></div>
-        </div>
-      </section>
-      <section id="sec-locsync" class="gen-row" hidden>
-        <div class="gen-label"><h2>同步位置与时区</h2></div>
-        <div class="gen-ctrl"><input id="locsync" type="checkbox" class="toggle" aria-label="同步位置与时区"></div>
-      </section>
-      <section id="sec-webdebug" class="gen-row" hidden>
-        <div class="gen-label"><h2>WebView 调试</h2></div>
-        <div class="gen-ctrl"><input id="webdebug" type="checkbox" class="toggle" aria-label="WebView 调试"></div>
-      </section>
-    </div>
+    <section class="sec">
+      <h2>外观和输入</h2>
+      <div class="gen-group">
+        <section class="gen-row gen-stack">
+          <div class="gen-label"><h3>皮肤</h3></div>
+          <div class="gen-ctrl"><div id="modes" class="pills" role="radiogroup" aria-label="皮肤"><span class="cb-loading inline"></span></div></div>
+        </section>
+        <section class="gen-row gen-stack">
+          <div class="gen-label"><h3>语言</h3></div>
+          <div class="gen-ctrl"><div id="langs" class="pills" role="radiogroup" aria-label="语言"><span class="cb-loading inline"></span></div></div>
+        </section>
+        <section class="gen-row gen-stack">
+          <div class="gen-label"><h3>对话里的回车键</h3></div>
+          <div class="gen-ctrl"><div id="enterkey" class="pills" role="radiogroup" aria-label="对话里的回车键"></div></div>
+        </section>
+      </div>
+    </section>
+    <section class="sec" data-phone>
+      <h2>手机</h2>
+      <div class="gen-group">
+        <section id="sec-app-update" class="gen-row gen-app-row" hidden>
+          <div class="gen-label"><h3>手机应用</h3></div>
+          <div id="app-update" class="app-update"><span class="cb-loading inline"></span></div>
+        </section>
+        <section id="sec-notify" class="gen-row gen-stack" hidden>
+          <div class="gen-label"><h3>通知</h3></div>
+          <div class="gen-ctrl">
+            <div id="notify" class="pills" role="radiogroup" aria-label="通知"></div>
+            <div id="notify-swipe" class="note" hidden>划掉猫窝后，常驻通知会收起，有事仍会提醒</div>
+            <div id="notify-off" class="storerow notify-off" hidden><span>系统没允许猫窝发通知</span><button id="notify-allow" type="button" class="pickbtn">去允许</button></div>
+          </div>
+        </section>
+        <section id="sec-locsync" class="gen-row" hidden>
+          <div class="gen-label"><h3>同步位置与时区</h3></div>
+          <div class="gen-ctrl"><input id="locsync" type="checkbox" class="toggle" aria-label="同步位置与时区"></div>
+        </section>
+        <section id="sec-webdebug" class="gen-row" hidden>
+          <div class="gen-label"><h3>WebView 调试</h3></div>
+          <div class="gen-ctrl"><input id="webdebug" type="checkbox" class="toggle" aria-label="WebView 调试"></div>
+        </section>
+      </div>
+    </section>
+    <section class="sec">
+      <h2>猫窝</h2>
+      <div class="gen-group">
+        <section class="gen-row">
+          <div class="gen-label"><h3>版本</h3></div>
+          <div class="gen-ctrl"><div id="self-version" class="storerow selfver"><span class="cb-loading inline"></span></div></div>
+        </section>
+        <section class="gen-row">
+          <div class="gen-label">
+            <h3>存储</h3>
+            <div class="gen-sub"><b id="storage-size" class="storesize" translate="no"><span class="cb-loading inline"></span></b></div>
+          </div>
+          <div class="gen-ctrl"><button id="storage-open" type="button" class="pickbtn">查看</button></div>
+        </section>
+        <section id="sec-relaunch" class="gen-row gen-actions" aria-label="重启" hidden>
+          <button id="relaunch" type="button" class="pickbtn" title="让电脑上的猫窝 App 退出再自动打开，服务全部重起">重启猫窝</button>
+          <button id="relaunch-svc" type="button" class="pickbtn" title="电脑上的猫窝服务全部停掉再起来，App 不动">重启服务</button>
+        </section>
+      </div>
+    </section>
+    <section class="sec">
+      <h2>别人做的模板和技能</h2>
+      <div class="gen-group">
+        <section id="sec-addons" class="gen-row addons">
+          <form id="addon-form" class="addon-form"><input id="addon-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="GitHub 链接" aria-label="GitHub 链接"><button id="addon-add" type="submit" class="pickbtn">安装</button></form>
+          <div class="addon-note">别人做的，非官方，风险自负</div>
+          <div id="addon-list" class="addon-list"><div class="cb-loading"></div></div>
+        </section>
+      </div>
+    </section>
+    <section class="sec">
+      <h2>反馈</h2>
+      <div class="gen-group">
+        <section class="gen-row">
+          <div class="gen-label"><h3>反馈问题</h3></div>
+          <div class="gen-ctrl"><button id="feedback-open" type="button" class="pickbtn">填写</button></div>
+        </section>
+        <section class="gen-row">
+          <div class="gen-label"><h3>提示提交问题</h3></div>
+          <div class="gen-ctrl"><input id="issuecard" type="checkbox" disabled class="toggle" aria-label="提示提交问题"></div>
+        </section>
+      </div>
+    </section>
   </div>
   <div id="pane-agent" class="pane" hidden>
-    <section><h2>上下文窗口</h2><div class="winrow"><label class="winauto"><input id="winauto" type="checkbox"><span>默认</span></label><input id="windows" type="range" min="1" max="19" step="1" aria-label="上下文窗口"><output id="winval" translate="no"></output></div></section>
-    <section><h2>执行权限</h2><div class="winrow"><label class="winauto"><input id="askact" type="checkbox"><span>每步先问</span></label></div><p class="set-note">Codex 只在越界时才问：改工作目录以外的文件、联网</p></section>
-    <section><h2>出错自动排查</h2><div class="winrow"><label class="winauto"><input id="autocheck" type="checkbox"><span>自动叫 Agent（用额度）</span></label></div></section>
-    <section><h2>额度用完时</h2><div id="limit-modes" class="pills" role="radiogroup" aria-label="额度用完时"></div><div id="limit-backups" class="backups" hidden><ol id="limit-list" class="backlist" translate="no"></ol><button id="limit-pick" type="button" class="pickbtn">选备用模型</button></div></section>
-    <section><h2>对话模型</h2><div id="chat-models" class="agents"></div></section>
-    <section><h2>生图模型</h2><div id="image-models" class="agents"></div></section>
+    <section class="sec">
+      <h2>怎么干活</h2>
+      <div class="gen-group">
+        <section class="gen-row gen-stack">
+          <div class="gen-label"><h3>上下文窗口</h3></div>
+          <div class="gen-ctrl"><div id="winmode" class="pills" role="radiogroup" aria-label="上下文窗口"></div></div>
+        </section>
+        <div id="winrow" class="winrow" hidden><input id="windows" type="range" min="1" max="19" step="1" aria-label="上下文窗口"><output id="winval" translate="no"></output></div>
+        <section class="gen-row">
+          <div class="gen-label"><h3>每步先问</h3><button type="button" class="tip" data-tip="Agent 每做一步都先问你，同意了才动手。Codex 例外：只在改工作目录以外的文件、联网时才问">?</button></div>
+          <div class="gen-ctrl"><input id="askact" type="checkbox" class="toggle" aria-label="每步先问"></div>
+        </section>
+        <section class="gen-row">
+          <div class="gen-label"><h3>出错自动排查</h3><button type="button" class="tip" data-tip="猫窝自己出错时，自动叫 Agent 去查原因，会用一些额度">?</button></div>
+          <div class="gen-ctrl"><input id="autocheck" type="checkbox" class="toggle" aria-label="出错自动排查"></div>
+        </section>
+      </div>
+    </section>
+    <section class="sec">
+      <div class="sec-head sec-tip"><h2>额度用完时</h2><button id="limit-tip" type="button" class="tip" data-tip="备用模型从上往下用，排前面的先用。都没额度时，哪个先恢复就用哪个接着做" hidden>?</button></div>
+      <div class="gen-group">
+        <div class="gen-row"><div id="limit-modes" class="pills pills-wide" role="radiogroup" aria-label="额度用完时"></div></div>
+        <div id="limit-backups" class="backups" hidden><ol id="limit-list" class="backlist"></ol><button id="limit-pick" class="addrow" type="button">添加备用模型</button></div>
+      </div>
+    </section>
+    <section class="sec"><h2>Agent 和模型</h2><div id="chat-models" class="gen-group"></div></section>
+    <section class="sec"><h2>生图模型</h2><div id="image-models" class="gen-group"></div></section>
   </div>
   <div id="pane-data" class="pane" hidden>
-    <div id="bk-head" class="bk-head"><div class="cb-loading"></div></div>
+    <div id="bk-head" class="bk-head gen-group"><div class="cb-loading"></div></div>
     <div id="bk-stats" class="bk-stats"></div>
     <section id="bk-trend" class="bk-chart" hidden></section>
     <section id="bk-adds" class="bk-chart" hidden></section>
-    <section id="bk-snaps" hidden></section>
-    <section id="bk-scope"></section>
-    <h2 class="bk-local-title">本地要备份的数据</h2>
-    <div id="bk-groups" class="bk-groups"></div>
+    <div class="gen-group"><section id="bk-snaps" hidden></section><section id="bk-scope"></section><section id="bk-restore"></section></div>
+    <section class="sec"><h2>本地要备份的数据</h2><div id="bk-groups" class="bk-groups"></div></section>
   </div>
   <div id="pane-conn" class="pane" hidden>
-    <section id="sec-hosts" hidden><div class="sec-head"><h2>电脑</h2><span id="host-acts" class="sec-acts"></span></div><div id="hosts" class="int-list"><div class="cb-loading"></div></div></section>
-    <section id="sec-web"><div class="sec-head"><h2>网页版</h2><span id="web-acts" class="sec-acts"></span></div><div id="web-access" class="int-list"><div class="cb-loading"></div></div></section>
-    <section id="sec-devices"><div class="sec-head"><h2>设备</h2><span id="device-acts" class="sec-acts"></span></div><div id="devices" class="int-list"><div class="cb-loading"></div></div></section>
-    <section id="sec-backup"><h2>备份与仓库</h2><div id="integrations" class="int-list"></div></section>
-    <section><h2>账号</h2><div id="connections" class="int-list"></div></section>
+    <section id="sec-hosts" class="sec" hidden><div class="sec-head"><h2>电脑</h2><span id="host-acts" class="sec-acts"></span></div><div id="hosts" class="int-list"><div class="cb-loading"></div></div></section>
+    <section id="sec-web" class="sec"><div class="sec-head"><h2>网页版</h2><span id="web-acts" class="sec-acts"></span></div><div id="web-access" class="int-list"><div class="cb-loading"></div></div></section>
+    <section id="sec-devices" class="sec"><div class="sec-head"><h2>设备</h2><span id="device-acts" class="sec-acts"></span></div><div id="devices" class="int-list"><div class="cb-loading"></div></div></section>
+    <section id="sec-backup" class="sec"><h2>备份与仓库</h2><div id="integrations" class="int-list"></div></section>
+    <section class="sec"><h2>账号</h2><div id="connections" class="int-list"></div></section>
   </div>
 </main>
 <script src="/raw/catbox/lib/agent/model-picker.js"></script>

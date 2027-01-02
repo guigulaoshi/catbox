@@ -1,5 +1,5 @@
 @import url(/loading.css); /* 额度还没读到时的转圈 .cb-loading（各页共用这张卡，不用各自再引） */
-/* 选模型那张卡（Agent / 模型 / 思考强度三栏 + 额度圆环 + 额度条）：对话框选模型和设置里「选备用模型」共用（model-picker.js） */
+/* 选模型那张卡（Agent / 模型 / 思考强度三栏 + 额度圆环 + 额度条）：对话框选模型和设置里「添加备用模型」共用（model-picker.js） */
 .logintag { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 9px; background: color-mix(in oklab, var(--honey) 18%, transparent); color: var(--honey); font: 600 11px/1 -apple-system, "PingFang SC", sans-serif; }
 .ring { position: relative; flex: none; display: inline-block; width: 18px; height: 18px; cursor: default; }
 .ring i { --c: #3fae5a; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(var(--c) var(--left, 0%), var(--line) 0); }

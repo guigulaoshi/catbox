@@ -57,7 +57,7 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
   const ended = new Set();
   // 改文件的确认请求只带条目编号，要改哪些文件在它先发来的 item/started 里：记下来写进权限卡
   const changing = new Map();
-  // 这一轮起了、还没跑完的命令（条目编号 → 写进记录的那一步）：轮次先完了的，先把这几步记上，回头它自己完了不再记一遍
+  // 这一轮起了、还没跑完的命令（条目编号 → { label 写进记录的那一步, at 什么时候起的 }）：轮次先完了的，先把这几步记上，回头它自己完了不再记一遍
   const cmds = new Map(), told = new Set();
   // 额度用完它给的是代号 codexErrorInfo: usageLimitExceeded（也可能包成对象），照代号认，不看那句话怎么写；full：它报的额度窗口这会儿有用满的
   let full = false;
@@ -95,13 +95,13 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
     if (p.threadId && threadId && p.threadId !== threadId) return;
     if (method === 'turn/started') { began(p.turn?.id); return; }
     if (method === 'item/started' && p.item?.type === 'fileChange') changing.set(p.item.id, Object.fromEntries((p.item.changes || []).map(c => [c.path, c])));
-    if (method === 'item/started' && p.item?.type === 'commandExecution') cmds.set(p.item.id, codexItem(p.item).label);
+    if (method === 'item/started' && p.item?.type === 'commandExecution') cmds.set(p.item.id, { label: codexItem(p.item).label, at: Date.now() });
     if (method === 'item/completed') { changing.delete(p.item?.id); cmds.delete(p.item?.id); if (told.delete(p.item?.id)) return; const it = codexItem(p.item); if (it && it.k !== 'me') emit(it.k === 'tool' ? { t: 'tool', label: it.label } : { t: 'ai', text: it.text }); return; }
     if (method === 'serverRequest/resolved') { const id = `codex-${p.requestId}`; if (asks.delete(id)) emit({ t: 'asked', id }); return; }
     if (method === 'turn/completed') {
       if (p.turn?.id) ended.add(p.turn.id);
       turnId = ''; starting = stopSoon = false;
-      for (const [id, label] of cmds) { told.add(id); emit({ t: 'tool', label }); }
+      for (const [id, { label }] of cmds) { told.add(id); emit({ t: 'tool', label }); }
       cmds.clear();
       const err = p.turn?.error;
       emit(err ? { t: 'turn', phase: 'error', error: cut(`${err.message || JSON.stringify(err)} ${JSON.stringify(err.codexErrorInfo || '')}`, 1000), ...limitKind(err) } : { t: 'turn', phase: 'done' });
@@ -137,6 +137,8 @@ export function createCodexDriver({ cwd, resume = '', last = false, model, effor
 
   return {
     kind: 'codex',
+    pid: () => rpc?.pid?.() || 0,
+    steps: () => [...cmds.values()].map(x => ({ at: x.at, ms: 0 })),
     id: () => threadId,
     async start() {
       rpc = createRpc({ command: bin, args: ['app-server', ...splitCommand(windowFlags('codex', window, model))], cwd, env, jsonrpc: false, onNotify, onRequest, onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }), onExit: info => { emit({ t: 'log', text: exitLine(info) }); emit({ t: 'exit', error: info.code || info.error ? exitWhy(info) : '' }); } });

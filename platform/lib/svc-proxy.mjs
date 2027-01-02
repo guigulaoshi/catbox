@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { selfFramed } from './csp.mjs';
-import { onCut, relayBody, relayRequest } from './proxy-relay.mjs';
+import { onCut, proxyReqHeaders, relayBody, relayRequest } from './proxy-relay.mjs';
 import { etagOf, sameTag } from './slim.mjs';
 
 const SVC_RE = /^\/svc\/(\d+)(\/.*)?$/;
@@ -24,7 +24,8 @@ export function refererPort(req) {
   if (!ref) return 0;
   try {
     const u = new URL(ref);
-    if (req.headers.host && u.host !== req.headers.host) return 0;
+    const reqHost = req.headers.host || req.headers[':authority'];
+    if (reqHost && u.host !== reqHost) return 0;
     const m = SVC_RE.exec(u.pathname);
     return m ? parsePort(m[1]) : 0;
   } catch { return 0; }
@@ -58,8 +59,9 @@ function patchSrc(rw) {
 
 function shimCode(prefix) {
   // 转发到同源 /svc/<端口>/ 的页面共享浏览器 HTTP/1.1 6 条同源连接上限：
-  // 被 CatBox 外壳 data-off 藏到后台的模板 iframe 自动挂起 EventSource，切回可见时无缝重连，避免多开几个模板页就把全站连接池占满
-  return `(function(){var P=${JSON.stringify(prefix)};function rw(u){if(typeof u==='string'&&u.startsWith('/')&&!u.startsWith('//')&&!u.startsWith('/svc/'))return P+u;return u;}var f=window.fetch;if(f)window.fetch=function(i,o){if(typeof i==='string')i=rw(i);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var u=new URL(i.url);if(u.origin===location.origin){var p=u.pathname+u.search,nu=rw(p);if(nu!==p)i=new Request(nu,i);}}return f.call(this,i,o);};var ES=window.EventSource;if(ES){var pool=[],mo=null;function off(){try{var fe=window.frameElement;if(!fe)return false;return fe.hasAttribute('data-off')||!!(fe.closest&&fe.closest('[data-off]'));}catch(e){return false;}}function sync(){var h=off();for(var i=0;i<pool.length;i++)pool[i]._sync(h);}function watchFrame(){try{var fe=window.frameElement;if(fe&&typeof MutationObserver!=='undefined'){if(mo)mo.disconnect();mo=new MutationObserver(sync);for(var el=fe;el&&el.nodeType===1;el=el.parentElement){mo.observe(el,{attributes:true,attributeFilter:['data-off']});if(el.id==='views'||el.id==='talks')break;}}}catch(e){}}watchFrame();window.addEventListener('pagehide',function(){if(mo){mo.disconnect();mo=null;}for(var i=0;i<pool.length;i++)pool[i]._drop();});window.addEventListener('pageshow',function(e){if(e&&e.persisted){watchFrame();sync();}});function capOf(opt){return typeof opt==='boolean'?opt:!!(opt&&opt.capture);}function ManagedES(u,o){var self=this,url=rw(u),real=null,closed=false,ls=[],ons={open:null,message:null,error:null};function bind(es){for(var k in ons)if(ons[k])es['on'+k]=ons[k];for(var i=0;i<ls.length;i++)es.addEventListener(ls[i][0],ls[i][3],ls[i][2]);}function open(){if(closed||real)return;real=new ES(url,o);bind(real);}function drop(){if(!real)return;try{real.close();}catch(e){}real=null;}self._sync=function(h){if(closed)return;if(h)drop();else open();};self._drop=drop;self.addEventListener=function(t,fn,opt){if(!fn)return;var cap=capOf(opt);if(ls.some(function(x){return x[0]===t&&x[1]===fn&&x[4]===cap;}))return;var wrap=(opt&&typeof opt==='object'&&opt.once)?function(ev){self.removeEventListener(t,fn,opt);return typeof fn==='function'?fn.call(this,ev):fn.handleEvent&&fn.handleEvent(ev);}:fn;ls.push([t,fn,opt,wrap,cap]);if(real)real.addEventListener(t,wrap,opt);};self.removeEventListener=function(t,fn,opt){var cap=capOf(opt);for(var i=ls.length-1;i>=0;i--){if(ls[i][0]===t&&ls[i][1]===fn&&ls[i][4]===cap){if(real)real.removeEventListener(t,ls[i][3],ls[i][2]);ls.splice(i,1);}}};self.dispatchEvent=function(ev){return real?real.dispatchEvent(ev):false;};self.close=function(){closed=true;drop();var idx=pool.indexOf(self);if(idx>=0)pool.splice(idx,1);};['open','message','error'].forEach(function(k){Object.defineProperty(self,'on'+k,{get:function(){return ons[k];},set:function(v){ons[k]=v;if(real)real['on'+k]=v;}});});Object.defineProperty(self,'readyState',{get:function(){return closed?2:(real?real.readyState:0);}});Object.defineProperty(self,'url',{get:function(){return real?real.url:url;}});Object.defineProperty(self,'withCredentials',{get:function(){return real?real.withCredentials:!!(o&&o.withCredentials);}});pool.push(self);if(!off())open();}ManagedES.CONNECTING=ManagedES.prototype.CONNECTING=0;ManagedES.OPEN=ManagedES.prototype.OPEN=1;ManagedES.CLOSED=ManagedES.prototype.CLOSED=2;window.EventSource=ManagedES;}var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var a=[].slice.call(arguments);a[1]=rw(u);return xo.apply(this,a);};(${patchSrc})(rw);})();`;
+  // 被 CatBox 外壳 data-off 藏到后台的模板 iframe 自动挂起 EventSource，切回可见时无缝重连，避免多开几个模板页就把全站连接池占满；
+  // 同时在 <head> 最前面按 ?tone= 或同源父窗口 colorScheme 同步写好 data-mode 与 color-scheme，防止模板页刷新首帧闪白
+  return `(function(){(function(){var r=document.documentElement;if(!r)return;var t='';try{t=new URLSearchParams(location.search).get('tone')||'';}catch(e){}if(t!=='dark'&&t!=='light'){try{if(window.parent&&window.parent!==window){var c=window.parent.getComputedStyle(window.parent.document.documentElement).colorScheme||'';if(c==='dark'||c==='light')t=c;}}catch(e){}}if(t!=='dark'&&t!=='light'){try{t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}catch(e){}}if(t==='dark'||t==='light'){r.dataset.mode=t;r.style.colorScheme=t;}})();var P=${JSON.stringify(prefix)};function rw(u){if(typeof u==='string'&&u.startsWith('/')&&!u.startsWith('//')&&!u.startsWith('/svc/'))return P+u;return u;}var f=window.fetch;if(f)window.fetch=function(i,o){if(typeof i==='string')i=rw(i);else if(i&&typeof Request!=='undefined'&&i instanceof Request){var u=new URL(i.url);if(u.origin===location.origin){var p=u.pathname+u.search,nu=rw(p);if(nu!==p)i=new Request(nu,i);}}return f.call(this,i,o);};var ES=window.EventSource;if(ES){var pool=[],mo=null;function off(){try{var fe=window.frameElement;if(!fe)return false;return fe.hasAttribute('data-off')||!!(fe.closest&&fe.closest('[data-off]'));}catch(e){return false;}}function sync(){var h=off();for(var i=0;i<pool.length;i++)pool[i]._sync(h);}function watchFrame(){try{var fe=window.frameElement;if(fe&&typeof MutationObserver!=='undefined'){if(mo)mo.disconnect();mo=new MutationObserver(sync);for(var el=fe;el&&el.nodeType===1;el=el.parentElement){mo.observe(el,{attributes:true,attributeFilter:['data-off']});if(el.id==='views'||el.id==='talks')break;}}}catch(e){}}watchFrame();window.addEventListener('pagehide',function(){if(mo){mo.disconnect();mo=null;}for(var i=0;i<pool.length;i++)pool[i]._drop();});window.addEventListener('pageshow',function(e){if(e&&e.persisted){watchFrame();sync();}});function capOf(opt){return typeof opt==='boolean'?opt:!!(opt&&opt.capture);}function ManagedES(u,o){var self=this,url=rw(u),real=null,closed=false,ls=[],ons={open:null,message:null,error:null};function bind(es){for(var k in ons)if(ons[k])es['on'+k]=ons[k];for(var i=0;i<ls.length;i++)es.addEventListener(ls[i][0],ls[i][3],ls[i][2]);}function open(){if(closed||real)return;real=new ES(url,o);bind(real);}function drop(){if(!real)return;try{real.close();}catch(e){}real=null;}self._sync=function(h){if(closed)return;if(h)drop();else open();};self._drop=drop;self.addEventListener=function(t,fn,opt){if(!fn)return;var cap=capOf(opt);if(ls.some(function(x){return x[0]===t&&x[1]===fn&&x[4]===cap;}))return;var wrap=(opt&&typeof opt==='object'&&opt.once)?function(ev){self.removeEventListener(t,fn,opt);return typeof fn==='function'?fn.call(this,ev):fn.handleEvent&&fn.handleEvent(ev);}:fn;ls.push([t,fn,opt,wrap,cap]);if(real)real.addEventListener(t,wrap,opt);};self.removeEventListener=function(t,fn,opt){var cap=capOf(opt);for(var i=ls.length-1;i>=0;i--){if(ls[i][0]===t&&ls[i][1]===fn&&ls[i][4]===cap){if(real)real.removeEventListener(t,ls[i][3],ls[i][2]);ls.splice(i,1);}}};self.dispatchEvent=function(ev){return real?real.dispatchEvent(ev):false;};self.close=function(){closed=true;drop();var idx=pool.indexOf(self);if(idx>=0)pool.splice(idx,1);};['open','message','error'].forEach(function(k){Object.defineProperty(self,'on'+k,{get:function(){return ons[k];},set:function(v){ons[k]=v;if(real)real['on'+k]=v;}});});Object.defineProperty(self,'readyState',{get:function(){return closed?2:(real?real.readyState:0);}});Object.defineProperty(self,'url',{get:function(){return real?real.url:url;}});Object.defineProperty(self,'withCredentials',{get:function(){return real?real.withCredentials:!!(o&&o.withCredentials);}});pool.push(self);if(!off())open();}ManagedES.CONNECTING=ManagedES.prototype.CONNECTING=0;ManagedES.OPEN=ManagedES.prototype.OPEN=1;ManagedES.CLOSED=ManagedES.prototype.CLOSED=2;window.EventSource=ManagedES;}var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){var a=[].slice.call(arguments);a[1]=rw(u);return xo.apply(this,a);};(${patchSrc})(rw);})();`;
 }
 // 页面的内容安全策略许不许内嵌脚本：许的直接写进页面（inline）；只许同源文件的（script-src 'self'，内嵌的会整段被浏览器拦下）引一个文件（file）；都不许的不注入，靠来源页兜底
 export function shimWay(csp) {
@@ -91,7 +93,7 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
       try {
         const o = new URL(origin);
         const wantProto = req.socket?.encrypted ? 'https:' : 'http:';
-        ok = o.protocol === wantProto && o.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+        ok = o.protocol === wantProto && o.host.toLowerCase() === String(req.headers.host || req.headers[':authority'] || '').toLowerCase();
       } catch { ok = false; }
       if (!ok) {
         res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -133,33 +135,31 @@ export function createSvcProxy({ allowedPorts, ownPorts = async () => [], onUse 
     // 没带前缀的整页：转到带前缀的地址（取东西的不转，直接给）
     if (!m && page && [undefined, 'document', 'iframe', 'frame'].includes(req.headers['sec-fetch-dest'])) { res.writeHead(302, { Location: `/svc/${port}${upPath}`, 'Cache-Control': 'no-store' }); return res.end(); }
     if (!guest) onUse(port);
-    const headers = { ...req.headers, host: `127.0.0.1:${port}` };
+    const headers = { ...proxyReqHeaders(req.headers), host: `127.0.0.1:${port}` };
     if (origin) headers.origin = `http://127.0.0.1:${port}`;
     delete headers.cookie;
     // 浏览器那头看到的地址（服务写 CSP 里的绝对地址要用）
-    headers['x-catbox-base'] = `${req.socket?.encrypted ? 'https' : 'http'}://${req.headers.host}/svc/${port}`;
+    headers['x-catbox-base'] = `${req.socket?.encrypted ? 'https' : 'http'}://${req.headers.host || req.headers[':authority'] || ''}/svc/${port}`;
     delete headers.referer;
     delete headers['accept-encoding'];
     let told = false;
     const failed = () => {
-      if (told || res.destroyed) return;
+      if (told || res.destroyed || res.headersSent) return;   // 已经在转的：断没断由 relayBody 收尾，不补正常结尾
       told = true;
-      if (!res.headersSent) {
-        // 浏览器直接打开的页面：服务睡着就叫醒、等它听上再让浏览器重来一次；叫不起来换成平台等待页（服务起来自己换回）；接口请求照旧给 502
-        if (page) {
-          const safeSelf = /^\/(?![/\\])/.test(req.url) && !/[\x00-\x1f]/.test(req.url) ? req.url : '';
-          const wait = `/raw/catbox/tabs/wait/index.html?url=${encodeURIComponent(safeSelf)}`;
-          if (!wake) { res.writeHead(302, { Location: wait }); res.end(); return; }
-          void wake(port, 15000).catch(() => null).then(r => {
-            if (res.destroyed || res.headersSent) return;
-            res.writeHead(302, { Location: r?.up && safeSelf ? safeSelf : wait });
-            res.end();
-          });
-          return;
-        }
-        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('服务没开或连不上');
-      } else res.end();
+      // 浏览器直接打开的页面：服务睡着就叫醒、等它听上再让浏览器重来一次；叫不起来换成平台等待页（服务起来自己换回）；接口请求照旧给 502
+      if (page) {
+        const safeSelf = /^\/(?![/\\])/.test(req.url) && !/[\x00-\x1f]/.test(req.url) ? req.url : '';
+        const wait = `/raw/catbox/tabs/wait/index.html?url=${encodeURIComponent(safeSelf)}`;
+        if (!wake) { res.writeHead(302, { Location: wait }); res.end(); return; }
+        void wake(port, 15000).catch(() => null).then(r => {
+          if (res.destroyed || res.headersSent) return;
+          res.writeHead(302, { Location: r?.up && safeSelf ? safeSelf : wait });
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('服务没开或连不上');
     };
     const up = http.request({ host: '127.0.0.1', port, path: upPath, method: req.method, headers }, r => {
       const out = { ...r.headers };

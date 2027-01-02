@@ -32,7 +32,7 @@ test('皮肤和系统深浅相反时，平台说明页的字色、不透明底�
       await writeFile(path.join(home, 'theme.json'), JSON.stringify({ mode: skin, lang: 'zh' }));
       const ctx = await browser.newContext({ colorScheme: system });
       // 只看样式：页面自己的脚本（查工具、等服务好了就跳走、拉文件内容）不跑
-      await ctx.route(/\/(need|wait|file)\.js(\?|$)/, r => r.abort());
+      await ctx.route(/\/(need|wait|file)\.js(\?|$)/, r => r.fulfill({ contentType: 'text/javascript', body: '' }));   // 给空的，不掐断：掐断会被兜底当成没取到，自己重载
       const page = await ctx.newPage();
       for (const p of PAGES) {
         await page.goto(base + p);

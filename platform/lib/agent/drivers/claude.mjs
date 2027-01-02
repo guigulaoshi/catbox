@@ -14,7 +14,7 @@ import { claudeDir } from '../dirs.mjs';
 const QUIET = /^(TodoWrite|ToolSearch|AskUserQuestion|ExitPlanMode|mcp__ccd_turn__|mcp__ccd_session__mark_chapter)/;
 const HISTORY_BYTES = 1.5e6;
 // 认得、但不用管的消息
-const SKIP = new Set(['user', 'stream_event', 'keep_alive', 'tool_progress', 'auth_status']);
+const SKIP = new Set(['user', 'keep_alive', 'auth_status']);
 
 // 没开着一轮时，哪些消息代表 Claude 被后台任务叫醒、自己开了一轮（后面会有 result 收尾）。
 // set_model 等控制请求会回显一条 isReplay / local_command_run / <local-command-...> 的 user 消息，
@@ -72,7 +72,7 @@ const answersFor = (questions, answers) => Object.fromEntries(questions.map((q, 
 // notes：这一段带的上下文（platform/agent/context.mjs），放进系统说明末尾（--append-system-prompt），接回原来那段时也带
 export function createClaudeDriver({ cwd, resume = '', last = false, sessionId = '', model, effort, context, window = 0, askBeforeAct = false, notes = '', bin = 'claude', env, logRoot } = {}, emit) {
   const flags = splitCommand(tuneFlags('claude', { model, effort, context, window }));
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool=stdio', ...(askBeforeAct ? ['--permission-mode', 'manual'] : []), ...flags];
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompt-tool=stdio', ...(askBeforeAct ? ['--permission-mode', 'manual'] : []), ...flags];
   if (notes) args.push('--append-system-prompt', notes);
   if (resume) args.push('--resume', resume);
   else if (sessionId) args.push('--session-id', sessionId);
@@ -84,6 +84,8 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
   // inTurn：这一轮开着（发了话、还没等到 result）。没开着却来了它的回话或工具动作：后台命令、Monitor、子 Agent 跑完把它叫醒，自己开了一轮，
   // 也标「在干」（左栏、中栏显示忙，平台不当它闲着去收它起的东西），等这一轮的 result 再标做完
   let inTurn = false;
+  const steps = new Map();   // 手头还没出结果的几步：tool_use_id → { at 什么时候起的, ms 本来就要等多久 }，结果来了就拿掉（放到后台的当场就有结果）
+  let aliveAt = 0;   // 边写边报的碎片只拿来证明它活着（写一大段要好几分钟，整段写完才有正式的那条），隔几秒报一次就够
   // 现在用的模型（拼好上下文的那个名字）、强度；wantModel：这一轮完了再换成的模型
   const modelFor = m => { const f = splitCommand(tuneFlags('claude', { model: m, context, window })), i = f.indexOf('--model'); return i < 0 ? '' : f[i + 1]; };
   let curModel = modelFor(model), curEffort = effort || '', wantModel = '', tunes = 0;
@@ -105,6 +107,7 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
     if (m.type === 'control_cancel_request') { if (asks.delete(m.request_id)) emit({ t: 'asked', id: m.request_id, skipped: true }); return; }
     if (m.type === 'control_request') return onRequest(m);
     if (!inTurn && wakesTurn(m)) { inTurn = true; emit({ t: 'turn', phase: 'run' }); }
+    if (m.type === 'stream_event' || m.type === 'tool_progress') { if (Date.now() - aliveAt > 5000) { aliveAt = Date.now(); emit({ t: 'alive' }); } return; }
     // 额度用满的回话它自己带着记号（error: 'rate_limit'），不靠看它那句话怎么写
     if (m.type === 'assistant' && m.error === 'rate_limit') limited = true;
     if (m.type === 'assistant' && m.error === 'authentication_failed') authFailed = true;
@@ -117,12 +120,12 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
         if (b.type === 'text' && String(b.text || '').trim()) { if (!blocked) emit({ t: 'ai', text: String(b.text).trim() }); }
         else if (b.type === 'tool_use') {
           if (!QUIET.test(b.name)) emit({ t: 'tool', label: toolLabel(b.name, b.input) });
-          const ms = waitOf(b.name, b.input);
-          if (ms) emit({ t: 'wait', ms });
+          steps.set(b.id, { at: Date.now(), ms: waitOf(b.name, b.input) });
         }
       }
       return;
     }
+    if (m.type === 'user' && Array.isArray(m.message?.content) && m.message.content.filter(b => b.type === 'tool_result' && steps.delete(b.tool_use_id)).length) { emit({ t: 'alive' }); return; }
     // 子 Agent 在干活：不进对话，但算有动静
     if (m.parent_tool_use_id) { emit({ t: 'alive' }); return; }
     // 额度：记下什么时候恢复，额度用完报错时说；status 是 rejected 就是这一轮被额度拦下了
@@ -136,6 +139,7 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
     if (m.type === 'system' && /retry/i.test(m.subtype || '')) { emit({ t: 'retry', text: String(m.error || m.error_status || m.subtype) }); return; }
     if (m.type === 'result') {
       inTurn = false;
+      steps.clear();
       if (wantModel) useModel(wantModel);
       for (const id of [...asks.keys()]) { asks.delete(id); emit({ t: 'asked', id, skipped: true }); }
       // 额度用完、接口出错时它报的是 subtype success 加 is_error，也算出错
@@ -190,6 +194,8 @@ export function createClaudeDriver({ cwd, resume = '', last = false, sessionId =
 
   return {
     kind: 'claude',
+    pid: () => proc?.pid?.() || 0,
+    steps: () => [...steps.values()],
     id: () => nativeId,
     async start() {
       if (resume) await ensureClaudeResume(resume, cwd, logRoot);

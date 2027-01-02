@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { agentEnv } from '../lib/agent/proc.mjs';
 import { sessionEnv } from '../lib/term/service.mjs';
+import { toolsEnv } from '../lib/places.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 test('agentEnv 与 sessionEnv 剥离 CATBOX_HOME 等实例变量，仅保留显式传入的对话变量', () => {
   const base = {
@@ -26,4 +30,20 @@ test('agentEnv 与 sessionEnv 剥离 CATBOX_HOME 等实例变量，仅保留显�
     assert.equal(out.CATBOX_AGENT, 'claude');
     assert.equal(out.USER_KEEP, 'ok');
   }
+});
+
+test('工具目录经 CATBOX_TOOLS_DIR 传给 Agent 和终端；指定实例的 CATBOX_TOOLS 不漏下去；工作树里认主目录，没有 tools/ 的不给', () => {
+  for (const fn of [agentEnv, sessionEnv]) {
+    const out = fn({ PATH: '/usr/bin', CATBOX_TOOLS: '/x/tools' });
+    assert.equal(out.CATBOX_TOOLS_DIR, '/x/tools');
+    assert.equal(out.CATBOX_TOOLS, undefined);
+  }
+  const top = mkdtempSync(path.join(tmpdir(), 'tools-env-'));
+  try {
+    const tree = path.join(top, '.worktrees', 'a');
+    for (const d of [top, tree]) { mkdirSync(path.join(d, 'platform'), { recursive: true }); writeFileSync(path.join(d, 'platform', 'tools.json'), '{}'); }
+    assert.deepEqual(toolsEnv({}, path.join(tree, 'platform')), {});
+    mkdirSync(path.join(top, 'tools'));
+    assert.deepEqual(toolsEnv({}, path.join(tree, 'platform')), { CATBOX_TOOLS_DIR: path.join(top, 'tools') });
+  } finally { rmSync(top, { recursive: true, force: true }); }
 });

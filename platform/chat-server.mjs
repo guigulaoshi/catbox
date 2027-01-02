@@ -5,16 +5,19 @@ import { isolationEnv } from './lib/agent-isolate.mjs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createTerm as createService } from './lib/term/service.mjs';
 import { idOk } from './core/tree.mjs';
 import { holdsBack } from './lib/start-plan.mjs';
 import { defaultChats, homeDir, personalDir } from './lib/places.mjs';
 import { assertIsolated, prodDirs, quitWhenGone, quitWithMain } from './lib/isolate.mjs';
-import { HISTORY } from './core/personal.mjs';
+import { HISTORY, THEME } from './core/personal.mjs';
 
 // 收闲着的对话之前问主服务：后台还等着东西（后台命令、Monitor、回来时间）的不收，只等别的对话回话的照收；问不到当它在等
 export const waitingProbe = main => async id => { try { const r = await fetch(`${main}/api/chat/waiting?id=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) return true; return holdsBack((await r.json()).items); } catch { return true; } };
+
+// 界面语言：重启后替用户说的「接着做」照它写
+export const uiLang = () => { try { return JSON.parse(readFileSync(path.join(personalDir(), THEME), 'utf8')).lang === 'en' ? 'en' : 'zh'; } catch { return 'zh'; } };
 
 export function createChat({ mainPort = Number(process.env.CATBOX_PORT || 4500), ...opts } = {}) {
   const main = `http://127.0.0.1:${mainPort}`;
@@ -40,7 +43,7 @@ export function createChat({ mainPort = Number(process.env.CATBOX_PORT || 4500),
   const locationFor = async id => { try { const r = await fetch(`${main}/api/chat/location?id=${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(1500) }); return r.ok ? await r.json() : null; } catch { return null; } };
   // 按对话的 uid 分文件夹：改名、移动不变，新建同名的不混；问不到的按编号
   const uploadDir = async (_cwd, id) => path.join(homeDir(), 'uploads', String((id && await uidOf(id).catch(() => '')) || id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_'));
-  return createService({ idOk, resolve, onNative, onHandoffDone, onLimit, uidOf, uploadDir, uploadsDir: path.join(homeDir(), 'uploads'), stillWaiting, locationFor, archiveDir: path.join(personalDir(), HISTORY), ...opts });
+  return createService({ idOk, lang: uiLang, resolve, onNative, onHandoffDone, onLimit, uidOf, uploadDir, uploadsDir: path.join(homeDir(), 'uploads'), stillWaiting, locationFor, archiveDir: path.join(personalDir(), HISTORY), ...opts });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

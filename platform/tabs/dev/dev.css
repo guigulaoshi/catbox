@@ -212,6 +212,13 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .sched-sec { overflow: visible; }
 .sched-sec .gname { justify-content: flex-start; gap: 8px; border-radius: 11px 11px 0 0; }
 .sched { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: start; gap: 8px 10px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.sched[data-key] { grid-template-columns: 18px 10px minmax(0, 1fr) auto; padding-left: 6px; }
+.schedcol:has(.schedgrip) .sched:not([data-key]) { padding-left: 34px; }   /* 没把手的跟有把手的对齐 */
+.schedgrip { align-self: stretch; width: 26px; margin: -10px -4px; padding: 10px 0 0; border: 0; background: none; color: var(--mute); font-size: 15px; line-height: 20px; display: flex; justify-content: center; align-items: flex-start; touch-action: none; cursor: grab; }
+.schedgrip:hover, .schedgrip:focus-visible { color: var(--ink); }
+.sched.drag { position: relative; z-index: 5; background: var(--paper); box-shadow: 0 6px 20px rgb(0 0 0 / .18); }
+.sched.drag .schedgrip { cursor: grabbing; }
+.schedcol[data-saving] .sched[data-key] { opacity: .6; }
 .sched .lamp { width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--line); }
 .sched[data-state="on"] .lamp { background: var(--ok); }
 .sched[data-state="run"] .lamp { background: var(--honey); animation: schedpulse 1.2s ease-in-out infinite; }
@@ -256,6 +263,33 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .schedkind svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .schedcol[data-kind="other"] .schedkind { padding: 8px 14px; background: none; color: var(--mute); font-size: 13px; font-weight: 600; }
 .schedkind small { color: var(--mute); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.schedface { flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; margin: -9px -14px; padding: 9px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; white-space: nowrap; }
+.schedface em { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--mute); font-size: 12px; font-style: normal; font-weight: 500; }
+.schedface em::after { content: ""; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+.schedface:hover em { color: var(--ink); }
+.sched .what b[role="button"] { cursor: pointer; }
+.sched .what b[role="button"]:hover { text-decoration: underline; text-decoration-color: var(--mute); text-underline-offset: 3px; }
+/* 执行情况的气泡（sched-runs.js）：抬头不动，下面一轮一段、一次一行，自己滚 */
+.schedpop { position: fixed; inset: auto; box-sizing: border-box; width: min(420px, calc(100vw - 24px)); max-height: min(70vh, 560px); margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); box-shadow: 0 8px 28px rgb(0 0 0 / .28); font-size: 13px; line-height: 1.5; }
+.schedpop:popover-open { display: flex; flex-direction: column; }
+.schedpop-h { flex: none; padding: 11px 14px 9px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.schedpop-h b { font-size: 14px; }
+.schedpop-sum { display: flex; flex-wrap: wrap; gap: 0 14px; color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; }
+.schedpop-b { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 14px 12px; }
+.schedpop-none { margin: 8px 0; color: var(--mute); }
+.schedpop h4 { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 6px 0 2px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.schedpop section + section { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--line); }
+.schedpop h4 em { color: var(--bad); font-style: normal; font-weight: 500; }
+.schedpop h4 small { margin-left: auto; color: var(--mute); font-size: 12px; font-weight: 500; }
+.schedrun { display: grid; grid-template-columns: 8px minmax(0, 1.5fr) minmax(0, 1fr) minmax(64px, auto); align-items: center; gap: 0 9px; padding: 4px 0; }
+.schedrun .lamp { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.schedrun[data-ok="false"] .lamp { background: #d9480f; }
+.schedname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.schedbar { display: block; height: 6px; border-radius: 99px; background: var(--wash); overflow: hidden; }
+.schedbar i { display: block; height: 100%; min-width: 2px; border-radius: 99px; background: var(--honey); }
+.schedrun[data-ok="false"] .schedbar i { background: #d9480f; }
+.schedtook { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.schedrun p { grid-column: 2 / -1; margin: 0 0 3px; color: var(--mute); font-size: 12px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .sgroup { border-top: 1px solid var(--line); }
 .sgroup > summary { display: flex; align-items: center; gap: 8px; padding: 8px 14px; cursor: pointer; list-style: none; font-size: 13px; color: var(--mute); white-space: nowrap; }
 .sgroup > summary::-webkit-details-marker { display: none; }
@@ -352,7 +386,9 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 #push-more { min-height: 1px; }
 .tag.run { color: var(--honey); }
 @media (max-width: 760px) { .tier { grid-template-columns: 1fr; } }
-.todo-move, .todo-wait { white-space: nowrap; }
+.todo-move, .todo-wait, .todo-more { white-space: nowrap; }
+.todo-more[aria-expanded="true"] { background: var(--paper); color: var(--ink); }
+.todo-row > .triage-ask { grid-column: 1 / -1; cursor: auto; }
 
 /* 待议行内小讨论卡片：顶栏元信息单独一行，正文占满整卡宽度 + 讨论记录 + 可点击选项 + 输入框 */
 .todo-row.triage-card { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 11px 14px 12px; }
@@ -460,3 +496,6 @@ details.fold > summary small { margin-left: auto; margin-right: 10px; color: var
 .todo-doing { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 14px; border: 0; border-top: 1px solid var(--line); background: color-mix(in oklab, var(--honey) 6%, var(--paper)); color: var(--ink); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
 .todo-doing::after { content: ''; width: 5px; height: 5px; margin-left: auto; border-right: 1.5px solid var(--mute); border-bottom: 1.5px solid var(--mute); transform: rotate(-45deg); }
 .todo-doing:active { opacity: .7; }
+
+/* 触屏：能打字、能选的框不小于 16px，不然 iPhone 一点就放大整页 */
+@media (pointer: coarse) { .triage-input, .schedlog select { font-size: 16px; } }

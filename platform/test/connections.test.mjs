@@ -272,6 +272,27 @@ test('Google 取令牌：刷新失败以后退避，等一阵才再去问谷歌�
   } finally { await rm(d, { recursive: true, force: true }); }
 });
 
+test('Google 一时出错（5xx、太忙）：不记成授权失效，接口回 503，它好了马上就能用', async () => {
+  const { createGoogleAuth } = await import('../core/google-auth.mjs');
+  const home = await mkdtemp(path.join(tmpdir(), 'gbusy-')), d = path.join(home, 'connections', 'google'), file = path.join(d, 'tokens.json');
+  try {
+    await mkdir(d, { recursive: true });
+    await writeFile(path.join(d, 'client.json'), JSON.stringify({ installed: { client_id: 'cid', client_secret: 's' } }));
+    await writeFile(file, JSON.stringify([{ refresh_token: 'r', scope: GOOGLE_SCOPES.drive.urls.join(' ') }]));
+    let status = 503;
+    const get = async () => (status === 200 ? { ok: true, status, json: async () => ({ access_token: 'a', expires_in: 3600 }) } : { ok: false, status, json: async () => { throw new SyntaxError('不是 JSON'); } });
+    const g = createGoogleAuth({ dir: d, fetch: get });
+    for (status of [500, 503, 429]) {
+      await assert.rejects(g.access(['drive']), e => e.status === 503 && /暂时没回应/.test(e.message) && !/失效/.test(e.message), String(status));
+      assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].error || '', '', '没记成失效');
+    }
+    const c = createConnections({ home, rootDir: home, tree: { nodes: async () => [] }, skills: {}, events: null, fetch: get }); let got;
+    await c.handle({ req: { method: 'GET', headers: { 'x-catbox': '1' } }, res: {}, url: new URL('http://127.0.0.1:4500/api/connections/token?id=google&scopes=drive'), send: (s, j) => { got = { s, ...j }; } });
+    assert.equal(got.s, 503, JSON.stringify(got));
+    status = 200; assert.equal((await g.access(['drive'])).access_token, 'a');
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
 test('还没配 Google 客户端：授权时告诉用户找猫窝配（技能里写了怎么配），不是只报一个文件路径', async () => {
   const { createGoogleAuth } = await import('../core/google-auth.mjs');
   const d = await mkdtemp(path.join(tmpdir(), 'gnone-'));

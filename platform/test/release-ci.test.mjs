@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { checkFirst, ciOf, verdict } from '../core/release-ci.mjs';
+import { checkFirst, ciKey, ciOf, verdict } from '../core/release-ci.mjs';
 
 const g = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const job = (name, conclusion, steps = 5) => ({ id: name.length, name, status: conclusion ? 'completed' : 'queued', conclusion: conclusion || null, steps: Array(steps).fill({}) });
@@ -111,3 +111,40 @@ test('公开仓库的工作流都在主分支、临时分支和 PR 上跑；发�
   if (existsSync(bin)) { const s = readFileSync(bin, 'utf8'); assert.ok(s.indexOf('await checkFirst(') > 0 && s.indexOf('await checkFirst(') < s.indexOf(':refs/heads/main`'));
     assert.ok(s.indexOf("'build-release-app.mjs'") < s.indexOf(':refs/heads/main`'), '安装包在推主分支之前打好'); }
 });
+
+test('某仓失败重跑时：已全绿且文件树与线上基准未变的仓直接复用 CI，不再重推临时分支；内容一改就重新跑', () => box(async top => {
+  const a = repo(top, 'aa'), b = repo(top, 'bb'), passed = {}, log = [];
+  // 第 1 轮：aa 全绿，bb 失败；aa 的 ciKey 通过 onPass 记下，两个仓的临时分支和本地 commit 都被撤销
+  const h1 = hub([a, b], { aa: [[job('win', 'success')]], bb: [[job('win', 'failure')]] });
+  const r1 = await checkFirst([a, b], { gh: h1.gh, log: m => log.push(m), passed, onPass: (n, k) => { passed[n] = k; }, ...fast });
+  assert.equal(r1.ok, false);
+  assert.equal(r1.failed, true);
+  assert.ok(passed.aa && !passed.bb, 'aa 已通过被记住，bb 没通过不记');
+
+  // 模拟重新提交（新的 commit SHA，但 aa 文件内容一字未改，bb 修好了改动）
+  g(a.dir, 'commit', '-qm', 'v0.0.2 retry');
+  a.head = g(a.dir, 'rev-parse', 'HEAD');
+  assert.equal(ciKey(a.dir, a.head), passed.aa, '新 SHA 但文件树和基准没变，ciKey 一致');
+  writeFileSync(path.join(b.dir, 'a'), '3');
+  g(b.dir, 'add', '-A'); g(b.dir, 'commit', '-qm', 'v0.0.2 fixed');
+  b.head = g(b.dir, 'rev-parse', 'HEAD');
+
+  // 第 2 轮：aa 直接复用不推临时分支、不调 gh；只推 bb 跑 CI
+  log.length = 0;
+  const h2 = hub([a, b], { aa: [[job('win', 'failure')]], bb: [[job('win', 'success')]] });
+  const r2 = await checkFirst([a, b], { gh: h2.gh, log: m => log.push(m), passed, onPass: (n, k) => { passed[n] = k; }, ...fast });
+  assert.deepEqual(r2, { ok: true });
+  assert.ok(log.some(l => /aa：内容未变，复用本轮已通过的 GitHub CI/.test(l)));
+  assert.equal(g(a.bare, 'branch', '--list', 'release-check/*'), '', 'aa 没有重推临时分支');
+  assert.equal(h2.calls.some(c => c.includes('me/aa')), false, 'aa 没有重复调 GitHub CI');
+  assert.equal(passed.bb, ciKey(b.dir, b.head), 'bb 通过后也记住了');
+
+  // 如果 aa 内容真改了，ciKey 变化，必须重新推临时分支并跑 CI
+  writeFileSync(path.join(a.dir, 'a'), '99');
+  g(a.dir, 'add', '-A'); g(a.dir, 'commit', '-qm', 'v0.0.2 changed');
+  a.head = g(a.dir, 'rev-parse', 'HEAD');
+  assert.notEqual(ciKey(a.dir, a.head), passed.aa);
+  const h3 = hub([a], { aa: [[job('win', 'success')]] });
+  assert.deepEqual(await checkFirst([a], { gh: h3.gh, passed, ...fast }), { ok: true });
+  assert.equal(h3.calls.some(c => c.includes('me/aa')), true, '内容变了必须重跑 CI');
+}));

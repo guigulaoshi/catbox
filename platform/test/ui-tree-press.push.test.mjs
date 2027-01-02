@@ -7,7 +7,7 @@ import { shellBox } from './_shell.mjs';
 const browser = await openBrowser(), ui = { skip: browser ? false : '这台机器没装 Playwright' };
 test.after(() => browser?.close());
 
-test('轻点一行时左栏刚好重画：打开那段，不弹长按菜单；按住不放照样弹', ui, async () => {
+test('轻点一行时左栏刚好重画：打开那段，不弹长按菜单；按住再抬手照样弹', ui, async () => {
   const b = await shellBox([{ id: 'aa', name: '甲' }, { id: 'bb', name: '乙' }]);
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
@@ -35,18 +35,54 @@ test('轻点一行时左栏刚好重画：打开那段，不弹长按菜单；�
     await touch('touchStart', [await at('aa')]);
     await page.waitForFunction(() => window.holds.length === 2);
     await redraw('甲二');
+    const menuOn = () => page.evaluate(() => !document.getElementById('menu').hidden);
     assert.equal(await page.evaluate(() => window.fireHold()), true);
-    assert.ok(await page.evaluate(() => !document.getElementById('menu').hidden), '按住不放：重画了也照样弹');
+    assert.deepEqual([await menuOn(), await page.$$eval('.node.lifted', l => l.map(e => e.dataset.id))], [false, ['aa']], '还不知道是要拖还是要菜单：只浮起来');
     await touch('touchEnd', []);
-    // 菜单弹出后又按了一会儿才抬手：抬手带出的点击不关菜单
-    await page.keyboard.press('Escape');
-    await touch('touchStart', [await at('bb')]);
-    await page.waitForFunction(() => window.holds.length === 3);
-    await page.evaluate(() => { window.fireHold(); const real = Date.now; Date.now = () => real() + 1000; });
-    const clicked = page.evaluate(() => new Promise(done => document.querySelector('.node[data-id="bb"] .name').addEventListener('click', () => done(true), { once: true })));
-    await touch('touchEnd', []);
-    await clicked;
-    assert.ok(await page.evaluate(() => !document.getElementById('menu').hidden), '抬手后菜单还在');
+    assert.deepEqual([await menuOn(), await page.$$eval('.node.lifted', l => l.length)], [true, 0], '没动就抬手：弹菜单，左栏重画过也照样弹');
+    // 抬手不带出点击：菜单还在，也没切去对话栏
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await menuOn(), true);
+  } finally { await ctx.close(); await b.close(); }
+});
+
+test('手机上按住拖一行：从头到尾不弹菜单，松手马上落在新位置，不等电脑；路上取来的旧清单不弹回去，没办成才退回来', ui, async () => {
+  const b = await shellBox(['甲', '乙', '丙', '丁'].map((name, i) => ({ id: `n${i}`, name })));
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await ctx.newPage(); let hold = Promise.withResolvers(), got = Promise.withResolvers(), broken = false;
+    await page.route('**/api/tree/move', async r => { got.resolve(r.request().postDataJSON()); await hold.promise; if (broken) return r.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"正在干活，等它停了再移"}' }); return r.continue(); });
+    await page.addInitScript(() => { window.menus = 0; addEventListener('DOMContentLoaded', () => new MutationObserver(() => { if (!document.getElementById('menu').hidden) window.menus++; }).observe(document.getElementById('menu'), { attributes: true })); });
+    await page.goto(b.base); await page.waitForSelector('.node[data-id="n3"]', { state: 'attached' });
+    await page.tap('.mtop-tabs button[data-pane="left"]');
+    await page.waitForFunction(() => { const r = document.querySelector('.node[data-id="n3"]').getBoundingClientRect(); return r.left >= 0 && r.left < 60; });
+    const cdp = await ctx.newCDPSession(page), touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+    const order = () => page.$$eval('#tree .node', l => l.map(e => `${e.dataset.depth}${e.querySelector('.label').textContent}`).join(' '));
+    // at：落在那一行的哪个高度（0 上边、0.5 中间、1 下边）
+    const drag = async (from, to, at) => {
+      const box = id => page.locator(`.node[data-id="${id}"]`).boundingBox(), a = await box(from), z = await box(to), x = a.x + 80, y0 = a.y + a.height / 2, y1 = z.y + z.height * at;
+      await touch('touchStart', [{ x, y: y0 }]); await page.waitForSelector('.node.lifted');
+      for (let i = 1; i <= 6; i++) await touch('touchMove', [{ x, y: y0 + (y1 - y0) * i / 6 }]);
+      assert.equal(await page.$$eval('.dragghost', l => l.length), 1, '名字跟着手指');
+      await touch('touchEnd', []);
+    };
+    await drag('n3', 'n0', 0.1);
+    assert.equal(await order(), '0丁 0甲 0乙 0丙', '电脑还没回话，已经落好了');
+    assert.deepEqual(await got.promise, { id: 'n3', parent: '', beforeId: 'n0' });
+    // 这时取来一份旧清单（别处改了名）：新名字画上，位置不弹回去
+    await fetch(`${b.base}/api/tree/rename`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify({ id: 'n1', name: '乙乙' }) });
+    await page.waitForFunction(() => document.querySelector('.node[data-id="n1"] .label').textContent === '乙乙');
+    assert.equal(await order(), '0丁 0甲 0乙乙 0丙');
+    hold.resolve(); await page.waitForResponse(r => r.url().includes('/api/tree/move'));
+    // 放进别人下面：马上缩进去；电脑说不行，退回原处、说原因
+    hold = Promise.withResolvers(); broken = true;
+    await drag('n2', 'n0', 0.5);
+    assert.equal(await order(), '0丁 0甲 1丙 0乙乙');
+    hold.resolve();
+    await page.waitForFunction(() => document.querySelector('.node[data-id="n2"]').dataset.depth === '0');
+    assert.equal(await order(), '0丁 0甲 0乙乙 0丙');
+    await page.getByText('正在干活，等它停了再移').waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.menus, document.querySelectorAll('.dragghost, .dragging, .lifted').length]), [0, 0], '一次菜单都没弹，影子都收了');
   } finally { await ctx.close(); await b.close(); }
 });
 

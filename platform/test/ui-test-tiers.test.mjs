@@ -102,7 +102,7 @@ test('测试页：四类一框四排，一根柱子一次，点了弹窗看详�
     assert.equal(await page.$('#runtest'), null, '不放「跑测试」按钮');
     assert.equal(tiers[0].bars, 8, '每跑一次一根');
     assert.match(tiers[0].head, /测的就是它.*12-17 03:05 · 3m 20s.*291 通过/, '写着最近一次哪天几点、跑了多久、结果');
-    assert.match(pushTier.head, /正在跑.*推送档自动测试.*10m 0s.*1 失败/, '正在跑的一档写着正在测什么');
+    assert.match(pushTier.head, /正在跑.*推送档自动测试.*10m 0s.*1 步失败/, '正在跑的一档写着正在测什么');
     assert.match(await page.$eval('.tier[data-tier="tester"] .tier-now', e => e.textContent), /停止条件：额度剩一成/, '模拟的停止条件写在正在跑那一行');
     const liveH = await page.$eval('.tier[data-tier="push"] .tier-now', e => e.getBoundingClientRect().height);
     assert.ok(liveH > 0 && liveH < 28, `正在测信息单行显示不撑高（实际 ${liveH}px）`);

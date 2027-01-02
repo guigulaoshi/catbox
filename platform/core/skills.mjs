@@ -653,7 +653,11 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       if (!buf) { send(404, { error: '没有这份图片' }); return true; }
       const ext = path.extname(file).toLowerCase();
       const tag = etagOf(buf);
-      if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
+      if (sameTag(req, tag)) {
+        const h = { ETag: tag, 'Cache-Control': 'no-cache' };
+        if (ext === '.svg') h['Content-Security-Policy'] = sandboxCsp(remote);
+        res.writeHead(304, h); res.end(); return true;
+      }
       const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
       if (ext === '.svg') headers['Content-Security-Policy'] = sandboxCsp(remote);
       res.writeHead(200, headers);
@@ -682,7 +686,11 @@ export function createSkills({ skillsDir, templatesDir = '', selfDir = '', bundl
       if (!buf) { send(404, { error: '没有图标' }); return true; }
       const ext = path.extname(file).toLowerCase();
       const tag = etagOf(buf);
-      if (sameTag(req, tag)) { res.writeHead(304, { ETag: tag, 'Cache-Control': 'no-cache' }); res.end(); return true; }
+      if (sameTag(req, tag)) {
+        const h = { ETag: tag, 'Cache-Control': 'no-cache' };
+        if (ext === '.svg') h['Content-Security-Policy'] = sandboxCsp(remote);
+        res.writeHead(304, h); res.end(); return true;
+      }
       const headers = { ETag: tag, 'Content-Type': ICON_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
       if (ext === '.svg') headers['Content-Security-Policy'] = sandboxCsp(remote);
       res.writeHead(200, headers);

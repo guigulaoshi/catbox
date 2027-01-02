@@ -5,6 +5,7 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.UiModeManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -173,7 +174,7 @@ public class MainActivity extends Activity {
     migrate();
     setRequestedOrientation(defaultOrientation());
     LocalMedia.get(this);
-    dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    dark = wantDark(getResources().getConfiguration());
     shell = new FrameLayout(this);
     root = new FrameLayout(this);
     shell.addView(root, new FrameLayout.LayoutParams(-1, -1));
@@ -456,6 +457,23 @@ public class MainActivity extends Activity {
   @Override public void onConfigurationChanged(Configuration newConfig) {
     super.onConfigurationChanged(newConfig);
     if (!full) setRequestedOrientation(defaultOrientation());
+    boolean now = wantDark(newConfig);
+    if (now != dark) applySystemBars(now);
+  }
+
+  // 网页里选过的深浅色（ui.setTheme 记下的）；跟随系统、没选过的照系统
+  private boolean wantDark(Configuration c) {
+    return Look.dark(prefs.getString(Look.MODE, ""), (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
+  }
+
+  private void rememberLook(String mode, String lang) {
+    if (Look.knownLang(lang) && !lang.equals(Look.lang)) { Look.lang = lang; prefs.edit().putString(Look.LANG, lang).apply(); }
+    if (!Look.knownMode(mode) || mode.equals(prefs.getString(Look.MODE, ""))) return;
+    prefs.edit().putString(Look.MODE, mode).apply();
+    // 也告诉系统（它自己记着）：App 还没起来时系统先画的那一屏跟着换
+    if (Build.VERSION.SDK_INT >= 31) try {
+      getSystemService(UiModeManager.class).setApplicationNightMode("dark".equals(mode) ? UiModeManager.MODE_NIGHT_YES : "light".equals(mode) ? UiModeManager.MODE_NIGHT_NO : UiModeManager.MODE_NIGHT_AUTO);
+    } catch (RuntimeException ignored) { /* 系统不让：只是那一屏照系统的 */ }
   }
 
   @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -1284,7 +1302,7 @@ public class MainActivity extends Activity {
     "camera.capture",
     "mic.headset", "mic.peek", "mic.list", "mic.now", "location.get", "device.info",
     "kv.get", "kv.set", "kv.remove",
-    "host.list", "host.use", "host.add", "host.remove", "host.rename", "host.choose", "host.pair", "host.reconnect", "host.retry", "host.offlineReady",
+    "host.list", "host.use", "host.add", "host.remove", "host.rename", "host.choose", "host.pair", "host.reconnect", "host.retry", "host.offlineReady", "host.forget",
     "outbox.all", "outbox.host", "outbox.put", "outbox.del", "outbox.count",
     "save.here", "save.cancel",
     "upload.picked", "upload.start", "upload.list", "upload.cancel", "upload.retry", "upload.remove",
@@ -1551,10 +1569,10 @@ public class MainActivity extends Activity {
         return okRes(o);
       }
       case "ui.setTheme": {
-        final String mode = p.optString("mode", "system");
+        final String mode = p.optString("mode", "system"), lang = p.optString("lang", "");   // 旧网页不带 lang
         main.post(() -> {
-          boolean wantDark = "dark".equals(mode) || ("system".equals(mode) && (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
-          applySystemBars(wantDark);
+          rememberLook(mode, lang);
+          applySystemBars(wantDark(getResources().getConfiguration()));
         });
         return okRes(true);
       }
@@ -1639,6 +1657,23 @@ public class MainActivity extends Activity {
             for (String l : parseLinks(x.optString("links"))) if (Uri.parse(l).getHost().equals(h)) { put(x, "offline", url); putHost(x); return; }
           }
         });
+        return okRes(true);
+      }
+      // 这台电脑把手机移除了（web/wipe.js）：挂着的提醒、下到手机的小版本清掉，下次不先开存着的那份；没交的（outbox、上传）和配对地址留着
+      case "host.forget": {
+        final String url = p.optString("url", "");
+        if (!ours(url)) return errRes("bad url");
+        String id = "";
+        JSONArray all = hosts();
+        for (int i = 0; i < all.length(); i++) {
+          JSONObject x = all.optJSONObject(i);
+          if (x != null) for (String l : parseLinks(x.optString("links"))) if (originOf(l).equals(url)) id = x.optString("pin");
+        }
+        if (id.isEmpty()) return okRes(true);
+        final String gone = id;
+        LocalMedia.get(this).dropCache(gone);
+        if (gone.equals(prefs.getString("current", ""))) Notify.clearEvents(this);
+        main.post(() -> { JSONObject x = host(gone); if (x != null) { put(x, "offline", ""); putHost(x); } });
         return okRes(true);
       }
       case "host.rename": {

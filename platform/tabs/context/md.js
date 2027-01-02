@@ -7,6 +7,41 @@ import '../../web/vendor/marked.umd.js';
 const { Marked } = globalThis.marked;
 
 export const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function safeHtml(text) {
+  const clean = String(text || '').replace(/<!--[\s\S]*?-->/g, '');
+  if (!clean.trim()) return '';
+  return clean.replace(/<[^>]*>|[^<]+|</g, part => {
+    if (/^<br\s*\/?>$/i.test(part)) return '<br>';
+    if (/^<\/?(?:sup|sub|kbd|del|s|mark)>$/i.test(part)) return part.toLowerCase();
+    return esc(part);
+  });
+}
+function balanceInlineTags(html) {
+  const re = /<(\/?)(sup|sub|kbd|del|s|mark)>|<\/(?:p|td|th|li|blockquote|h[1-6]|div|tr|table|ul|ol|pre)>/gi;
+  const matches = [...String(html || '').matchAll(re)];
+  if (!matches.length) return html;
+  const open = [], drop = new Set();
+  let inlineIdx = 0;
+  for (const m of matches) {
+    const [, slash, tag] = m;
+    if (!tag) {
+      for (const [, idx] of open) drop.add(idx);
+      open.length = 0;
+      continue;
+    }
+    const i = inlineIdx++;
+    if (!slash) { open.push([tag.toLowerCase(), i]); continue; }
+    const low = tag.toLowerCase();
+    let k = open.length - 1;
+    while (k >= 0 && open[k][0] !== low) k--;
+    if (k < 0) drop.add(i);
+    else { for (let j = open.length - 1; j > k; j--) drop.add(open[j][1]); open.length = k; }
+  }
+  for (const [, idx] of open) drop.add(idx);
+  if (!drop.size) return html;
+  let idx = 0;
+  return html.replace(/<\/?(?:sup|sub|kbd|del|s|mark)>/gi, m => (drop.has(idx++) ? esc(m) : m));
+}
 export const safeHref = h => {
   // 浏览器认网址时会去掉里面的 Tab、换行（java⇥script: 照样是 javascript:），判断前先照它的样子去掉
   const s = String(h || '').replace(/[\u0000-\u0020\u007f]+/g, c => (/^ +$/.test(c) ? c : '')).trim();
@@ -50,7 +85,7 @@ function renderGithubHtml(text, img) {
       return `<figure class="gh-pic"><img class="gh-shot" src="${esc(lightUrl)}" data-light="${esc(lightUrl)}"${darkUrl ? ` data-dark="${esc(darkUrl)}"` : ''} alt="${esc(alt)}" loading="lazy"></figure>\n`;
     }
   }
-  return esc(text);
+  return safeHtml(text);
 }
 // 标题的锚点照 GitHub 的算法（小写、去标点、空格换 -，重名的后面加 -1、-2），README 里的目录链接 [安装](#安装) 才点得到；
 // id 前面加 md-，不跟页面自己的元素撞
@@ -68,7 +103,7 @@ const make = (img = src => src, { github = false } = {}) => { const used = new M
       used.set(base, n + 1);
       return `<h${depth} id="md-${esc(n ? `${base}-${n}` : base)}">${inner}</h${depth}>\n`;
     },
-    html({ text }) { return github ? renderGithubHtml(text, img) : esc(text); },
+    html({ text }) { return github ? renderGithubHtml(text, img) : safeHtml(text); },
     image({ href, title, text }) {
       const u = safeHref(img(href));
       return u ? `<img src="${esc(u)}" alt="${esc(text)}"${title ? ` title="${esc(title)}"` : ''} loading="lazy">` : esc(text || '');
@@ -81,8 +116,8 @@ const make = (img = src => src, { github = false } = {}) => { const used = new M
   },
 }); };
 const plain = make();
-export const md = (src, img, opts) => (img || opts?.github ? make(img || (x => x), opts) : plain).parse(String(src || ''));
-export const inline = src => plain.parseInline(String(src || ''));
+export const md = (src, img, opts) => balanceInlineTags((img || opts?.github ? make(img || (x => x), opts) : plain).parse(String(src || '')));
+export const inline = src => balanceInlineTags(plain.parseInline(String(src || '')));
 export function splitFragment(href) {
   const cut = href.indexOf('#');
   return cut < 0 ? [href, ''] : [href.slice(0, cut), href.slice(cut + 1)];

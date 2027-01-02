@@ -12,7 +12,7 @@ import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
-import { IS_WIN, alive, badExit, cwdMap, endTreeWin, killTree, listeners as listenersDefault, portPids, processRows, shellArgv, spawnCommand, startedAt, tcpLinks, treeAlive, withExitCode, withPath, openLog } from '../lib/os.mjs';
+import { IS_WIN, alive, badExit, cwdMap, listeners as listenersDefault, portPids, processRows, shellArgv, spawnCommand, startedAt, stopTree, tcpLinks, withExitCode, withPath, openLog } from '../lib/os.mjs';
 import { sameProc as isSameProc } from './proc-id.mjs';
 import { findChat } from './same-chat.mjs';
 
@@ -356,16 +356,8 @@ export function createProcs({ home, tree, shell = shellArgv(), onChange = null, 
   async function forget(who) {
     for (const k of who) { for (const f of logsLeft.get(k) || []) await rm(f, { force: true }); logsLeft.delete(k); }
   }
-  async function kill(p) {
-    stopped.add(p);
-    if (IS_WIN) return void await endTreeWin(p);
-    killTree(p, 'SIGTERM');
-    for (let i = 0; i < 20 && treeAlive(p); i++) await sleep(150);
-    if (!treeAlive(p)) return;
-    killTree(p, 'SIGKILL');
-    // 等它真没了、端口放开再往下走（重启紧接着就要起新的）
-    for (let i = 0; i < 20 && treeAlive(p); i++) await sleep(50);
-  }
+  // 等它真没了、端口放开再往下走（重启紧接着就要起新的）
+  const kill = p => { stopped.add(p); return stopTree(p); };
   // 停：整组进程一起收（命令是经 shell 起的，底下可能还有子进程）；命令早退了、服务自己在后台跑的，收在端口上听的那个
   // hold：手动停的记着，平台不再自己叫醒它（直到手动起或打开它的页）；闲了睡的不记
   async function stop(owner, name, { hold = true } = {}) {

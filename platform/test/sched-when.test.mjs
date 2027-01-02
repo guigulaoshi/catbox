@@ -1,18 +1,21 @@
 // 定时任务列表里时间写成话：工作日、周末、一周几天、每月几号这些常定的也不露 cron；英文界面跟着换
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openBrowser } from './_browser.mjs';
 import { until } from './_until.mjs';
-import { atText, kindOf, summarizeSched, untilText, whenText } from '../tabs/dev/sched.js';
+import { byTime, atText, kindOf, summarizeSched, untilText, whenText } from '../tabs/dev/sched.js';
+import { roundsOf, tookText } from '../tabs/dev/sched-runs.js';
 import { createSchedules, nextAfter, parseWhen } from '../core/schedules.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CASES = [
-  ['nightly', '每晚 03:00（顺序）', 'Nightly at 03:00 (queued)'],
+  ['nightly', '每晚 12 点（顺序）', 'Nightly at midnight (queued)'],
+  ['monthly', '每月 1 日零点（顺序）', 'Monthly on the 1st at midnight (queued)'],
+  ['weekly', '每周五晚 12 点（顺序）', 'Fridays at midnight (queued)'],
   ['thrice-daily', '每天 05:00、11:00、16:00（顺序）', 'Daily at 05:00, 11:00, 16:00 (queued)'],
   ['0 9 * * *', '每天 09:00', 'Daily at 09:00'],
   ['30 8 * * 1-5', '工作日 08:30', 'Weekdays at 08:30'],
@@ -84,9 +87,10 @@ test('半夜顺序队列（nightly）：跨对话按 order 逐个串行执行、
   assert.equal(parseWhen('nightly')?.serial, true); assert.equal(parseWhen(' Thrice-Daily ')?.serial, true); assert.equal(parseWhen('constructor'), null); assert.ok(!parseWhen('0 3 * * *').serial);
   const hours = []; for (let t = new Date(2026, 11, 23, 0, 0).getTime(), i = 0; i < 4; i++) { t = nextAfter('thrice-daily', t); const d = new Date(t); hours.push(`${d.getDate()} ${d.getHours()}:${d.getMinutes()}`); }
   assert.deepEqual(hours, ['23 5:0', '23 11:0', '23 16:0', '24 5:0']);
-  const d0 = new Date(2026, 11, 23, 2, 50, 0).getTime();
+  const wk = new Date(nextAfter('weekly', new Date(2026, 11, 25, 12, 0).getTime())); assert.deepEqual([parseWhen('weekly').serial, wk.getDay(), wk.getDate(), wk.getHours(), wk.getMinutes()], [true, 6, 26, 0, 0], '周五晚 12 点');
+  const d0 = new Date(2026, 11, 22, 23, 50, 0).getTime();
   const next = new Date(nextAfter('nightly', d0));
-  assert.equal(next.getHours(), 3);
+  assert.equal(next.getHours(), 0);
   assert.equal(next.getMinutes(), 0);
 
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-nightly-'));
@@ -134,10 +138,10 @@ const t = setInterval(() => {
   });
 
   try {
-    // 第一次 tick：登记下次执行时刻（03:00）
+    // 第一次 tick：登记下次执行时刻（00:00）
     await sched.tick();
-    // 推进到 03:01 触发半夜队列
-    clock = new Date(2026, 11, 23, 3, 1, 0).getTime();
+    // 推进到 00:01 触发顺序队列
+    clock = new Date(2026, 11, 23, 0, 1, 0).getTime();
     await sched.tick();
 
     // 只有 order=10 的 t-first 在跑，其余两个排在队列里（queued=true）
@@ -187,14 +191,15 @@ const t = setInterval(() => {
   }
 });
 
-test('列在哪一栏：一次性的排最上，每日三次单独一栏，别的每天跑的都算每晚，每小时或更密算每小时，每月几号算每月，别的算其他', () => {
-  const by = k => ['nightly', ' Nightly', 'thrice-daily', '30 4 * * *', '0 23 * * *', '0 6 * * *', '7 * * * *', '*/10 * * * *', '0 9 * * *', '7 5,11,16 * * *', '15 */6 * * *', '0 5 1 * *', '0 4 * * 1', '2027-01-02 04:00', ''].filter(w => kindOf(w) === k);
+test('列在哪一栏：一次性的排最上，每日三次单独一栏，别的每天跑的都算每晚，每小时或更密算每小时，每周几算每周，每月几号算每月，别的算其他', () => {
+  const by = k => ['nightly', ' Nightly', 'thrice-daily', '30 4 * * *', '0 23 * * *', '0 6 * * *', '7 * * * *', '*/10 * * * *', '0 9 * * *', '7 5,11,16 * * *', '15 */6 * * *', '0 5 1 * *', 'monthly', '0 4 * * 1', 'Weekly', '0 9 * * 1-5', '2027-01-02 04:00', ''].filter(w => kindOf(w) === k);
   assert.deepEqual(by('once'), ['2027-01-02 04:00']);
   assert.deepEqual(by('thrice'), ['thrice-daily', '7 5,11,16 * * *']);
   assert.deepEqual(by('nightly'), ['nightly', ' Nightly', '30 4 * * *', '0 23 * * *', '0 6 * * *', '0 9 * * *', '15 */6 * * *']);
   assert.deepEqual(by('hourly'), ['7 * * * *', '*/10 * * * *']);
-  assert.deepEqual(by('monthly'), ['0 5 1 * *']);
-  assert.deepEqual(by('other'), ['0 4 * * 1', '']);
+  assert.deepEqual(by('monthly'), ['0 5 1 * *', 'monthly']);
+  assert.deepEqual(by('weekly'), ['0 4 * * 1', 'Weekly']);
+  assert.deepEqual(by('other'), ['0 9 * * 1-5', '']);
   assert.equal(whenText('7 5,11,16 * * *'), '每天 05:07、11:07、16:07');
 });
 
@@ -235,6 +240,31 @@ test('只读 GET /api/schedules 读取（含顺手收已结束任务）不触发
   }
 });
 
+test('执行情况：每条最近几次的起止和结果；用时照退出码落地的时刻算，不算到平台看见的时候；按栏分轮，一轮里照先后、合计用时', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sched-past-')), dir = path.join(top, 'a'), home = path.join(top, 'home'), logs = path.join(home, 'schedules', 'a', 't1');
+  try {
+    await mkdir(path.join(dir, '.catbox'), { recursive: true }); await mkdir(logs, { recursive: true });
+    const at = Date.now() - 600e3, done = at + 42e3;
+    await writeFile(path.join(logs, 'r1.log'), 'ok\n'); await writeFile(path.join(logs, 'r1.code'), '0');
+    await utimes(path.join(logs, 'r1.code'), done / 1000, done / 1000);
+    await writeFile(path.join(home, 'schedules', 'state.json'), JSON.stringify({ 'a/t1': { run: { at, pid: 999999, log: 'r1' } } }));
+    await writeFile(path.join(dir, '.catbox', 'schedules.json'), JSON.stringify([{ id: 't1', name: '任务', when: 'nightly', command: 'echo ok' }, { id: 't2', name: '没跑过', when: 'nightly', command: 'true' }]));
+    const nodes = [{ id: 'a', name: '甲', dir }];
+    const sched = createSchedules({ home, tree: { nodes: async () => nodes, find: async id => nodes.find(x => x.id === id) || null }, chat: null, notify: () => {}, alerts: { report: async () => {} } });
+    let got; await sched.handle({ req: { method: 'GET' }, url: new URL('http://x/api/schedules/runs?id=a'), send: (c, j) => { got = [c, j]; }, body: async () => ({}) });
+    assert.equal(got[0], 200); assert.deepEqual(Object.keys(got[1].runs), ['a/t1', 'a/t2']); assert.deepEqual(got[1].runs['a/t2'], []);
+    const [run] = got[1].runs['a/t1']; assert.equal(run.ok, true); assert.ok(Math.abs(run.end - done) < 2000, `用时 ${run.end - run.at}`);
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  assert.deepEqual([400, 45e3, 200e3, 180e3, 3900e3, 7200e3].map(tookText), ['1 秒', '45 秒', '3 分 20 秒', '3 分', '1 小时 5 分', '2 小时']);
+  const t = (d, h, m = 0) => new Date(2026, 5, d, h, m).getTime(), one = (at, min, ok = true) => ({ at, end: at + min * 60e3, ok, summary: '' });
+  const A = { owner: 'a', id: 'x', when: 'thrice-daily' }, B = { owner: 'a', id: 'y', when: 'thrice-daily' };
+  const rounds = roundsOf('thrice', [A, B], { 'a/x': [one(t(2, 5, 9), 2), one(t(1, 16, 0), 3)], 'a/y': [one(t(2, 5, 0), 9), one(t(1, 11, 0), 4, false)] });
+  assert.deepEqual(rounds.map(r => [r.at, r.took / 60e3, r.rows.map(x => x.task.id)]), [[t(2, 5, 0), 11, ['y', 'x']], [t(1, 16, 0), 3, ['x']], [t(1, 11, 0), 4, ['y']]]);
+  assert.equal(roundsOf('nightly', [A, B], { 'a/x': [one(t(2, 0), 1)], 'a/y': [one(t(2, 5), 1), one(t(1, 3), 1)] }).length, 2, '每晚按天算一轮');
+  assert.deepEqual(roundsOf('weekly', [A, B], { 'a/x': [one(t(6, 0), 1), one(t(12, 23), 1)], 'a/y': [one(t(5, 23), 1)] }).map(r => r.rows.length), [2, 1], '每周从周六零点算一轮');
+  assert.equal(roundsOf('nightly', [A], { 'a/x': Array.from({ length: 12 }, (_, i) => one(t(20 - i, 3), 1)) }).length, 7, '最多七轮');
+});
+
 test('截止日期：下次落在截止之后就是不再跑了；一次都跑不到的不收；撤销删除的照样放回；错过太久的一次性提醒留下记录', async () => {
   assert.equal(untilText('2026-06-15', new Date(2026, 0, 1).getTime()), '到6月15日为止');
   assert.equal(untilText('2027-06-15', new Date(2026, 0, 1).getTime()), '到2027年6月15日为止');
@@ -266,4 +296,12 @@ test('截止日期：下次落在截止之后就是不再跑了；一次都跑�
     assert.equal(missed.last.ok, false);
     assert.match(missed.last.summary, /错过了/);
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test('一次性提醒：默认谁先到谁在上面；拖过的照拖的，新加的按时间插进去；过了的放最后，正在跑的还在上面', () => {
+  const now = new Date(2026, 5, 2, 12).getTime(), t = (id, when, more = {}) => ({ id, owner: 'a', when, next: 1, ...more });
+  const list = [t('later', '2026-06-09 09:00'), t('done', '2026-06-01 08:00', { next: 0, order: 1 }), t('soon', '2026-06-02T18:30'), t('paused', '2026-06-05 09:00', { off: true, next: 0 }), t('next-year', '2027-01-01 00:00'), t('running', '2026-06-02 12:00', { next: 0, running: true })];
+  assert.deepEqual(byTime(list, now).map(x => x.id), ['running', 'soon', 'paused', 'later', 'next-year', 'done']);
+  const dragged = [t('far', '2026-06-20 09:00', { order: 10 }), t('near', '2026-06-04 09:00', { order: 20 }), t('mid', '2026-06-10 09:00', { order: 30 })];
+  assert.deepEqual(byTime([...dragged, t('new', '2026-06-06 09:00'), t('last', '2026-07-01 09:00')], now).map(x => x.id), ['new', 'far', 'near', 'mid', 'last']);
 });

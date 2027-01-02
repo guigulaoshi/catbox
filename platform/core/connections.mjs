@@ -26,7 +26,7 @@ export const CATALOG = {
   weixin: web('视频号', 'https://channels.weixin.qq.com/login.html', 'https://channels.weixin.qq.com', ['sessionid'], ['channels.weixin.qq.com']),
   xiaohongshu: web('小红书', 'https://creator.xiaohongshu.com/login', 'https://www.xiaohongshu.com', ['web_session'], ['xiaohongshu.com']),
   // Google 不让内嵌浏览器登录（「此浏览器或应用可能不安全」，改浏览器身份也骗不过），所以不开登录窗，从主 Chrome 导入登录 Cookie（chrome 列要导的域名）
-  'youtube-studio': { ...web('YouTube 后台', 'https://studio.youtube.com/', 'https://www.youtube.com', ['SID', '__Secure-3PSID'], ['youtube.com']), chrome: ['youtube.com', 'google.com'] },
+  'youtube-studio': { ...web('YouTube 后台', 'https://studio.youtube.com/', 'https://www.youtube.com', ['SID', '__Secure-3PSID'], ['youtube.com']), chrome: ['youtube.com', 'google.com'], en: 'YouTube Studio' },
   tiktok: web('TikTok', 'https://www.tiktok.com/login', 'https://www.tiktok.com', ['sessionid'], ['tiktok.com']),
 };
 // 英文界面上的叫法
@@ -51,7 +51,7 @@ export function parseDeclared(list) {
 
 const hostOk = (u, domains) => { try { const h = new URL(u).hostname; return /^https:$/.test(new URL(u).protocol) && domains.some(d => h === d || h.endsWith(`.${d}`)); } catch { return false; } };
 
-export function createConnections({ home, chat = null, rootDir = '', legacyDirs = [], tree, skills, events, staging = false, dataDir = '', platformUses = platformUsesOf(dataDir), fetch: get = fetch, alerts = null } = {}) {
+export function createConnections({ home, chat = null, rootDir = '', legacyDirs = [], tree, skills, events, staging = false, dataDir = '', platformUses = platformUsesOf(dataDir), fetch: get = fetch, alerts = null, lang = async () => 'zh', onGoogle = () => {} } = {}) {
   const dir = path.join(home, 'connections'), stateFile = path.join(dir, 'state.json');
   // 授权真失效了（不是断网）：报进猫窝，12 小时一次
   const onDead = ({ error, groups }) => {
@@ -181,7 +181,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
     const p = url.pathname;
     if (!p.startsWith('/api/connections')) return false;
     const get_ = req.method === 'GET', post = req.method === 'POST';
-    const answer = async job => { try { send(200, (await job()) || {}); } catch (e) { send(400, { error: String(e.message || e).slice(0, 300) }); } return true; };
+    const answer = async job => { try { send(200, (await job()) || {}); } catch (e) { send(e.status || 400, { error: String(e.message || e).slice(0, 300) }); } return true; };
     if (get_ && p === '/api/connections') return answer(async () => ({ list: await list() }));
     if (post && p === '/api/connections/gmail') {
       if (req.headers['x-catbox'] !== '1') { send(403, { error: '缺少本机请求标记' }); return true; }
@@ -219,7 +219,7 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
       const page = (code, text) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(`<!doctype html><meta charset="utf-8"><title>CatBox · Google</title><body style="font:18px -apple-system,sans-serif;padding:48px">${text}</body>`); return true; };
       const code = url.searchParams.get('code');
       if (!code) return page(400, `没有授权：${String(url.searchParams.get('error') || '').replace(/[<>&]/g, '')}`);
-      try { const g = await google.exchange(code, url.searchParams.get('state') || ''); events?.emit('connections', { id: 'google' }); return page(200, `已连接 Google（${g.map(x => GOOGLE_SCOPES[x].name).join('、')}）。这个页面可以关了。`); }
+      try { const g = await google.exchange(code, url.searchParams.get('state') || ''); events?.emit('connections', { id: 'google' }); onGoogle(); return page(200, `已连接 Google（${g.map(x => GOOGLE_SCOPES[x].name).join('、')}）。这个页面可以关了。`); }
       catch (e) { return page(400, `没连上：${String(e.message).replace(/[<>&]/g, '')}`); }
     }
     if (post && p === '/api/connections/shell') return answer(async () => {
@@ -257,9 +257,12 @@ export function createConnections({ home, chat = null, rootDir = '', legacyDirs 
           : (/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(String(req.headers.host || '').trim()) ? String(req.headers.host).trim() : '');
         if (!host) throw new Error('只接受本机访问');
         const importUrl = `http://${host}/api/connections/import`;
-        const text = `【导入登录】用户在「设置 › 连接」点了「${c.name}」的登录。Google 不让外壳的内嵌窗口登录，改从主 Chrome 导入：用 browser-chrome 的 browser_run_code_unsafe 原样执行下面这段（Cookie 直接发给本机接口，不要打印、不要读出来）：\n\n` +
+        const en = (await Promise.resolve().then(lang).catch(() => 'zh')) === 'en';   // 开头的样子对话页要认（lib/agent/chat.js 的 sentFor）
+        const text = (en ? `[Import sign-in] The user clicked "${c.en || c.name}" sign-in under Settings › Connections. Google does not allow signing in inside the app window, so import it from the main Chrome: run the code below exactly as is with browser_run_code_unsafe of browser-chrome (cookies go straight to a local endpoint; do not print or read them out):\n\n`
+          : `【导入登录】用户在「设置 › 连接」点了「${c.name}」的登录。Google 不让外壳的内嵌窗口登录，改从主 Chrome 导入：用 browser-chrome 的 browser_run_code_unsafe 原样执行下面这段（Cookie 直接发给本机接口，不要打印、不要读出来）：\n\n`) +
           `async (page) => { const want = ${JSON.stringify(c.chrome)}; const cookies = (await page.context().cookies()).filter(x => want.some(d => x.domain.replace(/^\\./, '') === d || x.domain.endsWith('.' + d))); const r = await page.context().request.post(${JSON.stringify(importUrl)}, { headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, data: JSON.stringify({ id: ${JSON.stringify(base)}, cookies }) }); return await r.text(); }\n\n` +
-          `回 imported 大于 0 就是好了，用一句话告诉用户「${c.name}」已从 Chrome 导入登录；回错或主 Chrome 里没登 Google，就请用户先在主 Chrome 里登录 YouTube 再点一次。`;
+          (en ? `If imported is greater than 0 it worked: tell the user in one sentence that the "${c.en || c.name}" sign-in was imported from Chrome. If it returns an error, or Google is not signed in there, ask the user to sign in to YouTube in the main Chrome and click again.`
+            : `回 imported 大于 0 就是好了，用一句话告诉用户「${c.name}」已从 Chrome 导入登录；回错或主 Chrome 里没登 Google，就请用户先在主 Chrome 里登录 YouTube 再点一次。`);
         const sent = await chat.term('agent/send', { method: 'POST', id: 'catbox', body: { text } }).catch(e => ({ ok: false, error: e.message }));
         if (!sent?.ok) throw new Error(sent?.error || '发送到对话失败');
         return { handed: true };

@@ -103,6 +103,7 @@ test('codex 停下：结束这一轮正在跑的命令，以前几轮开着的�
       await d.start();
       d.send('开个服务'); await until(() => got.includes('done'), '第一轮完');
       d.send('跑一条'); await until(() => got.includes('跑着2'), '第二轮的命令跑起来');
+      assert.deepEqual(d.steps().map(x => x.ms), [0], '手头没完的只有这一轮的那条');
       d.interrupt(); await until(() => got.includes('收掉了'), '命令收掉');
       assert.equal(readFileSync(killed, 'utf8').trim(), 'p2', '只结束第二轮的');
       const steps = got.filter(x => /job|run|done/.test(x));

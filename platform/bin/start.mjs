@@ -17,9 +17,10 @@ import { fileURLToPath } from 'node:url';
 import { alive, IS_MAC, IS_WIN, killTree, portPids, processRows, spawnAway, withPath, withSystemProxy } from '../lib/os.mjs';
 import { homeTag } from '../lib/home-tag.mjs';
 import { foreign, ownPids } from '../lib/own-port.mjs';
-import { busySessions, otherInstance, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
+import { busySessions, keepWaits, otherInstance, downRunning, markRestartBy, mustLeaveTree, serviceEnv, stale, staleHolders, underAny } from '../lib/start-plan.mjs';
 import { homeDir, homeProblem } from '../lib/home.mjs';
 import { noteRestartWait } from '../core/restart-waits.mjs';
+import { onlyArgs } from '../lib/args.mjs';
 import { askDesk } from '../lib/start-desk.mjs';
 import { askChatQuit } from '../core/down-plan.mjs';
 import { readInstanceEnv, writeInstanceEnv } from '../lib/instance-env.mjs';
@@ -120,6 +121,7 @@ if (!VALID_CMDS.has(cmd)) {
   console.error(`不认识的命令「${cmd}」\n用法：node platform/bin/start.mjs [main | all [--wait|--force] | restart | boot | fresh | stop | down]`);
   process.exit(2);
 }
+onlyArgs('node platform/bin/start.mjs [main | all [--wait|--force] | restart | boot | fresh | stop | down]', { flags: ['--wait', '--force'], words: 1 });   // all 的 --wait 写错就不等对话空下来了
 const markCaller = () => markRestartBy({ runDir: path.join(home, 'run'), env: process.env, cmd });
 // 通知桌面外壳看门狗这是计划内停起，避免把 start.sh main / all --wait 误判成服务异常崩溃
 const markRestarting = (ms = 60000, stopped = false) => {
@@ -137,6 +139,7 @@ if (cmd === 'stop' || cmd === 'restart' || cmd === 'down' || cmd === 'boot') {
   await leaveTree();
   markRestarting(60000, cmd === 'stop' || cmd === 'down');
   markCaller();
+  if (cmd === 'restart') await keepWaits({ port });
   downAll(cmd === 'stop' || cmd === 'restart');
   await stop(port); await stop(cport);
 }
@@ -172,6 +175,7 @@ if (cmd === 'all') {
   markRestarting();
   markCaller();
   // 先请对话服务自己退：Windows 上从外面只能硬杀，记不下正在干活的是哪几段，重启后就接不上
+  await keepWaits({ port });
   await stop(port); await askChatQuit({ home, port: cport, isUp: up }); await stop(cport);
 }
 // 端口上还是目录挪走前（或删掉的工作树里）的旧进程：收掉，换成这一份

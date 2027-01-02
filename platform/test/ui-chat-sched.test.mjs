@@ -48,3 +48,40 @@ test('在设置里点了、平台替用户发进来的那条：收着只写点�
     assert.equal(await page.locator('.schedfull').first().isVisible(), false);
   } finally { await page.close(); srv.close(); }
 });
+
+// 由平台替用户发进来的每一种，中英文两种开头都收着；自己打的像的不收
+const SENT = {
+  zh: [['【执行待办（共 2 项）】用户从「待办」页面勾选了以下事项：\n\n1. [t_1] 浇花', '执行待办：2 项'], ['【平台 · 合并文稿】「示例稿」（a.md）离线时改过', '合并文稿：示例稿'], ['⚠️【示例任务出错了】退出码 1\n\n查日志弄清原因', '出错排查：示例任务出错了'], ['（「乙」那段对话打不开，发到这里）\n⚠️【示例任务出错了】退出码 1', '出错排查：示例任务出错了']],
+  en: [['[Run to-dos (1)] The user checked these items on the Todo page.\n\n1. [t_1] water', 'Run to-dos: 1 item'], ['[Change settings] The user clicked "Settings › Code repository › Change" and wants', 'Change settings: Code repository'], ['[Import sign-in] The user clicked "Sample" sign-in', 'Import sign-in: Sample'], ['[Scheduled task "drink" 1/2 05:00] The user clicked Run now.', 'Scheduled task: drink'], ['[CatBox · Merge drafts] "draft" (a.md) was edited', 'Merge drafts: draft'], ['⚠️ [Sample failed] exit 1', 'Looking into: Sample failed']],
+};
+for (const [lang, rows] of Object.entries(SENT)) test(`平台替用户发的每一种都收成一行（${lang}）：给 Agent 的说明点开才看到`, { skip }, async () => {
+  const items = [...rows.map(([text], i) => ({ k: 'me', at: i + 1, text })), { k: 'me', at: 99, text: lang === 'zh' ? '执行待办（共 2 项）是什么' : 'Run to-dos (1) means what' }];
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ kind: 'chat' })); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', phase: 'idle', now: Date.now(), items })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&lang=${lang}`);
+    const want = rows.map(x => x[1]);
+    await page.waitForFunction(w => JSON.stringify([...document.querySelectorAll('.sched summary')].map(x => x.textContent)) === JSON.stringify(w), want, { timeout: 8000 }).catch(() => {});
+    assert.deepEqual(await page.$$eval('.sched summary', xs => xs.map(x => x.textContent)), want);
+    assert.equal(await page.locator('.schedfull').first().isVisible(), false);
+    assert.equal(await page.locator('.row.me .bubble:not(.sched)').count(), 1);
+  } finally { await page.close(); srv.close(); }
+});
+
+test('两位数编号的清单：数字不伸到正文左边去', { skip }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ kind: 'chat' })); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', phase: 'idle', now: Date.now(), items: [{ k: 'ai', at: 1, text: Array.from({ length: 12 }, (_, i) => `${i + 1}. 第 ${i + 1} 条`).join('\n') }, { k: 'ai', at: 2, text: '1. 一\n2. 二' }] })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&lang=zh`);
+    await page.waitForFunction(() => document.querySelectorAll('.ai ol').length === 2);
+    // 「12. 」画出来多宽，留的空就得有多宽
+    const got = await page.$$eval('.ai ol', l => l.map(ol => { const c = document.createElement('canvas').getContext('2d'), s = getComputedStyle(ol); c.font = `${s.fontSize} ${s.fontFamily}`; return parseFloat(s.paddingLeft) - c.measureText(`${ol.children.length}. `).width; }));
+    assert.ok(got.every(x => x >= 0), JSON.stringify(got));
+  } finally { await page.close(); srv.close(); }
+});

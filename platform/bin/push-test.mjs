@@ -107,8 +107,8 @@ const stepDefs = [
   ...(wanted('unit') ? [{ id: 'unit', name: '提交档（npm test）', phase: 'unit', stamp: platStamp, async run() {
     const book = JSON.parse(await readFile(path.join(home, TEST_TIERS[0].file), 'utf8').catch(() => '{}'));
     const last = book.runs?.[0];
-    if (!only.length && last?.ok && last.stamp && last.stamp === stamp && (last.tplStamp || '') === tplStamp) return { ok: true, note: '这份代码已经测过、全过' };
-    return testCmd(['bin/test.mjs']);
+    if (!only.length && last?.ok && !last.picked && last.stamp && last.stamp === stamp && (last.tplStamp || '') === tplStamp) return { ok: true, note: '这份代码已经测过、全过' };
+    return testCmd(['bin/test.mjs', '--map']);
   } }] : []),
   ...(wanted('pushunit') ? [{ id: 'pushunit', name: '推送档自动测试', phase: 'local', stamp: platStamp, async run() {
     const r = await testCmd(['bin/test.mjs', '--push']);
@@ -249,4 +249,6 @@ const entry = { at: started, stamp, tplStamp, durationMs: Date.now() - started, 
 await recordTestRun(path.join(home, 'push-tests.json'), entry, { keep: Infinity });
 console.log(`\n推送档测试：${results.map(r => `${r.ok ? '✔' : r.skipped ? '﹣' : '✖'} ${r.name}${r.note ? `（${r.note}）` : ''}`).join('\n            ')}\n过了 ${pass}，没过 ${fail}，跳过 ${skipped}，用了 ${Math.round(entry.durationMs / 60000)} 分钟`);
 for (const r of results.filter(x => x.failures?.length)) console.log(`\n没过的（${r.name}）：\n${sayFailures(r)}`);
+// 推送前全过了：把这一轮的复盘数据打出来，推完照技能 catbox-test-push「复盘」写结论
+if (hook && ok) { console.log('\n=== 复盘 ==='); await sh(process.execPath, ['bin/retro.mjs', 'push']); }
 process.exit(code);

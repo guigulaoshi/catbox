@@ -8,11 +8,12 @@ import path from 'node:path';
 import { createDrive, md5File } from '../core/drive.mjs';
 
 function fakeGoogle() {
-  const items = new Map(); let n = 0, refreshOk = true; const calls = [];
+  const items = new Map(); let n = 0, refreshOk = true, busy = false; const calls = [];
   const json = (status, j) => ({ ok: status < 300, status, json: async () => j, text: async () => JSON.stringify(j), headers: new Map() });
   const fetch = async (url, init = {}) => {
     const u = new URL(url), m = init.method || 'GET';
     calls.push(`${m} ${u.pathname}`);
+    if (u.pathname === '/token' && busy) return { ok: false, status: 503, json: async () => { throw new SyntaxError('不是 JSON'); } };
     if (u.pathname === '/token') return refreshOk ? json(200, { access_token: 'fresh', expires_in: 3600 }) : json(400, { error: 'invalid_grant' });
     if (u.pathname === '/drive/v3/files' && m === 'GET') {
       const q = u.searchParams.get('q'), parent = /'([^']+)' in parents/.exec(q)[1], name = /name = '([^']+)'/.exec(q)?.[1], folder = q.includes("mimeType = 'application/vnd.google-apps.folder'");
@@ -28,7 +29,7 @@ function fakeGoogle() {
     if (m === 'DELETE') { items.delete(u.pathname.split('/').pop()); return { ok: true, status: 204 }; }
     return json(404, {});
   };
-  return { fetch, items, calls, fail: () => { refreshOk = false; } };
+  return { fetch, items, calls, fail: () => { refreshOk = false; }, busy: on => { busy = on; } };
 }
 
 test('Drive：目录有就用、没有就建；新文件上传、同名覆盖；令牌过期自己刷新', async () => {
@@ -64,5 +65,17 @@ test('Drive：刷新令牌失败报错并记下原因', async () => {
     const d = createDrive({ dir, fetch: g.fetch });
     await assert.rejects(d.files('root'), /授权失效：invalid_grant/);
     assert.equal((await d.status()).error, 'invalid_grant');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Drive：谷歌一时出错（5xx）不记成授权失效，好了接着用', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'drv-'));
+  try {
+    await writeFile(path.join(dir, 'youtube-client.json'), JSON.stringify({ installed: { client_id: 'c' } }));
+    await writeFile(path.join(dir, 'drive-token.json'), JSON.stringify({ refresh_token: 'r' }));
+    const g = fakeGoogle(), d = createDrive({ dir, fetch: g.fetch });
+    g.busy(true); await assert.rejects(d.files('root'), /暂时没回应（503）/);
+    assert.equal((await d.status()).error, '');
+    g.busy(false); assert.deepEqual(await d.files('root'), []);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

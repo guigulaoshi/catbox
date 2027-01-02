@@ -39,7 +39,8 @@ const cut = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return 
 // 给人看的命令：程序和脚本只留文件名，长路径不占地方、认得出是哪个脚本
 // Claude 的命令外面包着一层 shell（source 快照 && eval '真正的命令' …）：只看里面那句
 const unwrap = cmd => { const m = /\beval '((?:[^']|'\\'')*)'/.exec(cmd) || /\beval "((?:[^"\\]|\\.)*)"/.exec(cmd); return m ? m[1].replaceAll("'\\''", "'") : cmd; };
-const shortCmd = cmd => unwrap(String(cmd)).replace(/"([^"]*[\\/])([^"\\/]+)"|(?<=^|\s)(?:~|[A-Za-z]:|\.{1,2})?[\\/](?:[^\s"'\\/]+[\\/])+(?=[^\s"'\\/])/g, (m, dir, base) => (base !== undefined ? base : ''));
+// ps 把命令里的换行、制表写成 \012、\011：只在给人看时还原，比对命令的照原样
+export const shortCmd = cmd => unwrap(String(cmd)).replace(/\\01[125]/g, ' ').replace(/"([^"]*[\\/])([^"\\/]+)"|(?<=^|\s)(?:~|[A-Za-z]:|\.{1,2})?[\\/](?:[^\s"'\\/]+[\\/])+(?=[^\s"'\\/])/g, (m, dir, base) => (base !== undefined ? base : ''));
 const encodeDir = d => d.replace(/[^A-Za-z0-9]/g, '-');
 // ps 的 etime：[[dd-]hh:]mm:ss → 毫秒
 const etimeMs = e => { const [d, rest] = e.includes('-') ? e.split('-') : ['0', e]; return (rest.split(':').map(Number).reduce((s, x) => s * 60 + x, 0) + Number(d) * 86400) * 1000; };

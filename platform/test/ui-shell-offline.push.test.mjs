@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createCatbox } from '../server.mjs';
 import { openBrowser } from './_browser.mjs';
 import { until } from './_until.mjs';
+import { shellBox } from './_shell.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const browser = await openBrowser();
@@ -162,4 +163,28 @@ test('离线重连：电脑通了，对话框里有重载会丢的（没转字�
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test('带宽被大图、附件占满，心跳一直等不到回音：还有东西在传就不算断；东西也停了，照旧两次不通就算离线', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright' }, async () => {
+  const s = await shellBox([]), ctx = await browser.newContext({ serviceWorkers: 'block' });
+  await ctx.addInitScript(() => localStorage.setItem('catbox-offline', '1'));
+  const page = await ctx.newPage();
+  try {
+    let sent = 0;
+    await page.route(/\/api\/ping\?probe=1/, () => { sent++; });   // 一直不回
+    await page.route(/\/api\/events$/, r => r.abort());
+    await page.clock.install();
+    await page.addInitScript(() => { AbortSignal.timeout = ms => { const c = new AbortController(); setTimeout(() => c.abort(new DOMException('signal timed out', 'TimeoutError')), ms); return c.signal; }; });
+    await page.goto(s.base);
+    const off = () => page.evaluate(() => document.getElementById('desk-refresh').classList.contains('offline'));
+    // 等满一次心跳：moving 时每秒有东西过来
+    const round = async moving => {
+      const was = sent;
+      await until(async () => { await page.clock.runFor(1000); if (moving) await page.evaluate(() => window.catboxAlive()); return sent > was; }, '又问了一次');
+    };
+    await until(() => sent > 0, '发出第一次心跳');
+    for (let i = 0; i < 4; i++) { await round(true); assert.equal(await off(), false, `第 ${i + 1} 次：慢不是断`); }
+    await round(false); await round(false);
+    await page.waitForSelector('#desk-refresh.offline', { state: 'attached' });
+  } finally { await ctx.close(); await s.close(); }
 });

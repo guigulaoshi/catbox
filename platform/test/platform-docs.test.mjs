@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MAX = 35 * 1024;
+const MAX = 16 * 1024;   // Codex 沿路合计只读 32 KB，总目录加平台两份要放得下
 const body = readFileSync(path.join(plat, 'AGENTS.md'), 'utf8').replace(/\r\n/g, '\n');
 const docs = readdirSync(path.join(plat, 'docs')).filter(f => f.endsWith('.md'));
 const textOf = f => (f === 'AGENTS.md' ? body : readFileSync(path.join(plat, 'docs', f), 'utf8').replace(/\r\n/g, '\n'));
@@ -18,9 +18,12 @@ test('正文点名的 docs 文件都在，docs 下每份都在「按需读的细
   assert.deepEqual([...rows].sort(), [...docs].sort());
 });
 
-test('正文不超过 35 KB：只在改某一块时才用到的写进 docs/', () => {
-  const size = Buffer.byteLength(body);
-  assert.ok(size <= MAX, `platform/AGENTS.md 有 ${size} 字节，超过 ${MAX}：把细节挪到 docs/`);
+test('平台正文、总目录（含公开版那份）各不超过 16 KB：只在改某一块时才用到的写进 docs/', () => {
+  for (const f of [path.join(plat, 'AGENTS.md'), path.join(plat, '..', 'AGENTS.md'), path.join(plat, 'oss', 'root', 'AGENTS.md')]) {
+    if (!existsSync(f)) continue;
+    const size = Buffer.byteLength(readFileSync(f, 'utf8').replace(/\r\n/g, '\n'));
+    assert.ok(size < MAX, `${f} 有 ${size} 字节，到了 ${MAX}：把细节挪到 docs/`);
+  }
 });
 
 test('「相关测试」点名的测试文件都在', () => {
@@ -40,7 +43,8 @@ test('指到别处章节的「…」对得上：写了文件又写了章节或�
   const ossDocs = existsSync(ossRoot)
     ? readdirSync(ossRoot).filter(f => f.endsWith('.md')).map(f => path.join('platform', 'oss', 'root', f))
     : [];
-  for (const f of ['AGENTS.md', 'skills/catbox-export/SKILL.md', 'skills/catbox-restart/SKILL.md', 'skills/catbox-test-commit/SKILL.md', 'skills/catbox-test-push/SKILL.md', ...ossDocs]) {
+  const exportDocs = path.join(root, 'skills', 'catbox-export', 'docs');
+  for (const f of ['AGENTS.md', 'skills/catbox-export/SKILL.md', ...(existsSync(exportDocs) ? readdirSync(exportDocs).map(x => `skills/catbox-export/docs/${x}`) : []), 'skills/catbox-restart/SKILL.md', 'skills/catbox-test-commit/SKILL.md', 'skills/catbox-test-push/SKILL.md', ...ossDocs]) {
     if (!existsSync(path.join(root, f))) continue;
     for (const m of readFileSync(path.join(root, f), 'utf8').matchAll(/(?:平台 `|platform\/(?:docs\/)?)([\w-]+\.md)`(?: 的)?「([^」]+)」/g)) {
       if (m[1] !== 'AGENTS.md' && !docs.includes(m[1])) bad.push(`${f} → ${m[1]}`);

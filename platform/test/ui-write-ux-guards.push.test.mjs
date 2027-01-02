@@ -137,7 +137,7 @@ test('归档页：慢写期间切换「删除中…」且连点不重发，500 �
     const delBtn = page.locator('.item button.danger');
     await delBtn.waitFor({ state: 'visible' });
     await delBtn.click();
-    assert.equal(await delBtn.textContent(), '确认从本地删除');
+    await page.waitForFunction(() => document.querySelector('.item button.danger')?.textContent === '确认从本地删除');
     await delBtn.click();
     for (let i = 0; i < 60 && !releasePurge; i++) await page.waitForTimeout(20);
     assert.deepEqual(
@@ -148,8 +148,8 @@ test('归档页：慢写期间切换「删除中…」且连点不重发，500 �
     await delBtn.click({ force: true });
     assert.equal(purgeHits, 1, '归档删除等待期间连点不重发');
     releasePurge();
-    await page.locator('#list .err').waitFor({ state: 'visible' });
-    const zhErr = (await page.locator('#list .err').textContent()) || '';
+    await page.locator('#list > .err').waitFor({ state: 'visible' });
+    const zhErr = (await page.locator('#list > .err').textContent()) || '';
     assert.equal(zhErr, '没成功，稍后再试');
     assert.doesNotMatch(zhErr, /SQLITE_BUSY|\/app\//);
     await page.waitForFunction(() => {
@@ -164,8 +164,8 @@ test('归档页：慢写期间切换「删除中…」且连点不重发，500 �
     const restoreBtn = page.locator('.item button.main');
     await restoreBtn.waitFor({ state: 'visible' });
     await restoreBtn.click();
-    await page.locator('#list .err').waitFor({ state: 'visible' });
-    const enErr = (await page.locator('#list .err').textContent()) || '';
+    await page.locator('#list > .err').waitFor({ state: 'visible' });
+    const enErr = (await page.locator('#list > .err').textContent()) || '';
     assert.equal(enErr, 'Didn’t work; try again later');
     assert.doesNotMatch(enErr, /SQLITE_BUSY|\/app\/|[\u4e00-\u9fa5]/);
   } finally {

@@ -62,7 +62,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
   }
   const once = (k, text) => { if (!seen.has(k)) { seen.add(k); emit({ t: 'log', text }); } };
   let told = false, rpc = null, sessionId = resume, loading = false, loadTouch = null, loadEnd = null, history = [], aiKey = 0, prompting = false, promptSeq = 0, settledSeq = 0, promptHasAi = false, promptTimer = null, everPrompted = false, bgTurn = false, bgTimer = null, pendingTune = false, tuneJob = Promise.resolve();
-  const activeTools = new Set();
+  const activeTools = new Map();   // 还没完的工具：编号 → 什么时候起的
   const flushTune = () => {
     pendingTune = false;
     tuneJob = applyTune(e => emit({ t: 'err', text: `换模型没成：${e.message}` }));
@@ -130,7 +130,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
     else if (u.sessionUpdate === 'user_message_chunk') { const t = textOf(u.content); if (t) out({ t: 'me', text: t, append: true }); }
     else if (u.sessionUpdate === 'tool_call') {
       const tid = String(u.toolCallId || u.id || '');
-      if (prompting && tid) { activeTools.add(tid); clearPromptSettle(); }
+      if (prompting && tid) { activeTools.set(tid, Date.now()); clearPromptSettle(); }
       else if (prompting) clearPromptSettle();
       out({ t: 'tool', label: cut(u.title || u.name || '工具', 40) }, 'tool');
     }
@@ -140,7 +140,7 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
         if (u.sessionUpdate === 'tool_call_update') {
           const tid = String(u.toolCallId || u.id || '');
           const done = /^(completed|failed|cancell?ed)$/i.test(String(u.status || ''));
-          if (tid) { if (done) activeTools.delete(tid); else activeTools.add(tid); }
+          if (tid) { if (done) activeTools.delete(tid); else if (!activeTools.has(tid)) activeTools.set(tid, Date.now()); }
           if (done) armPromptSettle(); else clearPromptSettle();
         } else if (u.sessionUpdate === 'agent_thought_chunk' || u.sessionUpdate === 'plan') {
           clearPromptSettle();
@@ -184,6 +184,9 @@ export function createAcpDriver({ cwd, resume = '', last = false, model, effort,
 
   return {
     kind: 'acp',
+    pid: () => rpc?.pid?.() || 0,
+    steps: () => [...activeTools.values()].map(at => ({ at, ms: 0 })),
+    sparse: true,   // 写长内容时不边写边报：没动静的期限放宽一倍
     id: () => sessionId,
     async start() {
       rpc = createRpc({ command: bin, args, cwd, env, onNotify, onRequest, onText: line => emit({ t: 'log', text: `不是 JSON 的输出：${line.slice(0, 300)}` }), onExit: info => { loadEnd?.(); clearBg(); bgTurn = false; emit({ t: 'log', text: exitLine(info) }); emit({ t: 'exit', error: info.code || info.error ? exitWhy(info) : '' }); } });

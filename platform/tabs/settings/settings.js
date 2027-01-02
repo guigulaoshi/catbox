@@ -4,6 +4,7 @@ import { drawDevices } from './devices.js';
 import { drawWebAccess } from './web-access.js';
 import { drawHosts } from './hosts.js';
 import { drawData } from './data.js';
+import { mountTips } from './tip.js';
 import { waitOff, waitOn } from './wait.js';
 import { androidBridge, nativeCall, nativeHas, nativeSync } from '/android-bridge.js';
 const MODES = [
@@ -115,6 +116,8 @@ $('subtabs').addEventListener('click', e => {
   syncTabs();
 });
 
+mountTips();
+
 // 对话里回车是发送还是换行：只记在这台设备上，点了就生效
 function drawEnter() {
   const sends = catboxEnter.sends();
@@ -164,7 +167,7 @@ function drawPrefs() {
   }));
 }
 
-// 上下文窗口：一个通用值。「默认」勾着就是各家自己定，滑杆灰着；不勾才能拖滑杆（10 万到 100 万、一格 5 万），松手才存。各家照自己能用的最多截断
+// 上下文窗口：一个通用值。选「默认」就是各家自己定；选「自定」才出来滑杆（10 万到 100 万、一格 5 万），松手才存。各家照自己能用的最多截断
 const WIN_STEP = 50000, WIN_MIN = 100000, WIN_KEEP = 'catbox-window-last';
 const winName = w => ((window.catboxLang || lang) === 'en' ? (w >= 1000000 ? `${w / 1000000}M` : `${Math.round(w / 1000)}K`) : `${w / 10000} 万`);
 const winAt = i => WIN_MIN + (+i - 1) * WIN_STEP;
@@ -177,17 +180,22 @@ async function saveWindow(w) {
   drawWindows();
 }
 function drawWindows() {
-  const box = $('windows'), out = $('winval'), auto = $('winauto'), now = agentInfo?.window || 0, shown = now || lastWin();
-  auto.checked = !now; box.disabled = !now; out.classList.toggle('off', !now);
-  box.value = String(posOf(shown)); out.textContent = winName(winAt(box.value));
+  if (heldBy('winmode', drawWindows)) return;
+  const box = $('windows'), out = $('winval'), now = agentInfo?.window || 0;
+  $('winmode').replaceChildren(...[['默认', 0], ['自定', 1]].map(([name, own]) => {
+    const b = el('button', 'pill', name); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(!!own === !!now));
+    b.onclick = () => { if (!!own !== !!now) void waiting(b, () => saveWindow(own ? winAt(posOf(lastWin())) : 0)); };
+    return b;
+  }));
+  $('winrow').hidden = !now;
+  box.value = String(posOf(now || lastWin())); out.textContent = winName(winAt(box.value));
   const paint = () => box.style.setProperty('--fill', `${((box.value - box.min) / (box.max - box.min)) * 100}%`);
   paint();
-  auto.onchange = () => { auto.disabled = true; void waiting(auto, () => saveWindow(auto.checked ? 0 : winAt(box.value))).finally(() => { auto.disabled = false; }); };
   box.oninput = () => { out.textContent = winName(winAt(box.value)); paint(); };
   box.onchange = () => saveWindow(winAt(box.value));
 }
 
-// 额度用完时：停下 / 等恢复后接着做（默认）/ 换备用模型。备用模型在弹窗里勾（盖在整个 App 上），按勾的顺序用，没勾的绝不自动用
+// 额度用完时：停下 / 等恢复后接着做（默认）/ 换备用模型。备用模型是一张有先后的列表：排前面的先用，能加、能删、能上下挪；加的那个在弹窗里选（盖在整个 App 上），没列的绝不自动用
 const LIMIT_MODES = [{ key: 'stop', name: '停下' }, { key: 'wait', name: '等恢复后接着做' }, { key: 'switch', name: '换备用模型' }];
 const limitOf = () => agentInfo?.onLimit || { mode: 'wait', fallbacks: [] };
 async function saveLimit(patch) {
@@ -204,15 +212,30 @@ function drawLimit() {
     b.onclick = () => { if (mode !== m.key) void waiting(b, () => saveLimit({ mode: m.key })); };
     return b;
   }));
-  $('limit-backups').hidden = mode !== 'switch';
-  $('limit-list').replaceChildren(...fallbacks.map(raw => {
-    const i = raw.lastIndexOf('|'), k = i > 0 ? raw.slice(0, i) : raw, ef = i > 0 ? raw.slice(i + 1) : '';
-    const m = chatModels.find(x => `${x.agent}:${x.model}` === k);
-    const efLabel = ef ? (window.catboxT ? window.catboxT(window.catboxPicker?.EFFORT?.[ef] || ef) : (window.catboxPicker?.EFFORT?.[ef] || ef)) : '';
-    const T = s => (window.catboxT ? window.catboxT(s) : s);
-    return el('li', '', `${m ? `${T(m.group)} · ${T(m.name)}` : k}${efLabel ? ` · ${efLabel}` : ''}`);
+  $('limit-backups').hidden = $('limit-tip').hidden = mode !== 'switch';
+  const T = s => window.catboxT?.(s) || s, say = raw => {
+    const i = raw.lastIndexOf('|'), k = i > 0 ? raw.slice(0, i) : raw, ef = i > 0 ? raw.slice(i + 1) : '', m = chatModels.find(x => `${x.agent}:${x.model}` === k);
+    return `${m ? `${T(m.group)} · ${T(m.name)}` : k}${ef ? ` · ${T(window.catboxPicker?.EFFORT?.[ef] || ef)}` : ''}`;
+  };
+  $('limit-list').replaceChildren(...fallbacks.map((raw, at) => {
+    const li = el('li'), name = el('span', 'bk-name', say(raw)); name.translate = false;
+    // 挪、删都发整张新的；存着的时候几个钮都按不动，存完照服务端的重画
+    const act = (mark, label, off, next) => {
+      const b = el('button', '', mark); b.type = 'button'; b.translate = false; b.disabled = off; b.title = T(label); b.setAttribute('aria-label', `${T(label)}：${name.textContent}`); b.dataset.act = label;
+      b.onclick = async () => {
+        for (const x of $('limit-list').querySelectorAll('button')) x.disabled = true;
+        const list = next([...fallbacks]); await saveLimit({ fallbacks: list });
+        // 键盘接着挪：焦点跟着那一行走，钮按不动了（到头了）换旁边那个
+        const row = $('limit-list').children[list.indexOf(raw)], to = row?.querySelector(`[data-act="${label}"]:not(:disabled)`) || row?.querySelector('button:not(:disabled)'); to?.focus();
+      };
+      return b;
+    };
+    const swap = (l, a, c) => { [l[a], l[c]] = [l[c], l[a]]; return l; };
+    li.append(name, act('↑', '往前挪', at === 0, l => swap(l, at, at - 1)), act('↓', '往后挪', at === fallbacks.length - 1, l => swap(l, at, at + 1)), act('×', '删掉', false, l => l.filter((_, n) => n !== at)));
+    return li;
   }));
-  $('limit-pick').onclick = () => window.parent.postMessage({ catbox: 'popup', title: window.catboxT ? window.catboxT('选备用模型') : '选备用模型', url: new URL('fallback.html', location.href).pathname }, '*');
+  if (!fallbacks.length) $('limit-list').append(el('li', 'none', '还没有备用模型'));
+  $('limit-pick').onclick = () => window.parent.postMessage({ catbox: 'popup', title: window.catboxT ? window.catboxT('添加备用模型') : '添加备用模型', url: new URL('fallback.html', location.href).pathname }, '*');
 }
 new BroadcastChannel('catbox-fallbacks').onmessage = e => { if (e.data?.onLimit) { agentInfo = { ...agentInfo, onLimit: e.data.onLimit }; drawLimit(); } };
 
@@ -235,37 +258,34 @@ function updatedAgo(at) {
   const format = new Intl.RelativeTimeFormat(window.catboxLang === 'en' ? 'en' : 'zh', { numeric: 'auto' });
   return hours >= 24 ? format.format(-Math.floor(hours / 24), 'day') : hours ? format.format(-hours, 'hour') : T('刚刚');
 }
+// 每家那一行右边：有新版才出更新按钮；展开了里面写版本
 function paintUpdates() {
   const versions = updates?.versions?.agents || {};
-  for (const box of document.querySelectorAll('[data-agent-version]')) {
-    if (!updatesLoaded) { box.replaceChildren(el('span', 'cb-loading inline')); continue; }
-    const agent = box.dataset.agentVersion;
-    const v = versions[agent] || {};
-    const badge = (label, value) => {
-      const span = el('span'), datum = el('span', 'ag-version-value', value || '—');
-      datum.translate = false;
-      span.append(el('span', '', T(label)), datum);
-      return span;
-    };
-    const latest = badge('最新版本', v.latest);
-    if (v.latestAt) latest.title = new Date(v.latestAt).toLocaleString();
-    const release = el('span', 'ag-version-release');
-    release.append(latest);
-    const thisRunning = updates?.agents?.[agent]?.running || startingUpdate === agent;
-    if (box.hasAttribute('data-agent-upgradable') && (thisRunning || v.canUpdate)) {
+  for (const box of document.querySelectorAll('[data-agent-state]')) {
+    const agent = box.dataset.agentState, v = versions[agent] || {}, last = updates?.agents?.[agent];
+    const thisRunning = last?.running || startingUpdate === agent;
+    box.replaceChildren();
+    if (!updatesLoaded || !box.hasAttribute('data-agent-upgradable')) continue;
+    // 上次点的更新没成：写在这，原因放悬停提示里（经过发起的对话也收得到）
+    if (last?.ok === false && !thisRunning) { const bad = el('span', 'ag-version-stale', T('更新失败')); bad.title = T(last.error || ''); box.append(bad); }
+    if (thisRunning || v.canUpdate) {
       const button = updateButton(agent);
       button.disabled = !!(thisRunning || updates?.running || startingUpdate);
-      button.textContent = T(thisRunning ? '更新中' : '有新版 · 更新');
-      release.append(button);
-    } else if (v.current && v.latest && !v.canUpdate && !v.stale) {
-      release.append(el('span', 'ag-version-status', T('已是最新')));
+      button.textContent = T(thisRunning ? '更新中' : '更新');
+      if (!thisRunning) button.title = `${T('有新版')} ${v.latest || ''}`.trim();
+      box.append(button);
     }
-    // 上次点的更新没成：写在这，原因放悬停提示里（经过发起的对话也收得到）
-    const last = updates?.agents?.[agent];
-    if (last?.ok === false && !thisRunning) { const bad = el('span', 'ag-version-stale', T('更新失败')); bad.title = T(last.error || ''); release.append(bad); }
-    const age = badge('上次更新', updatedAgo(v.installedAt));
-    if (v.installedAt) age.title = new Date(v.installedAt).toLocaleString();
-    box.replaceChildren(badge('当前版本', v.current), release, age);
+  }
+  for (const box of document.querySelectorAll('[data-agent-version]')) {
+    if (!updatesLoaded) { box.replaceChildren(el('span', 'cb-loading inline')); continue; }
+    const v = versions[box.dataset.agentVersion] || {};
+    const fact = (label, value, at) => {
+      const span = el('span'), datum = el('span', 'ag-version-value', value || '—'); datum.translate = false;
+      span.append(el('span', '', T(label)), datum); if (at) span.title = new Date(at).toLocaleString();
+      return span;
+    };
+    const newest = v.current && v.latest && !v.canUpdate && !v.stale;
+    box.replaceChildren(fact('当前版本', v.current), ...(newest ? [el('span', 'ag-version-status', T('已是最新'))] : [fact('最新版本', v.latest, v.latestAt)]), fact('上次更新', updatedAgo(v.installedAt), v.installedAt));
     if (v.stale) box.append(el('span', 'ag-version-stale', T('版本来源暂不可用')));
   }
 }
@@ -371,11 +391,15 @@ async function loadSelf() {
 // Agent 写的升级方案，点开看；做完了最上面是它说的结果
 let planOpen = false;
 function planBox(up, live) {
-  const d = el('details', 'selfplan'), text = el('pre', '', ''); text.translate = false;
+  const d = el('details', 'selfplan'), text = el('div', 'md'); text.translate = false;
   d.append(el('summary', '', live ? '看升级方案' : '上次更新的记录'));
   if (!live && up.summary) { const said = el('p', '', up.summary); said.translate = false; d.append(said); }
   d.append(text);
-  const fill = async () => { if (!text.textContent) text.replaceChildren(el('span', 'cb-loading inline')); const j = await read('/api/update/plan'); text.textContent = j ? j.text : T('没连上，稍后再试'); };
+  const fill = async () => { if (!text.textContent) text.replaceChildren(el('span', 'cb-loading inline')); const [j, m] = await Promise.all([read('/api/update/plan'), import('../context/md.js').catch(() => null)]);
+    if (!j || !m) { text.textContent = T('没连上，稍后再试'); return; }
+    text.innerHTML = m.md(j.text, () => '');   // Agent 写的当外来内容：原始 HTML 照字面显示，图片不去取
+    text.onclick = e => m.followLink(e);
+  };
   d.ontoggle = () => { planOpen = d.open; if (d.open) void fill(); };
   d.open = planOpen;
   return d;
@@ -453,7 +477,8 @@ function updateButton(agent) {
   const button = el('button', 'ag-update');
   button.type = 'button';
   button.dataset.agentUpdate = agent;
-  button.onclick = async () => {
+  button.onclick = async e => {
+    e.preventDefault();   // 在那一行里：点更新不顺带展开、收起
     if (startingUpdate || updates?.running) return;
     startingUpdate = agent;
     paintUpdates();
@@ -469,6 +494,9 @@ function updateButton(agent) {
   return button;
 }
 
+// 一家 Agent 一行：名字下面写着在用哪几个模型，点开是版本和每个模型的勾选；展开着哪几家，刷新后照旧
+const OPEN_KEEP = 'catbox-settings-agents';
+const openAgents = new Set((() => { try { return JSON.parse(sessionStorage.getItem(OPEN_KEEP)) || []; } catch { return []; } })());
 function drawChatModels() {
   const box = $('chat-models');
   box.textContent = '';
@@ -482,25 +510,22 @@ function drawChatModels() {
     groups.get(m.agent).list.push(m);
   }
   for (const g of groups.values()) {
-    const card = el('div', 'ag-card');
-    const head = el('div', 'ag-head');
-    const left = el('div');
-    const title = el('b', '', T(g.name)); title.translate = false;
-    left.append(title);
+    const card = el('details', 'ag'), head = el('summary', 'ag-head'), left = el('div', 'ag-who'), state = el('span', 'ag-state');
+    const title = el('b', '', T(g.name)), using = el('small'); title.translate = using.translate = false;
+    left.append(title, using);
+    card.open = openAgents.has(g.agent);
+    card.ontoggle = () => { if (card.open) openAgents.add(g.agent); else openAgents.delete(g.agent); try { sessionStorage.setItem(OPEN_KEEP, JSON.stringify([...openAgents])); } catch { /* 忽略 */ } };
     const canUpgrade = ['claude', 'codex', 'antigravity'].includes(g.agent);
+    state.dataset.agentState = g.agent; state.toggleAttribute('data-agent-upgradable', canUpgrade);
+    head.append(left, state); card.append(head);
     if (canUpgrade || agentInfo?.agents?.some(a => a.id === g.agent && a.builtin)) {
-      const versions = el('div', 'ag-version');
-      versions.dataset.agentVersion = g.agent;
-      versions.toggleAttribute('data-agent-upgradable', canUpgrade);
-      left.append(versions);
+      const versions = el('div', 'ag-version'); versions.dataset.agentVersion = g.agent; card.append(versions);
     }
-    head.append(left);
-
-    const wrap = el('div', 'ag-models');
-    const checks = [];
+    const wrap = el('div', 'ag-models'), checks = [];
     const syncChecks = () => {
-      const enabled = checks.filter(input => input.checked).length;
-      for (const input of checks) input.disabled = input.checked && enabled === 1;
+      const on = checks.filter(([input]) => input.checked);
+      for (const [input] of checks) input.disabled = input.checked && on.length === 1;
+      using.textContent = on.map(([, name]) => name).join(window.catboxLang === 'en' ? ', ' : '、');
     };
     for (const m of g.list) {
       const key = `${m.agent}:${m.model}`;
@@ -509,8 +534,8 @@ function drawChatModels() {
       check.type = 'checkbox';
       check.checked = !hiddenSet.has(key);
       const nm = el('span', '', T(m.name)); nm.translate = false;
-      label.append(check, nm);
-      checks.push(check);
+      label.append(nm, check);
+      checks.push([check, nm.textContent]);
       check.onchange = () => {
         if (check.checked) hiddenSet.delete(key); else hiddenSet.add(key);
         syncChecks();
@@ -519,12 +544,13 @@ function drawChatModels() {
       wrap.append(label);
     }
     syncChecks();
-    card.append(head, wrap);
+    card.append(wrap);
     box.append(card);
   }
   paintUpdates();
 }
 
+// 生图：一家一行，右边下拉选用哪个
 function drawImageModels() {
   const box = $('image-models');
   box.textContent = '';
@@ -540,43 +566,21 @@ function drawImageModels() {
   for (const ag of ids) {
     const list = imgMap[ag];
     const cur = agentInfo?.imageTune?.[ag] || { model: list[0], effort: 'high' };
-    const card = el('div', 'ag-card');
-    const head = el('div', 'ag-head');
-    const left = el('div');
-    const title = el('b', '', T(names.get(ag) || ag)); title.translate = false;
-    const sub = el('small', '', `${cur.model} · ${imgEffort(cur.effort)}`); sub.translate = false;
-    left.append(title, sub);
-    head.append(left);
-
-    const wrap = el('div', 'ag-models');
+    const row = el('div', 'gen-row img-row'), name = el('h3', '', T(names.get(ag) || ag)), label = el('div', 'gen-label'); name.translate = false;
+    label.append(name); row.append(label);
     // 第一个模型支持高/中两档，其余模型默认高档
-    const choices = [];
-    list.forEach((m, idx) => {
-      if (idx === 0) {
-        choices.push({ model: m, effort: 'high', label: `${m} · ${imgEffort('high')}` });
-        choices.push({ model: m, effort: 'medium', label: `${m} · ${imgEffort('medium')}` });
-      } else {
-        choices.push({ model: m, effort: 'high', label: m });
-      }
+    const choices = list.flatMap((m, at) => (at ? [{ model: m, effort: 'high', label: m }] : ['high', 'medium'].map(effort => ({ model: m, effort, label: `${m} · ${imgEffort(effort)}` }))));
+    const now = Math.max(0, choices.findIndex(c => c.model === cur.model && c.effort === (cur.effort || 'high')));
+    const pick = el('select', 'picksel'); pick.translate = false; pick.setAttribute('aria-label', name.textContent);
+    pick.append(...choices.map((c, at) => { const o = el('option', '', c.label); o.value = String(at); o.selected = at === now; return o; }));
+    pick.onchange = () => waiting(pick, async () => {
+      const c = choices[+pick.value]; pick.disabled = true;
+      const saved = await post('/api/agents', { imageTune: { [ag]: { model: c.model, effort: c.effort } } }).catch(() => null);
+      if (!saved || saved.error) sayFail(saved?.error); else agentInfo = saved;
+      drawImageModels();
     });
-    for (const c of choices) {
-      const active = cur.model === c.model && (cur.effort || 'high') === c.effort;
-      const chip = el('button', 'mchip'); chip.type = 'button';
-      chip.setAttribute('aria-pressed', String(active));
-      const nm = el('span', '', c.label); nm.translate = false;
-      chip.append(el('i'), nm);
-      chip.onclick = () => {
-        if (active) return;
-        void waiting(chip, async () => {
-          const saved = await post('/api/agents', { imageTune: { [ag]: { model: c.model, effort: c.effort } } }).catch(() => null);
-          if (!saved || saved.error) sayFail(saved?.error); else agentInfo = saved;
-          drawImageModels();
-        });
-      };
-      wrap.append(chip);
-    }
-    card.append(head, wrap);
-    box.append(card);
+    row.append(pick);
+    box.append(row);
   }
 }
 
@@ -588,9 +592,11 @@ function backupRow(b) {
   const val = kind === 'drive' ? `Google Drive · CatBox/snapshots/ · ${T(KEEP_TEXT)}`
     : kind === 'folder' ? `${b.folder}/catbox-snapshots/ · ${T(KEEP_TEXT)}`
     : kind === 'timemachine' ? T('Time Machine 等整机备份') : T('还没有备份');
+  const first = b.configured && kind !== 'timemachine' && !b.made;   // 往这个地方一张都没拍成过：不亮绿
   const [dot, status] = !b.configured ? ['bad', kind === 'drive' ? '缺授权' : '未配置']
+    : first ? ['warn', b.running ? '正在拍第一张' : '还没拍成过']
     : b.last ? [b.last.ok ? 'on' : 'warn', b.last.ok ? `上次 ${when(b.last.at)}` : b.last.stale ? '很久没拍' : '上次失败'] : ['on', kind === 'timemachine' ? '由整机备份负责' : '已连接'];
-  return { kind: 'backup', title: '数据备份', dot, status, val: b.last && !b.last.ok && b.last.error ? b.last.error : val };
+  return { kind: 'backup', title: '数据备份', dot, status, val: b.last && !b.last.ok && b.last.error && !(first && b.running) ? b.last.error : val };
 }
 let pickBusy = false;
 async function pickBackup(kind, folder = '') {
@@ -743,9 +749,9 @@ function drawConnections() {
     if (c.kind === 'key' && c.error) info.append(el('div', 'int-err', c.error));
     const who = [...new Set(c.users.map(u => u.byName))];
     if (who.length) {
-      const tags = el('div', 'int-users');
-      for (const u of c.users.filter((u, i, a) => a.findIndex(x => x.byName === u.byName) === i)) { const t = el('span', 'int-tag', u.byName); if (u.by !== 'platform') t.translate = false; tags.append(t); }
-      info.append(tags);
+      // 谁在用：一行字，平台自己的跟着界面语言走，对话名照原样
+      const by = who.map(n => (c.users.some(u => u.byName === n && u.by === 'platform') ? T(n) : n));
+      const line = el('div', 'int-val int-users'); line.append(el('span', '', '在用：'), Object.assign(el('span', '', by.join(window.catboxLang === 'en' ? ', ' : '、')), { translate: false })); info.append(line);
     }
     const acts = el('div', 'int-acts');
     const button = (label, fn) => { const btn = el('button', 'int-btn', label); btn.type = 'button'; btn.onclick = () => fn(btn); acts.append(btn); return btn; };
@@ -773,7 +779,7 @@ function drawConnections() {
       if (!res || res.error) sayFail(res?.error);
       if (res?.url) window.open(res.url, '_blank');
       await loadConns(); drawConnections();
-    });
+    }).classList.add('quiet');
     row.append(info, acts);
     box.append(row);
     if (c.kind === 'key' && keyFor === c.id && !c.connected) box.append(keyBox(c));
@@ -781,6 +787,8 @@ function drawConnections() {
   if (typing) box.querySelector('input[type=password]')?.focus();
 }
 const onConnEvent = queued(async () => { const [, ig] = await Promise.all([loadConns(), read('/api/dev/integrations')]); if (ig) integrations = ig; drawConnections(); drawIntegrations(); });
+// 快照跑完（schedules 事件）：「连接」里那一行和「备份」页跟着换；正在选备份地方、刚交给对话的不重画，免得打断
+const onBackup = queued(async () => { const ig = await read('/api/dev/integrations'); if (ig) { integrations = ig; if (!picking && !$('integrations').querySelector('[data-handed]')) drawIntegrations(); } if (activeTab === 'data') await drawData(); });
 const onDevices = () => { if (activeTab === 'conn') { void drawWebAccess(); void drawDevices(); } };
 // 存储：通用里一个按钮，点开在整个 App 上弹出
 // 存储旁边先写 CatBox 一共占了多大（和弹窗里「CatBox 占」同一个数，别处装的不算），算不出来就不写
@@ -792,9 +800,9 @@ $('storage-size').dataset.wait = '1';
 void loadStorage();
 $('storage-open').onclick = () => window.parent.postMessage({ catbox: 'popup', title: window.catboxT ? window.catboxT('存储') : '存储', url: '/raw/catbox/tabs/inventory/storage.html?id=catbox' }, '*');
 // 对话归档、改名、移动了（chats）：「谁在用」里的对话名跟着换
-const onTopic = topic => { if (topic === 'connections' || topic === 'chats') void onConnEvent(); else if (topic === 'devices') onDevices(); else if (topic === 'inventory') void loadStorage(); };
+const onTopic = topic => { if (topic === 'connections' || topic === 'chats') void onConnEvent(); else if (topic === 'devices') onDevices(); else if (topic === 'inventory') void loadStorage(); else if (topic === 'schedules') void onBackup(); };
 if ('BroadcastChannel' in window && window.parent !== window) new BroadcastChannel('catbox-events').addEventListener('message', e => onTopic(e.data?.topic));
-else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); for (const t of ['connections', 'devices', 'inventory']) es.addEventListener(t, () => onTopic(t)); }
+else if (typeof EventSource !== 'undefined') { const es = new EventSource('/api/events'); for (const t of ['connections', 'devices', 'inventory', 'schedules']) es.addEventListener(t, () => onTopic(t)); }
 
 // 皮肤和语言一取到就先画（这一步快）；Agent、连接要问各家命令行和账号，可能要好几秒，取到之前那几块转圈（data-wait）
 const loadTheme = () => read('/api/theme').then(t => { if (t) { themeRead = true; mode = t.mode || ''; issueCard = t.issueCard !== false; lang = t.lang || window.catboxLang || 'zh'; } });

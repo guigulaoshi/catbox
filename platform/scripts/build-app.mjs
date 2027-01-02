@@ -5,6 +5,7 @@
 // app/ 的依赖（Electron 和打包器）没装就先 npm install（要下载一百多兆）。应用里记着这份程序在哪、用哪个 node 起服务（Resources/repo.json），程序挪了地方要重新打。
 // --platform 只用来在别的系统上试打（不装、不放快捷方式），打出来的放在 --out。
 import '../lib/help.mjs';
+import { onlyArgs } from '../lib/args.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -15,6 +16,7 @@ import { PACK_IGNORE, packResources } from '../lib/pack-opts.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(plat, 'app');
+onlyArgs('node platform/scripts/build-app.mjs [--platform win32|darwin] [--out <目录>] [--no-shortcut]', { flags: ['--no-shortcut'], values: ['--platform', '--out'] });
 const argv = process.argv.slice(2), opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : ''; };
 const target = opt('--platform') || process.platform;
 const cross = target !== process.platform;

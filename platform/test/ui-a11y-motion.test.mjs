@@ -126,18 +126,18 @@ test('真实渲染：reduced-motion 停流光留静态指示、.cb-loading 停�
     }
     assert.notEqual(runStyles.unselected.shadow, 'none', '未选中在忙节点应有左侧静态指示条');
 
-    // 3. .cb-loading::before 在 reduced-motion 下停止旋转并保留边框
+    // 3. .cb-loading::before 在 reduced-motion 下停止旋转并保留静态可见圆弧
     const loadingStyle = await page.evaluate(() => {
       const d = document.createElement('div');
       d.className = 'cb-loading';
       document.body.appendChild(d);
       const cs = getComputedStyle(d, '::before');
-      const out = { anim: cs.animationName, borderWidth: parseFloat(cs.borderTopWidth) };
+      const out = { anim: cs.animationName, width: parseFloat(cs.width), bg: cs.backgroundImage };
       d.remove();
       return out;
     });
     assert.equal(loadingStyle.anim, 'none', '.cb-loading 在 reduced-motion 下应停止旋转');
-    assert.ok(loadingStyle.borderWidth >= 2, '.cb-loading 在 reduced-motion 下应保留可见边框');
+    assert.ok(loadingStyle.width >= 20 && loadingStyle.bg.includes('conic-gradient'), '.cb-loading 在 reduced-motion 下应保留静态可见圆弧');
 
     // 4. 纯键盘 :focus-visible 焦点环（外壳：#treeq 与 #fold）
     await page.keyboard.press('Tab');

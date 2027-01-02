@@ -7,4 +7,4 @@ export const sandboxCsp = remote => `default-src 'none'; style-src 'unsafe-inlin
 export const outPageCsp = "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'none'";
 export const SANDBOX_CSP = sandboxCsp(false);
 // 转发别的服务的回应：它自己带了内容安全策略就盖掉默认那份，frame-ancestors 换成只许自己，没写的补上
-export const selfFramed = csp => (/frame-ancestors/i.test(csp) ? String(csp).replace(/frame-ancestors [^;,]*/gi, "frame-ancestors 'self'") : `${csp}; frame-ancestors 'self'`);
+export const selfFramed = csp => (/frame-ancestors/i.test(csp) ? String(csp).replace(/frame-ancestors(?:\s+[^;,]*)?/gi, "frame-ancestors 'self'") : `${csp}; frame-ancestors 'self'`);

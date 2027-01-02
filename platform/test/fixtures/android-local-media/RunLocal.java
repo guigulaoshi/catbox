@@ -118,6 +118,8 @@ public final class RunLocal {
     check(released.isEmpty(), "shared uri kept while hostB uses it");
 
     // 移除 hostB：现在无人使用 content://media/1，应还权限；hostA 的 k3/k4 仍在
+    eng.dropCache("hostB");
+    eq(eng.list("hostB").size(), 1, "dropCache keeps gallery entries");
     eng.dropHost("hostB");
     check(released.contains("content://media/1"), "uri 1 released after hostB dropped");
     eq(eng.list("hostB").size(), 0, "hostB empty");
@@ -219,5 +221,13 @@ public final class RunLocal {
     check(p1.shouldStart && !p2.shouldStart, "already queued entry should not enqueue twice");
     eng.cancel("h1", "dup1");
     eq(eng.get("h1", "dup1").state, "cancelled", "cancel sets cancelled");
+
+    // 7. 电脑把手机移除了：下到手机的小版本连文件一起清掉，别的电脑的不动
+    LocalMediaEngine.Entry other = eng.prepareFetch("h2", "", Collections.singletonList(base), "o1", base + "/clip1", "video/mp4", false);
+    eng.fetchOnce(other);
+    eng.dropCache("h1");
+    for (LocalMediaEngine.Entry e : eng.list("h1")) check(!"cache".equals(e.kind), "dropCache clears downloads");
+    eq(dir.listFiles().length, 1, "only the other computer's file is left");
+    check(eng.fileOf(other).isFile(), "other computer untouched");
   }
 }

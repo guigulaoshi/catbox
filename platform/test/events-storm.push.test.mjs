@@ -62,7 +62,21 @@ test('只读接口不发事件：连着 /api/events 挨个取一遍，一条事�
     // commits 只来自盯着真仓库 .git 的监听（读接口发不出它）：别的对话这时在仓库里提交就会来，不算
     let opened; const ready = new Promise(r => { opened = r; });
     let marked = false;
-    void (async () => { const dec = new TextDecoder(); try { for await (const c of es.body) { opened(); for (const m of dec.decode(c).matchAll(/event: (\S+)\ndata: (.*)/g)) { if (marked) break; if (m[1] === 'todos' && JSON.parse(m[2]).id === 'm') marked = true; else if (m[1] !== 'commits') seen.push(m[1]); } } } catch { /* 关了 */ } })();
+    // 一条事件可能分几截到：攒到空行才算一条，不然半截的 JSON 解不开，后面的就都读不到了
+    void (async () => {
+      const dec = new TextDecoder(); let buf = '';
+      try {
+        for await (const c of es.body) {
+          opened();
+          const parts = (buf + dec.decode(c, { stream: true })).split('\n\n'); buf = parts.pop();
+          for (const p of parts) {
+            const m = /^event: (\S+)\ndata: (.*)$/m.exec(p);
+            if (!m || marked) continue;
+            if (m[1] === 'todos' && JSON.parse(m[2]).id === 'm') marked = true; else if (m[1] !== 'commits') seen.push(m[1]);
+          }
+        }
+      } catch { /* 关了 */ }
+    })();
     await ready;   // 连上了（服务先回一句 ": ok"）
     // 接口名单从源码里自己找（新加的自动进来）：主服务里写着的每个 /api/ 地址都 GET 一遍，只收 POST 的 GET 过去也不该发事件
     const sources = [path.join(plat, 'server.mjs'), path.join(plat, 'lib', 'server.mjs'), ...(await readdir(path.join(plat, 'core'))).filter(f => f.endsWith('.mjs')).map(f => path.join(plat, 'core', f))];
@@ -74,7 +88,8 @@ test('只读接口不发事件：连着 /api/events 挨个取一遍，一条事�
     const reads = [...paths].flatMap(u => [`${u}?id=x&${q}`, `${u}?id=catbox&${q}`]);
     for (let i = 0; i < reads.length; i += 8) await Promise.all(reads.slice(i, i + 8).map(u => fetch(base + u, { signal: AbortSignal.timeout(20000), redirect: 'manual' }).then(r => r.arrayBuffer()).catch(() => null)));
     // 记号：给只打记号的那段对话加一条待办（发 todos { id: 'm' }，之后加待办自己的 tree 不算）。事件按顺序送，记号到了，前面读接口要是发了事件一定已经在它前头
-    await fetch(`${base}/api/dev/todos`, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'm', from: 'm', action: 'add', text: '记号' }) });
+    const put = await fetch(`${base}/api/dev/todos`, { method: 'POST', headers: { 'X-Catbox': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'm', from: 'm', action: 'add', text: '记号' }) });
+    assert.equal(put.status, 200, '记号没加上');
     await until(() => marked, '记号事件');
     assert.deepEqual(seen, [], `只读接口发了事件：${seen.join('、')}`);
   } finally {

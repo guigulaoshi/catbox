@@ -23,6 +23,7 @@ async function copyText(btn, text) {
   } catch { /* 剪贴板不可用时用户可直接选中复制 */ }
 }
 
+const WIPE = '退出的设备上存着的对话，要等它再连上一次才清得掉';
 let busy = false, told = [];   // told：刚重置完说的几句
 export const drawWebAccess = queued(drawWebAccessOnce);
 async function drawWebAccessOnce() {
@@ -40,7 +41,7 @@ async function drawWebAccessOnce() {
     told = [];
     try {
       const r = await post('/api/devices/web', patch);
-      if (r.out != null) told = [r.out ? `已重置，${r.out} 台用密码登录的设备退出了` : '已重置，没有别的设备是用密码登录的', ...(r.unsure ? [`还有 ${r.unsure} 台是以前连的，分不清是不是用密码登录的，没有动`, '不认得的，到「设备」里移除'] : [])];
+      if (r.out != null) told = [...(r.out ? [`已重置，${r.out} 台用密码登录的设备退出了`, WIPE] : ['已重置，没有别的设备是用密码登录的']), ...(r.unsure ? [`还有 ${r.unsure} 台是以前连的，分不清是不是用密码登录的，没有动`, '不认得的，到「设备」里移除'] : [])];
     } catch (e) {
       alert(T(e.message || '没连上，稍后再试'));
     } finally {
@@ -111,7 +112,7 @@ async function drawWebAccessOnce() {
   const pwCode = el('code', 'web-code web-pw', info.password); pwCode.translate = false;
   pwCol.append(pwCode);
   const notes = el('div', 'web-notes');
-  for (const line of told.length ? told : ['重置后，用密码登录的设备都会退出，要重新输新密码']) notes.append(el('div', 'web-note', line));
+  for (const line of told.length ? told : ['重置后，用密码登录的设备都会退出，要重新输新密码', WIPE]) notes.append(el('div', 'web-note', line));
   const pwActs = el('div', 'int-acts');
   const cpPw = el('button', 'int-btn', '复制'); cpPw.type = 'button';
   cpPw.onclick = () => copyText(cpPw, info.password);

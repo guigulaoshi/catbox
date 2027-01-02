@@ -88,7 +88,7 @@ try {
   const skipCopy = src => !/(?:^|[\\/])(?:\.git|node_modules|\.local)(?:$|[\\/])/.test(path.relative(catboxDir, src)) && !/(?:^|[\\/])(?:\.git|node_modules|\.local)(?:$|[\\/])/.test(path.relative(cupcatDir, src));
   cpSync(path.join(catboxDir, 'platform'), path.join(root, 'platform'), { recursive: true, filter: skipCopy });
   mkdirSync(path.join(root, 'templates'), { recursive: true });
-  for (const t of ['media', 'vibecut', 'live']) {
+  for (const t of ['media', 'vibecut', 'live', 'series']) {
     const from = path.join(cupcatDir, 'templates', t);
     if (existsSync(from)) cpSync(from, path.join(root, 'templates', t), { recursive: true, filter: skipCopy });
   }

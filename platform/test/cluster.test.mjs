@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createCluster } from '../core/cluster.mjs';
+import { createCluster, shortCmd } from '../core/cluster.mjs';
 import { createFiles } from '../core/files.mjs';
 import { waitingOf } from '../core/waiting.mjs';
 
@@ -355,4 +355,8 @@ test('背景任务：派它的对话进程还活着时，子 Agent 只看记录�
     assert.deepEqual(nodes.filter(n => n.kind === 'agent').map(n => n.id), ['squiet']);
     assert.deepEqual(waitingOf(nodes, 'a').map(x => x.task), ['跑一整套长测试'], '左栏照样算后台忙');
   } finally { await rm(top, { recursive: true, force: true }); }
+});
+
+test('给人看的后台命令：ps 写成 \\012 的换行还原成空格，路径照样只留文件名', () => {
+  assert.equal(shortCmd('cd /tmp/a\\012P=demo.otio\\012node /x/y/run.mjs'), 'cd a P=demo.otio node run.mjs');
 });

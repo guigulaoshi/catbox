@@ -41,6 +41,9 @@ export async function busySessions({ home, port, self = '', tries = 3, waitMs = 
   return busy;
 }
 
+// 停对话服务之前，请主服务把各对话在后台等什么当场记一次：平时隔 30 秒才记，刚做完的会被当成没做完、重启后又叫对话去查。没在跑、旧版没有这个接口都不拦
+export const keepWaits = ({ port, waitMs = 5000 }) => fetch(`http://127.0.0.1:${port}/api/chat/waiting/keep`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: '{}', signal: AbortSignal.timeout(waitMs) }).then(r => r.ok, () => false);
+
 // 代码比在跑的服务新没有：只看服务会加载的文件（restart-scope.mjs）
 export function stale({ plat, home }) {
   const newest = Math.max(0, ...serverFiles(plat).map(f => { try { return statSync(f).mtimeMs; } catch { return 0; } }));

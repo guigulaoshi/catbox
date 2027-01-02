@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { createInventory } from '../core/inventory.mjs';
 import { codeStamp, codeStampAsync, createDev, parseTestOutput, recordE2eRun, TEST_TIERS } from '../core/dev.mjs';
 import { until } from './_until.mjs';
+import { fakeUser } from './_userdirs.mjs';
 
 const platRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -238,6 +239,30 @@ test('客户端错误报告（core/dev.mjs）：按项目写入统一日志并�
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+test('开发日志：界面报错按 uid 存，在那段对话和它上级的日志页里看得到，别的对话里没有；已经删掉的对话晚到的报错记进猫窝', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-uilogs-')), home = path.join(top, 'runtime');
+  const nodes = [['jia', 1], ['jia.xiao', 2], ['yi', 3]].map(([id, n]) => ({ id, name: id, dir: path.join(top, id), uid: `00000000-0000-4000-8000-00000000000${n}` }));
+  const dev = createDev({ home, selfDir: platRoot, tree: { nodes: async () => nodes, find: async id => nodes.find(n => n.id === id) || null, uidFor: async id => nodes.find(n => n.id === id)?.uid || '' }, todoFile: path.join(top, 'self.json') });
+  const call = async (method, p, j) => { let got; await dev.handle({ req: { method }, res: {}, url: new URL(`http://127.0.0.1/api/dev/logs${p}`), body: async () => j, send: (_s, v) => { got = v; } }); return got; };
+  try {
+    await call('POST', '/report', { id: 'jia.xiao', source: '页面脚本', message: 'TypeError: bad state' });
+    await call('POST', '/report', { id: 'mei', source: '页面脚本', message: 'TypeError: late one' });
+    const has = async (id, re) => (await call('GET', `?id=${id}`)).items.some(x => re.test(x.message));
+    assert.deepEqual([await has('jia.xiao', /bad state/), await has('jia', /bad state/), await has('yi', /bad state/)], [true, true, false]);
+    assert.deepEqual((await readdir(path.join(home, 'logs'))).sort(), [`${nodes[1].uid}.ui.log`, 'catbox.ui.log'].sort());
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+test('开发日志：Node 那句「(Use `node --trace-warnings ...`」是提醒怎么查，不列成警告；真的警告照列', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-logs-')), home = path.join(top, 'runtime');
+  try {
+    await mkdir(path.join(home, 'logs'), { recursive: true });
+    await writeFile(path.join(home, 'logs', 'main.err.log'), ['(node:18012) ExperimentalWarning: SQLite is an experimental feature and might change at any time', '(Use `node --trace-warnings ...` to show where the warning was created)', '(Use `CatBox --trace-deprecation ...` to show where the warning was created)', '2026-01-01T00:00:00Z WARN 盘快满了'].join('\n'));
+    const dev = createDev({ home, selfDir: platRoot, tree: { nodes: async () => [] } });
+    let got;
+    await dev.handle({ req: { method: 'GET' }, res: {}, url: new URL('http://127.0.0.1/api/dev/logs?id=catbox'), send: (_s, v) => { got = v; } });
+    assert.deepEqual(got.items.filter(i => i.file === 'main.err.log').map(i => [i.level, i.message]), [['warn', '2026-01-01T00:00:00Z WARN 盘快满了']]);
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
 test('开发日志：「2026/01/02 - 03:04:05」这种斜杠写法的时间也认得出', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-logs-'));
   const prevHome = process.env.CATBOX_HOME, prevAppData = process.env.CATBOX_APP_DATA;
@@ -262,8 +287,8 @@ test('开发日志：「2026/01/02 - 03:04:05」这种斜杠写法的时间也�
 test('开发日志：对话编号拼不出 ../ 去读外壳数据目录以外的 app.log；外壳日志按系统找目录', async () => {
   const { shellDataDir } = await import('../lib/os.mjs');
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-logs-'));
-  const was = process.env.HOME, prevHome = process.env.CATBOX_HOME, prevAppData = process.env.CATBOX_APP_DATA;
-  process.env.HOME = top;
+  const back = fakeUser(top), prevHome = process.env.CATBOX_HOME, prevAppData = process.env.CATBOX_APP_DATA, prevIso = process.env.CATBOX_ISOLATED;
+  delete process.env.CATBOX_ISOLATED;
   delete process.env.CATBOX_HOME;
   delete process.env.CATBOX_APP_DATA;
   try {
@@ -288,13 +313,22 @@ test('开发日志：对话编号拼不出 ../ 去读外壳数据目录以外的
     process.env.CATBOX_HOME = path.join(top, 'runtime');
     delete process.env.CATBOX_APP_DATA;
     assert.doesNotMatch(await get('catbox'), /外壳自己的错/, '隔离 CATBOX_HOME 不串读宿主机外壳日志');
+    // 数据目录就是它自己仓库的 runtime、只标了 CATBOX_ISOLATED 的那套也不读
+    const other = createDev({ home: path.join(top, 'copy', 'runtime'), selfDir: path.join(top, 'copy', 'platform'), tree: { nodes: async () => [] } });
+    const otherLogs = async () => { let got; await other.handle({ req: { method: 'GET' }, res: {}, url: new URL('http://127.0.0.1/api/dev/logs?id=catbox'), send: (_s, v) => { got = v; } }); return got.items.map(i => i.message).join('\n'); };
+    process.env.CATBOX_HOME = path.join(top, 'copy', 'runtime');
+    assert.match(await otherLogs(), /外壳自己的错/, '没标隔离的照读');
+    process.env.CATBOX_ISOLATED = '1';
+    assert.doesNotMatch(await otherLogs(), /外壳自己的错/, '标了隔离的不读');
+    process.env.CATBOX_HOME = path.join(top, 'runtime');
     const customApp = path.join(top, 'custom-app');
     await mkdir(customApp, { recursive: true });
     await writeFile(path.join(customApp, 'app.log'), '2026-01-01T00:00:00Z ERROR 隔离外壳日志\n');
     process.env.CATBOX_APP_DATA = customApp;
     assert.match(await get('catbox'), /隔离外壳日志/, '显式 CATBOX_APP_DATA 时读取对应外壳日志');
   } finally {
-    if (was === undefined) delete process.env.HOME; else process.env.HOME = was;
+    back();
+    if (prevIso === undefined) delete process.env.CATBOX_ISOLATED; else process.env.CATBOX_ISOLATED = prevIso;
     if (prevHome === undefined) delete process.env.CATBOX_HOME; else process.env.CATBOX_HOME = prevHome;
     if (prevAppData === undefined) delete process.env.CATBOX_APP_DATA; else process.env.CATBOX_APP_DATA = prevAppData;
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -596,6 +630,9 @@ test('待办文件写坏了：再记、再勾都停下说清楚，不拿新的�
     await assert.rejects(dev.mutateTodo({ id: 'demo', action: 'remove', itemId: 't_1' }), /待办文件坏了/);
     assert.equal(await readFile(file, 'utf8'), bad, '坏文件原样留着');
     assert.ok(await stat(img).then(() => true, () => false), '图还在');
+    // 开头带 BOM（Windows 上有的编辑器存成这样）不算坏
+    await writeFile(file, `\uFEFF${bad.replace('},]', '}]')}`);
+    assert.deepEqual((await dev.readScopeTodos('demo')).map(x => x.text), ['原来的事']);
     // 修好了照常；没有文件的照常从空的开始
     await writeFile(file, bad.replace('},]', '}]'));
     assert.deepEqual((await dev.mutateTodo({ id: 'demo', action: 'add', text: '新的事' })).map(x => x.text), ['新的事', '原来的事']);

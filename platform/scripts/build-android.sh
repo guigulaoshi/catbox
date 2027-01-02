@@ -20,7 +20,11 @@ run="${CATBOX_HOME:-$default_home}"; mkdir -p "$run"
 
 mode="${1:-}"
 # 写错的参数停下：走默认分支会打包并装到真手机上
-case "$mode" in ''|--force|--apk-only|--staging|--staging-off) ;; *) echo "用法：build-android.sh [--apk-only <路径> | --staging <设备号> | --staging-off <设备号>] [--force]" >&2; exit 2 ;; esac
+# 后面跟的也查：「--force --staging …」漏看了也会装成正式包
+bad="$mode"; rest=()
+case "$mode" in ''|--force) bad="" rest=("${@:2}") ;; --apk-only|--staging|--staging-off) bad="" rest=("${@:3}"); [[ "${2:-}" != -* ]] || bad="$2" ;; esac
+for arg in "${rest[@]}"; do [[ "$arg" == --force ]] || bad="$arg"; done
+[[ -z "$bad" ]] || { echo "不认识的参数「$bad」，什么都没做" >&2; echo "用法：build-android.sh [--apk-only <路径> | --staging <设备号> | --staging-off <设备号>] [--force]" >&2; exit 2; }
 force_build=0
 for arg in "$@"; do [[ "$arg" == "--force" ]] && force_build=1; done
 # 「猫窝测试」：包名另起一个，跟正式 App 并排装，各有各的数据和通知

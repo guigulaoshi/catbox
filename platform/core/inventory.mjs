@@ -210,7 +210,7 @@ export function createInventory({ home, tree, codeDir = '', toolsDir = h('CatBox
     if (running) return running;
     running = (async () => {
       const nodes = await tree.nodes(), tops = nodes.filter(n => !n.parent && !n.missing);
-      const own = await platform(), more = await projects(nodes);
+      const [own, more] = await Promise.all([platform(), projects(nodes)]);   // 两边互不相干，一起数：平台那边要问 Homebrew、翻缓存，磁盘忙时很久
       const realOf = p => realpath(p).catch(() => p);
       // 共享空间的工具、模型、命令行和缓存一律归「平台」算，不划给单个项目；项目报上来的条目如果落进共享空间（或软链指向共享空间），从项目里拿掉，平台还没列到的补进平台
       const mine = [...own.tools, ...own.storage];

@@ -1,5 +1,5 @@
 // 测试四类里某一次的详情（测试页面点柱子在外壳弹窗里打开）：总的结果，没过的用例，各步，审核、模拟找到的问题（自己修了的、待议的）
-import { isManualTier, issuesFoundLabel } from './summary.js';
+import { isManualTier, issuesFoundLabel, tierResultLabel } from './summary.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -34,7 +34,7 @@ function draw(r) {
   if (r.running) sum.append(el('span', 'tag', T('正在跑')));
   if (automaticRelease) sum.append(el('span', 'tag', T('自动验收')));
   if (manual) sum.append(el('span', 'tag', T(issuesFoundLabel(Array.isArray(r.bugs) ? r.bugs.length : null))));
-  else if (!r.running) sum.append(el('span', `tag ${r.ok ? 'ok' : 'bad'}`, r.ok ? `${r.pass} ${T('通过')}` : `${r.fail} ${T('失败')}`));
+  else if (!r.running) sum.append(el('span', `tag ${r.ok ? 'ok' : 'bad'}`, T(tierResultLabel(r.tier?.id, r))));
   if (!manual && r.skipped) sum.append(el('span', 'mute', `${r.skipped} ${T('跳过')}`));
   if (r.partial) sum.append(el('span', 'tag', T('只跑了一部分')));
   if (r.stamp) { const s = el('span', 'mute mono', r.stamp); s.translate = false; sum.append(s); }

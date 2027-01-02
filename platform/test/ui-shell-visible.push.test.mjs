@@ -42,3 +42,28 @@ test('系统切到深色：告诉安卓壳换状态栏', ui, async () => {
     assert.deepEqual(await until(async () => { const c = await calls(); return c.length && c; }, '切深色时再说一次'), ['system']);
   } finally { await ctx.close(); await b.close(); }
 });
+
+test('安卓壳：打开时把深浅色和语言告诉它记着；没问到选的是哪种就不说，不盖掉它记着的', ui, async () => {
+  const b = await shellBox([{ id: 'aa', name: '甲' }]);
+  const open = async fail => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'light' });
+    await ctx.addInitScript(() => { if (window.top !== window) return; window.__calls = []; window.CatboxAndroid = { capabilities: () => JSON.stringify({ version: 2, keyed: true, methods: ['ui.setTheme'] }), callSync: (m, p) => { window.__calls.push([m, p]); return '{"ok":true,"data":true}'; }, call: () => {} }; });
+    const page = await ctx.newPage(); let asked = 0;
+    await page.route('**/api/theme', async r => { if (fail) await r.abort(); else await r.fulfill({ json: { mode: 'dark', lang: 'zh' } }); asked++; });
+    await page.goto(`${b.base}/?lang=zh`);
+    await until(() => asked, '问过深浅色');
+    return { ctx, page, calls: () => page.evaluate(() => window.__calls.filter(x => x[0] === 'ui.setTheme').map(x => JSON.parse(x[1]))) };
+  };
+  try {
+    const good = await open(false);
+    assert.deepEqual(await until(async () => { const c = await good.calls(); return c.length && c[0]; }, '说过一次'), { mode: 'dark', lang: 'zh' });
+    await good.ctx.close();
+    const bad = await open(true);
+    await bad.page.waitForSelector('.node[data-id="aa"]', { state: 'attached', timeout: 10000 });
+    await bad.page.emulateMedia({ colorScheme: 'dark' });
+    await bad.page.waitForFunction(() => matchMedia('(prefers-color-scheme: dark)').matches);
+    await bad.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.deepEqual(await bad.calls(), []);
+    await bad.ctx.close();
+  } finally { await b.close(); }
+});

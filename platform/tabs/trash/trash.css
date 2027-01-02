@@ -28,4 +28,4 @@ button[aria-busy="true"] { opacity: .78; cursor: progress; }
 .item.gone .what b { color: var(--mute); }
 .what small.from { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
 .what small.busy { color: var(--ink); }
-.what small.err { margin: 0; white-space: normal; }
+.what small.err { margin: 0; color: var(--bad); white-space: normal; }

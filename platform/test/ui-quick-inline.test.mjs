@@ -93,6 +93,11 @@ test('只有一题：先选中再发；自己写的也行；在跑时不能点�
   try {
     await page.waitForSelector('.qopt.was');
     assert.match(await page.locator('.qopt.was').innerText(), /只改接口/); assert.equal(await page.locator('.qopt.was').getAttribute('data-n'), '2', '编号还在');
+    // 选完的那行不是列表项也占一个号：后面那项还是 3；没选的几项照普通列表缩进，数字不顶出屏幕
+    const nums = await (await t.ctx.newCDPSession(page)).send('Accessibility.getFullAXTree').then(r => r.nodes.filter(n => n.role?.value === 'ListMarker').map(n => n.name?.value.trim()));
+    assert.deepEqual(nums.slice(0, 2), ['1.', '3.']);
+    const at = await page.locator('.qopt.was').evaluate(was => { const ol = was.parentElement, x = e => Math.round(e.getBoundingClientRect().left); return { item: x(ol.firstElementChild) - x(ol), was: x(was) - x(ol) }; });
+    assert.ok(at.item >= 15, `没选的缩进 ${at.item}`); assert.equal(at.was, 0);
     assert.equal(await page.locator('.qradio').count(), 0, '还在跑，不能点');
     t.push({ op: 'phase', phase: 'done', now: Date.now() });
     await page.waitForSelector('.qradio');
@@ -132,4 +137,18 @@ test('对话页和选模型弹窗的样式不重名', async () => {
   const mine = await names('chat.css'), picker = await names('model-picker.css');
   assert.ok(mine.size > 20 && picker.has('qdot'));
   assert.deepEqual([...picker].filter(n => mine.has(n)), []);
+});
+
+for (const [lang, width, phone] of [['zh', 1000, false], ['en', 390, true]]) test(`没有问号的邀约：底下只有一个「没问题，继续」，点了就发（${lang}，${width}px）`, { skip: SKIP }, async () => {
+  const t = await open({ items: [{ k: 'ai', text: '第二版做好了。\n\n没问题的话跟我说一声，我接着做封面。', at: 1 }], lang, width, phone }), { page, sent } = t;
+  try {
+    const chips = page.locator('.qreplies .qchip'); await chips.first().waitFor();
+    assert.deepEqual(await chips.evaluateAll(l => l.map(b => b.textContent.trim())), ['没问题，继续']);
+    assert.equal(await chips.first().evaluate(b => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && b.scrollWidth <= b.clientWidth + 1; }), true);
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/one-${lang}.png` });
+    await chips.first().click();
+    await page.waitForFunction(() => !document.querySelector('.qreplies'));
+    for (const end = Date.now() + 8000; !sent.length && Date.now() < end;) await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.deepEqual(sent, ['没问题，继续']);
+  } finally { await t.close(); }
 });

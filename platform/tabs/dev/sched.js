@@ -1,5 +1,7 @@
-// 「系统 › 任务」页的定时任务：这段对话和下面各级对话的（猫窝看全部），哪段对话的写成那一行标题前的小标签，从最上层写起；立即运行、暂停 / 恢复、去对话、看记录、删除。数据见 core/schedules.mjs
+// 「系统 › 任务」页的定时任务：这段对话和下面各级对话的（猫窝看全部），哪段对话的写成那一行标题前的小标签，从最上层写起；立即运行、暂停 / 恢复、去对话、看记录、删除；周期的点栏目抬头或任务名看最近几次（sched-runs.js）。数据见 core/schedules.mjs
 // 删除一点就删，原处留一窄行「已删除 xxx · 撤销」；只记在这一页里，不管它的话下次打开就没了
+import { openRuns } from './sched-runs.js';
+import { byOrder, onceAt, onceOrder } from './sched-order.js';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const errOf = (r, j, fb = '没成功') => (window.catboxErr ? window.catboxErr(r.status, j?.error, j?.error ? '没成功，稍后再试' : fb) : (j?.error || fb));
 const post = async (u, data) => { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(data) }).catch(e => { throw e instanceof TypeError ? new Error('没连上，稍后再试') : e; }); const j = await r.json().catch(() => ({})); if (!r.ok || j?.error) throw new Error(errOf(r, j, '没成功')); return j; };
@@ -8,7 +10,9 @@ const T = s => (window.catboxT ? window.catboxT(s) : s);
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const pad2 = n => String(n).padStart(2, '0');
 export function whenText(w, now = Date.now()) {
-  if (String(w || '').trim().toLowerCase() === 'nightly') return '每晚 03:00（顺序）';
+  if (String(w || '').trim().toLowerCase() === 'nightly') return '每晚 12 点（顺序）';
+  if (String(w || '').trim().toLowerCase() === 'monthly') return '每月 1 日零点（顺序）';
+  if (String(w || '').trim().toLowerCase() === 'weekly') return '每周五晚 12 点（顺序）';
   if (String(w || '').trim().toLowerCase() === 'thrice-daily') return '每天 05:00、11:00、16:00（顺序）';
   let m;
   if ((m = w.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/))) {
@@ -43,26 +47,37 @@ export function untilText(until, now = Date.now()) {
   if (!m) return '';
   return +m[1] === new Date(now).getFullYear() ? `到${+m[2]}月${+m[3]}日为止` : `到${+m[1]}年${+m[2]}月${+m[3]}日为止`;
 }
-// 列在哪一栏：once 一次性提醒（最上面），hourly 每小时（或更密），thrice 每日三次（共用触发点的，和自己写了三个钟点的），nightly 每晚（别的每天跑的都在这），monthly 每月定时，other 别的（每周、工作日等）
+// 列在哪一栏：once 一次性提醒（最上面），hourly 每小时（或更密），thrice 每日三次（共用触发点的，和自己写了三个钟点的），nightly 每晚（别的每天跑的都在这），weekly 每周（共用触发点的，和自己写了周几的），monthly 每月（共用触发点的，和自己写了几号的），other 别的（工作日、周末等）
 export function kindOf(w) {
   const s = String(w || '').trim();
   if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(s)) return 'once';
   if (s.toLowerCase() === 'nightly') return 'nightly';
+  if (s.toLowerCase() === 'weekly' || /^\S+ \S+ \* \* [0-7]$/.test(s)) return 'weekly';
   if (s.toLowerCase() === 'thrice-daily' || /^\d+ \d+,\d+,\d+ \* \* \*$/.test(s)) return 'thrice';
   if (/^\S+ \* \* \* \*$/.test(s)) return 'hourly';
   if (/^\S+ \S+ \* \* \*$/.test(s)) return 'nightly';
-  if (/^\S+ \S+ (?:[1-9]|[12]\d|3[01])(?:,(?:[1-9]|[12]\d|3[01]))* \* \*$/.test(s)) return 'monthly';
+  if (s.toLowerCase() === 'monthly' || /^\S+ \S+ (?:[1-9]|[12]\d|3[01])(?:,(?:[1-9]|[12]\d|3[01]))* \* \*$/.test(s)) return 'monthly';
   return 'other';
 }
+// 共用触发点、排着队一件件跑的：能拖着改先后
+export const queued = w => ['monthly', 'weekly', 'nightly', 'thrice-daily'].includes(String(w || '').trim().toLowerCase());
+// 一栏里怎么排：排队的在前、照跑的先后，自己写了钟点的在后、照原来的
+export const inOrder = tasks => [...tasks.filter(t => queued(t.when)).sort(byOrder), ...tasks.filter(t => !queued(t.when))];
+// 一次性提醒：默认谁先到谁在上面，拖过的照拖的；已经过了的（跑完、错过的）放最后
+const over = (t, now = Date.now()) => onceAt(t.when) <= now && !t.running && !t.next;
+export const byTime = (tasks, now = Date.now()) => [...onceOrder(tasks.filter(t => !over(t, now))), ...tasks.filter(t => over(t, now)).sort((a, b) => onceAt(a.when) - onceAt(b.when))];
+// 能拖的：排队跑的，和还没到的一次性提醒
+const movable = t => !t.gone && t.ok !== false && (queued(t.when) || (kindOf(t.when) === 'once' && !over(t)));
 const icon = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const ICONS = {
   once: icon('M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0'),
   thrice: icon('M4 7h9M4 12h9M4 17h9M18 7h2M18 12h2M18 17h2'),
   nightly: icon('M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z'),
   hourly: icon('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4.5V12l3 2'),
+  weekly: icon('M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm0 4h16M8 2v4M16 2v4M8 15h8'),
   monthly: icon('M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm0 4h16M8 2v4M16 2v4'),
 };
-const KINDS = [['once', '一次性提醒'], ['hourly', '每小时'], ['thrice', '每日三次'], ['nightly', '每晚'], ['monthly', '每月'], ['other', '其他时间']];
+const KINDS = [['once', '一次性提醒'], ['hourly', '每小时'], ['thrice', '每日三次'], ['nightly', '每晚'], ['weekly', '每周'], ['monthly', '每月'], ['other', '其他时间']];
 export function atText(t, now = Date.now()) {
   const d = new Date(t), ref = new Date(now);
   const day = new Date(d).setHours(0, 0, 0, 0), today = new Date(ref).setHours(0, 0, 0, 0), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
@@ -91,6 +106,8 @@ export function summarizeSched(rawTasks, goneEntries = [], { id = '', hides = ()
   return { visible, tasks, obsoleteGoneKeys };
 }
 const BUILT_IN = new Set(['hourly-snapshot', 'daily-snapshot-prune', 'monthly-restore-drill']);   // core/backup-target.mjs 的 SNAPSHOT_TASKS
+const builtIn = t => BUILT_IN.has(t.id) && t.owner === 'catbox';   // 平台自己建的那几条，名字跟界面语言走
+const nameOf = t => (builtIn(t) ? T(t.name) : t.name);
 const go = id => { try { window.parent.postMessage({ catbox: 'go', id }, '*'); } catch { /* 单独打开时不跳 */ } };
 
 // 往 host 里画定时一节；返回 redraw（数据事件来了调它）
@@ -109,10 +126,11 @@ export function mountSched(host, id, hides = () => false) {
   const shut = () => { if (!menuOf) return; menuOf = ''; void draw(); };
   document.addEventListener('click', e => { if (!e.target.closest?.('.schedmenu')) shut(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') shut(); });
-  let names = new Map(), oops = '', stale = false;
+  let names = new Map(), oops = '', stale = false, focusGripKey = '';
   // 重画排队：正在画的时候又要画（点了按钮、服务那边说变了），等这一遍画完再画一遍，不同时画两遍叠出两份
-  let drawing = null, again = false;
+  let drawing = null, again = false, dragging = false;
   function draw() {
+    if (dragging) return Promise.resolve();   // 手里正拖着：松手会再画
     if (drawing) { again = true; return drawing; }
     drawing = (async () => { do { again = false; await drawOnce(); } while (again); })().finally(() => { drawing = null; });
     return drawing;
@@ -129,6 +147,9 @@ export function mountSched(host, id, hides = () => false) {
     }
     const summary = j ? summarizeSched(j.tasks, gone, { id, hides }) : null;
     if (summary) for (const key of summary.obsoleteGoneKeys) gone.delete(key);
+    if (dragging) return;
+    const keepGrip = focusGripKey || (document.activeElement?.classList?.contains('schedgrip') ? document.activeElement.closest('.sched[data-key]')?.dataset.key : '');
+    focusGripKey = '';
     host.textContent = '';
     // 已有「一次性提醒」「每日三次」「每晚」「每月」等分栏抬头，不再额外叠一层「定时」总抬头
     // 没做成的（比如配对的设备不能写命令）在这一节顶上说一句，不弹系统框
@@ -147,13 +168,19 @@ export function mountSched(host, id, hides = () => false) {
     host.append(cols);
     if (soon > 0 && visible.some(t => t.running && !t.prompt)) { soon--; clearTimeout(soonTimer); soonTimer = setTimeout(() => { if (host.isConnected) void draw(); }, 1000); }
     for (const [kind, title] of KINDS) {
-      const mine = tasks.filter(t => kindOf(t.when) === kind), n = mine.filter(t => !t.gone).length;
+      const mine = (kind === 'once' ? byTime : inOrder)(tasks.filter(t => kindOf(t.when) === kind)), line = mine.filter(movable).length > 1, n = mine.filter(t => !t.gone).length;
       if (!mine.length) continue;
       const col = el('section', 'schedcol'); col.dataset.kind = kind;
-      const top = el('h3', 'schedkind'); if (ICONS[kind]) top.innerHTML = ICONS[kind]; top.append(el('span', '', title), ...(n ? [el('small', '', String(n))] : []));
+      const top = el('h3', 'schedkind'), live = mine.filter(t => !t.gone);
+      // 周期的那几栏：点抬头看这一栏最近几轮各跑得怎样、用了多久
+      const face = kind !== 'once' && live.length ? el('button', 'schedface') : top;
+      if (ICONS[kind]) face.innerHTML = ICONS[kind];
+      face.append(el('span', '', title), ...(n ? [el('small', '', String(n))] : []));
+      if (face !== top) { face.type = 'button'; face.setAttribute('aria-haspopup', 'dialog'); face.append(el('em', '', '执行情况')); face.onclick = () => openRuns(face, { id, kind, title, tasks: live, nameOf }); top.append(face); }
       col.append(top); cols.append(col);
-      for (const t of mine) (t.gone ? tomb : row)(t, col, visible);
+      for (const t of mine) (t.gone ? tomb : row)(t, col, visible, line && movable(t));
     }
+    if (keepGrip) [...host.querySelectorAll('.sched[data-key]')].find(x => x.dataset.key === keepGrip)?.querySelector('.schedgrip')?.focus();
   }
   // 哪段对话的：标题前的小标签，写全层级；就是正看着的这段的不写
   function ownerTag(t) {
@@ -181,12 +208,69 @@ export function mountSched(host, id, hides = () => false) {
     r.append(el('span', '', '已删除'), ...ownerTag(t), nm, back);
     box.append(r);
   }
-  function row(t, box, all = []) {
+  // 拖：按住行首的把手，越过别的行一半就换过去，松手才存；键盘停在把手上按上下键也行。没存上的照原来的重画
+  async function saveOrder(box, when, keys, keepKey = '') {
+    oops = '';
+    box.dataset.saving = '1';
+    if (keepKey) focusGripKey = keepKey;
+    try { await post('/api/schedules/order', { when: String(when).trim().toLowerCase(), keys }); }
+    catch (err) { oops = T(err.message); }
+    if (keepKey) focusGripKey = keepKey;
+    await draw();
+  }
+  const lineOf = box => [...box.querySelectorAll(':scope > .sched[data-key]')];
+  function dragStart(e, r, box, when, grip) {
+    if (e.button || box.dataset.saving) return;
+    e.preventDefault();
+    const keys = () => lineOf(box).map(x => x.dataset.key), was = keys().join('\n');
+    let y = e.clientY;
+    dragging = true; grip.setPointerCapture(e.pointerId); r.classList.add('drag');
+    const step = ev => {
+      if (ev.clientY > innerHeight - 40) scrollBy(0, 10); else if (ev.clientY < 40) scrollBy(0, -10);
+      const rows = lineOf(box), i = rows.indexOf(r), up = ev.clientY < y, near = rows[up ? i - 1 : i + 1];
+      if (near) {
+        const b = near.getBoundingClientRect(), mid = b.top + b.height / 2;
+        if (up ? ev.clientY < mid : ev.clientY > mid) { near[up ? 'before' : 'after'](r); grip.setPointerCapture(ev.pointerId); }   // 换位置时节点动过，抓着的会松
+      }
+      y = ev.clientY;
+    };
+    const end = ev => {
+      for (const [k, f] of [['pointermove', step], ['pointerup', end], ['pointercancel', end]]) grip.removeEventListener(k, f);
+      r.classList.remove('drag'); dragging = false;
+      const now = keys();
+      if (ev.type === 'pointerup' && now.join('\n') !== was) void saveOrder(box, when, now); else void draw();
+    };
+    for (const [k, f] of [['pointermove', step], ['pointerup', end], ['pointercancel', end]]) grip.addEventListener(k, f);
+  }
+  function gripOf(t, r, box) {
+    const g = el('button', 'schedgrip', '⠿'), key = `${t.owner}/${t.id}`;
+    g.type = 'button'; g.title = '拖动改先后'; g.setAttribute('aria-label', `${T('拖动改先后')}：${nameOf(t)}`);
+    const group = kindOf(t.when) === 'once' ? 'once' : t.when;
+    r.dataset.key = key;
+    g.onpointerdown = e => dragStart(e, r, box, group, g);
+    g.onkeydown = async e => {
+      if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || box.dataset.saving) return;
+      e.preventDefault();
+      const rows = lineOf(box), near = rows[rows.indexOf(r) + (e.key === 'ArrowUp' ? -1 : 1)];
+      if (!near) return;
+      near[e.key === 'ArrowUp' ? 'before' : 'after'](r);
+      g.focus();
+      await saveOrder(box, group, lineOf(box).map(x => x.dataset.key), key);
+    };
+    return g;
+  }
+  function row(t, box, all = [], canDrag = false) {
     const key = `${t.owner}/${t.id}`;
     const r = el('div', 'sched');
     r.dataset.state = t.running ? 'run' : t.off ? 'off' : t.last && !t.last.ok ? 'bad' : 'on';
     const what = el('div', 'what'), b = el('b', '', t.name), meta = el('small');
-    b.translate = BUILT_IN.has(t.id) && t.owner === 'catbox';   // 平台自己建的那几条，名字跟界面语言走
+    b.translate = builtIn(t);
+    // 周期的：点名字看这一条最近几次
+    if (kindOf(t.when) !== 'once') {
+      b.tabIndex = 0; b.setAttribute('role', 'button'); b.setAttribute('aria-haspopup', 'dialog');
+      b.onclick = () => openRuns(b, { id, kind: 'one', title: nameOf(t), tasks: [t], nameOf });
+      b.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); b.click(); } };
+    }
     const bits = [t.ok ? whenText(t.when) : '时间写得不对', untilText(t.until), t.off ? '暂停了' : '', t.running ? `${t.prompt ? '正在对话里做' : '正在跑'}（${atText(t.runAt)} 开始）` : t.queued ? '排队中' : t.next ? `下次 ${atText(t.next)}` : !t.off ? '不再跑了' : '', t.last && !t.running ? `上次 ${atText(t.last.at)}` : ''];
     for (const x of bits.filter(Boolean)) meta.append(el('span', '', x));
     what.append(...ownerTag(t), b, meta);
@@ -231,7 +315,7 @@ export function mountSched(host, id, hides = () => false) {
     }, 'bad', '删除中…');
     acts.append(toggle, menu);
     if (!menu.hidden) requestAnimationFrame(() => { if (menu.getBoundingClientRect().bottom > innerHeight - 8) menu.classList.add('up'); });
-    r.append(el('span', 'lamp'), what, acts);
+    r.append(...(canDrag ? [gripOf(t, r, box)] : []), el('span', 'lamp'), what, acts);
     if (t.prompt) logs.delete(key);
     if (!t.prompt && logs.has(key)) {
       const wrap = el('div', 'schedlog'), pre = el('pre', 'schedpre'); pre.translate = false;

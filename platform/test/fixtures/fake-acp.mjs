@@ -64,8 +64,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         return;
       }
       note(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '正在思考…' } });
-      note(sid, { sessionUpdate: 'tool_call', title: '读文件' });
-      note(sid, { sessionUpdate: 'tool_call_update', status: 'in_progress' });
+      note(sid, { sessionUpdate: 'tool_call', toolCallId: 'r1', title: '读文件' });
+      note(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'r1', status: 'in_progress' });
       const rid = nextReq++;
       waiting.set(rid, () => {
         note(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '好的，' } });

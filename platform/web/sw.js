@@ -10,14 +10,17 @@ const WAIT_MS = 4000, API_WAIT_MS = 12000, KEEP_MS = 60000, DOUBT_MS = 1000, PAG
 // 安卓 App 一打开带 ?boot=1：有存货直接 0ms 先给人看，后台同时问电脑刷新缓存（连电脑的事在右上角和离线浮层显示，不再闪错误页或整屏连接页）
 const BOOT_WAIT_MS = 0;
 let doubt = false;
-const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/chat\/search|api\/cluster|api\/devices\/web|api\/connections\/token|api\/page|page|_catbox_local)\b/;
+const SKIP_PATH = /^\/(api\/events|term\/api\/agent\/(?:stream|snapshot)|api\/offline\/files|api\/chat\/waiting|api\/chat\/search|api\/cluster|api\/devices\/(?:web|auth-mode)|api\/connections\/token|api\/page|page|_catbox_local)\b/;
 const SKIP_PARAMS = ['_cb', 'v', 't', '_', 'boot'];
 // 对话页 HTML 静态内容与 id/tone/phone/hidden 无关，统一按 /term/chat 存一份，离线切换任何对话或深浅色都不漏缓存
-const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang', 'hidden'];
+const CHAT_PARAMS = ['id', 'tone', 'phone', 'lang', 'hidden', 'mux'];
 // 写稿页也一样：没打开过的对话，离线时也得能写
 const WRITE_PAGE = '/raw/catbox/tabs/write/index.html';
+// 这台设备被移除了（web/wipe.js 做的记号：有没有这个缓存）：记号在就不存（程序自己的文件照存），打开页面只认电脑回的，连不上给说明页；wipedAt 以前就去要的，重新连上以后才回来也不存
+const MARK = 'catbox-wiped';
+let wipedAt = 0;
 // 装好时只预存主服务上的核心外壳静态文件（并行），不碰 /term/ 以免对话服务未起时卡住 install
-const CORE_URLS = ['/', '/shell.css', '/shell.js', '/android-bridge.js', '/i18n.js', '/theme.css', '/logo.svg', '/loading.svg', '/outbox.js', '/loading.css', ...['index.html', 'write.js', 'write.css'].map(f => `/raw/catbox/tabs/write/${f}`)];
+const CORE_URLS = ['/', '/shell.css', '/shell.js', '/shell-heal.js', '/android-bridge.js', '/i18n.js', '/theme.css', '/logo-small.png', '/cat-default-small.png', '/loading.svg', '/outbox.js', '/wipe.js', '/loading.css', ...['index.html', 'write.js', 'write.css'].map(f => `/raw/catbox/tabs/write/${f}`)];
 const NOISY_MS = 5000;   // 接口：同一个地址最多 5 秒存一次，别一直写；这中间来的留着最新那份（held），到点补存、要用存货时当场补存，最后一次改动不丢
 const held = new Map();
 const PREFETCH_MS = 10 * 60e3;
@@ -67,11 +70,23 @@ async function fresh(req, u, key) {
   return kept && (theme || kept.headers.get('X-Catbox-Tag') === tag) ? kept : null;
 }
 
+// 页面和它的脚本、样式要是同一版：一次打开里页面给的是哪一版（kind 归哪个代码版本管，tag 是哪一版，old：拿的是存着的），记在那个窗口（框）名下，它来要脚本时先给同一版的。
+// 只留最近几十个窗口；这一层被系统收掉就没了，页面自己还有 web/shell-heal.js 兜着
+const builds = new Map();
+const noteBuild = (id, kind, tag, old) => { if (!id || !/^(?:shell|chat)$/.test(kind)) return; builds.delete(id); builds.set(id, { kind, tag, old }); if (builds.size > 60) builds.delete(builds.keys().next().value); };
+const tagIs = res => res?.headers.get('X-Catbox-Tag') || '';
+// 存着的页面和它的主脚本是不是一版的（有一份没记版本的认不出，当是）：不是一版的不抢先拿出来
+const MAIN = { '/': '/shell.js', '/term/chat': '/term/chat.js' };
+async function whole(u, kept) {
+  const main = MAIN[u.pathname], a = tagIs(kept), b = main && a ? tagIs(await caches.match(new URL(main, self.location.origin).href)) : '';
+  return !a || !b || a === b;
+}
+
 // 安装阶段立刻 skipWaiting，避免页面刚注册完立刻刷新时撞上 installing 态漏掉接管；激活后先 clients.claim() 接管页面，再并行预存核心外壳文件
 self.addEventListener('install', () => { self.skipWaiting(); });
 // 以前存下、现在不该存的清掉
 const dropSkipped = async () => { const c = await caches.open(CACHE); for (const k of await c.keys()) if (SKIP_PATH.test(new URL(k.url).pathname)) await c.delete(k); };
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim().then(dropSkipped).then(() => keep(CORE_URLS.map(u => new URL(u, self.location.origin).href)))));
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim().then(dropSkipped).then(async () => { if (await caches.has(MARK)) await wipe(); }).then(() => keep(CORE_URLS.map(u => new URL(u, self.location.origin).href)))));
 
 // 存的时候去掉防缓存的参数（?_cb=时间），离线时才认得出是同一页
 function keyOf(url) {
@@ -96,12 +111,26 @@ async function hint() {
   hintAt = Date.now();
   for (const c of await self.clients.matchAll()) c.postMessage({ catbox: 'net-hint' });
 }
+// 大一点的回应边下边看：还有东西过来就是连着的，每秒告诉外壳一次（大图把带宽占满时心跳排不上，别当成断了）
+let aliveAt = 0;
+async function watch(res) {
+  const size = Number(res.headers.get('Content-Length')) || 0;
+  if (!res.body || (size && size < 65536) || /text\/event-stream/.test(res.headers.get('Content-Type') || '')) return;
+  try {
+    for (const r = res.clone().body.getReader(); !(await r.read()).done;) {
+      heard();
+      if (Date.now() - aliveAt < 1000) continue;
+      aliveAt = Date.now();
+      for (const c of await self.clients.matchAll()) c.postMessage({ catbox: 'net-alive' });
+    }
+  } catch { /* 断在半路：不再报 */ }
+}
 const cacheable = res => res && res.ok && res.status === 200 && res.type === 'basic' && !res.headers.get('X-Catbox-Missing') && !/^(video|audio)\//.test(res.headers.get('Content-Type') || '') && !/text\/event-stream/.test(res.headers.get('Content-Type') || '');
 
 // 补存：页面在接管前就打开了（首页、已经开着的对话页和页面），外壳接管后把这些地址发过来；并行，单项不通不阻塞其余。
 // 在后台存，不挡着人：慢网上一个文件要十几秒，等得短了一个都存不下，下次打开还得从头等
 async function keep(urls) {
-  const cache = await caches.open(CACHE);
+  const asked = Date.now(), cache = await caches.open(CACHE);
   await Promise.allSettled(urls.map(async u => {
     const url = new URL(u, self.location.origin);
     if (url.origin !== self.location.origin || SKIP_PATH.test(url.pathname) || await isIncognito(url)) return;
@@ -112,9 +141,10 @@ async function keep(urls) {
       // 存着的就是现在这版（或本来就有、又不归版本管的静态文件，用到时自会更新）：不再下载一遍
       const kept = await cache.match(key), tag = await tagOf(url.href, false);
       if (kept && !/^\/(term\/)?api\//.test(url.pathname) && (!tag || kept.headers.get('X-Catbox-Tag') === tag)) return;
-      const from = Date.now(), res = await fetch(url.href, { credentials: 'same-origin', signal: AbortSignal.timeout(KEEP_MS) }).catch(() => null);
-      if (!cacheable(res)) return;
-      await put(cache, key, tagged(res.clone(), tag), from).catch(() => {});
+      const res = await fetch(url.href, { credentials: 'same-origin', signal: AbortSignal.timeout(KEEP_MS) }).catch(() => null);
+      if (!cacheable(res) || (asked <= wipedAt && !program(key))) return;
+      void watch(res);
+      await put(cache, key, tagged(res.clone(), tag), asked).catch(() => {});
       // 生成型页面在接管前就开着：它那一页文件夹也得跟着存，不然离线只剩个空架子
       if (/text\/html/.test(res.headers.get('Content-Type') || '')) await prefetchPage(url.href);
     } finally { keeping.delete(key); }
@@ -208,6 +238,7 @@ let line = Promise.resolve();
 function put(cache, key, res, from = Date.now()) {
   const run = line.catch(() => {}).then(async () => {
     const u = new URL(key), tree = u.pathname === '/api/tree';
+    if (!program(key) && (from <= wipedAt || await caches.has(MARK))) return false;
     if (!tree && await isIncognito(u)) return false;
     if (tree ? from < treeFrom : from <= forgot.at && ofGone(u)) return false;
     if (tree) { await forgetGone(cache, key, res.clone()); treeFrom = from; }
@@ -217,6 +248,22 @@ function put(cache, key, res, from = Date.now()) {
   line = run;
   return run;
 }
+
+// 清掉存着的（页面发来 { catbox: 'wipe' }）：排在正在写的后面，写完的一起清；手上攒着的、还在路上的都不再写。程序自己的文件不含对话，留着（跟 web/wipe.js 的 program 一样）
+const program = href => { const u = new URL(href); return !u.search && (!!codeOf(u) || u.pathname === '/theme.css' || u.href === STAMP_KEY); };
+function wipe() {
+  wipedAt = Date.now();
+  held.clear(); lastPrefetch.clear();
+  const run = line.catch(() => {}).then(async () => {
+    held.clear(); lastPut.clear();
+    lastNodes = null; swept = false; treeFrom = 0;
+    const cache = await caches.open(CACHE);
+    for (const k of await cache.keys()) if (!program(k.url)) await cache.delete(k);
+  });
+  line = run;
+  return run;
+}
+self.addEventListener('message', e => { if (e.data?.catbox === 'wipe') e.waitUntil(wipe().then(() => e.ports[0]?.postMessage(true))); });
 
 async function save(key, res, from) {
   const u = new URL(key);
@@ -245,7 +292,7 @@ async function flush(key) {
 // 生成型页面开过一次：把它那一页文件夹里的都存下
 async function prefetchPage(url) {
   const u = new URL(url);
-  if (await isIncognito(u)) return;
+  if (await caches.has(MARK) || await isIncognito(u)) return;
   if (!/^\/raw\/[^/]+\/.*\.catbox\/tabs\//.test(decodeURIComponent(u.pathname))) return;
   if (Date.now() - (lastPrefetch.get(u.pathname) || 0) < PREFETCH_MS) return;
   lastPrefetch.set(u.pathname, Date.now());
@@ -275,6 +322,22 @@ function notSaved(url) {
   return new Response(html, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+// 这台设备被移除了、又连不上电脑：说明白，不露存着的。顺手把上次没清完的接着清；连上了自己重开，就到登录页
+function removedPage() {
+  const zh = '这台设备已经从电脑上移除，存着的对话清掉了。没发出去的话和草稿还留着，连上电脑重新登录后接着发。';
+  const en = 'This device was removed on your computer, and the chats saved here were cleared. Anything unsent, drafts included, is still here. Connect to your computer and sign in again to send it.';
+  const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CatBox</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;color:var(--mute,#7b7f8c);background:var(--paper,transparent);text-align:center}p{max-width:26em;text-wrap:balance}</style><link rel="stylesheet" href="/theme.css"><p id="catbox-removed">${zh}</p><script>(() => { let l = new URLSearchParams(location.search).get('lang'); try { l ||= localStorage.getItem('catbox.lang'); } catch { /* 读不到看浏览器 */ } if ((l || navigator.language || '').slice(0, 2) !== 'zh') { document.documentElement.lang = 'en'; document.getElementById('catbox-removed').textContent = ${JSON.stringify(en)}; } })();
+import('/wipe.js').then(m => m.wipe()).then(() => { document.documentElement.dataset.wiped = '1'; }, () => {});
+${RECONNECT}</script></html>`;
+  return new Response(html, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+// 记号在时打开页面：等电脑回；没回音就问一声它在不在，在就接着等
+async function openWiped(req) {
+  const net = fetch(req).then(r => (r.status >= 500 ? null : r), () => null);
+  const slow = new Promise(r => setTimeout(r, WAIT_MS)).then(async () => (await reach() ? Promise.race([net, new Promise(r => setTimeout(() => r(null), PAGE_MAX_MS))]) : null));
+  return await Promise.race([net, slow]) || removedPage();
+}
+
 // 存着的左栏清单打上记号：外壳不拿旧清单判断哪些对话没了
 async function stale(url, res) {
   if (url.pathname !== '/api/tree') return res;
@@ -288,10 +351,16 @@ self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   // ?probe=1：外壳「重试」要真问电脑，不拿存着的
   if (req.method !== 'GET' || url.origin !== self.location.origin || url.searchParams.has('probe') || SKIP_PATH.test(url.pathname) || req.headers.has('range') || /text\/event-stream/.test(req.headers.get('accept') || '')) return;
+  const asked = Date.now();   // 页面什么时候来要的：下面真去取之前还要等几步，中间被清掉了的也算清之前要的
   e.respondWith((async () => {
-    const key = keyOf(req.url);
+    if (req.mode === 'navigate' && await caches.has(MARK)) return openWiped(req);
+    const key = keyOf(req.url), nav = req.mode === 'navigate', code = codeOf(url);
+    const open = nav ? null : builds.get(e.clientId), build = open && open.kind === code && /^(?:script|style)$/.test(req.destination) && !url.searchParams.has('t') ? open : null;
+    const note = (tag, old) => { if (nav) noteBuild(e.resultingClientId, code, tag, old); };
+    const own = build && (build.tag || build.old) && await caches.match(key).then(r => (r && tagIs(r) === build.tag ? r : null));   // 跟这个窗口的页面同一版的（都没记版本的，页面也是存着的才算）
     const same = await fresh(req, url, key).catch(() => null);
     if (same) {
+      note(tagIs(same), true);
       // 皮肤没有版本号：先用存着的，后台取一份备下次（换皮肤时外壳带 ?t= 重取，不走这里）
       if (url.pathname === '/theme.css' && Date.now() - themeAt > 5 * 60e3) { themeAt = Date.now(); e.waitUntil(fetch(req).then(r => (cacheable(r) ? save(key, r) : null)).catch(() => {})); }
       return same;
@@ -304,42 +373,45 @@ self.addEventListener('fetch', e => {
     let failed = false, settled = false;
     const take = async (res, at = from) => {
       heard();
+      try { e.waitUntil(watch(res)); } catch { /* 事件已结束：照样在看 */ }
       // 页面和静态文件：服务端重启等瞬时 5xx 不覆盖缓存，有存货时优先用存货。
       // 接口：电脑明明回了出错，照实给页面（页面自己说没读到），不拿旧数据冒充现在的
       if (res.status >= 500) return /\/api\//.test(url.pathname) ? res : null;
       doubt = false;
-      if (cacheable(res)) {
+      if (cacheable(res) && (asked > wipedAt || program(key))) {
         // 存和顺带存整页文件夹都放后台，不拖慢这次回应（回应先拿了存着的那份时事件已经结束，就不再延寿）
-        const later = Promise.all([save(key, tagged(res.clone(), tag), at), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
+        const later = Promise.all([save(key, tagged(res.clone(), tag), Math.min(asked, at)), /text\/html/.test(res.headers.get('Content-Type') || '') ? prefetchPage(req.url) : null]).catch(() => {});
         try { e.waitUntil(later); } catch { /* 事件已结束：照样在跑 */ }
       }
       return res;
     };
     const net = rawNet.then(r => take(r));
+    if (own) { try { e.waitUntil(net.catch(() => null)); } catch { /* 忽略 */ } return own; }   // 页面是旧的那版：脚本也给旧的，新的后台取好，下次打开一起换
     // 电脑那边回了就用它；连不上、返回 5xx 或等太久用存着的；都没有就照旧报错（页面自己显示连不上）
     // 接口（/api/）和模板服务的页慢一点也等它，在线时不拿旧数据充数；手机自己说没网或冷启动（?boot=1）且有存货时直接拿存货，后台刷新
     const kept = caches.match(key);
-    const has = !!(await kept);
+    const has = !!(await kept), apart = has && !!build && !!build.tag && !!tagIs(await kept);   // apart：存着的跟页面不是一版，多等一会儿新的，实在没有才拿它
     const last = async () => { if (!held.has(key)) return kept; await flush(key).catch(() => {}); return caches.match(key); };   // 存货：先把攒着的补进去
     // 不信任 self.navigator.onLine（安卓 WebView 切网后可能卡在 false），仅以真实心跳同步的 offline、自身探测的 down 与冷启动 doubt 为准
-    const instant = ((offline || down) && has) || (doubt && has && BOOT_WAIT_MS === 0);
+    const instant = ((offline || down) && has) || (doubt && has && !apart && BOOT_WAIT_MS === 0 && (!nav || await whole(url, await kept)));
     if (instant && has) {
       // 后台仍继续刷新缓存；如果这次不是冷启动而是明确离线/失败，提醒外壳查心跳
       try { e.waitUntil(net.catch(() => null)); } catch { /* 忽略 */ }
       if (!doubt) void hint();
+      note(tagIs(await kept), true);
       return stale(url, await last());
     }
-    const wait = doubt && has ? BOOT_WAIT_MS : /\/api\//.test(url.pathname) ? API_WAIT_MS : WAIT_MS;
+    const wait = apart ? PAGE_MAX_MS : doubt && has && !nav ? BOOT_WAIT_MS : /\/api\//.test(url.pathname) ? API_WAIT_MS : WAIT_MS;
     const late = new Promise(r => setTimeout(() => r(null), wait)), answer = net.catch(() => { failed = true; return null; }).finally(() => { settled = true; });
     // 一秒还没回音就去问电脑在不在：真连不上时，等完这一个，后面的不用再等
     // 外壳手上还没有左栏清单时（刚打开，带着 X-Catbox-First），问出来不在就马上给存着的：它只等 15 秒，干等满再问一遍就撞线了。
     // 手上有清单的照常等新的：网慢时给它旧的只会被丢掉，反而更晚看到
     const first = url.pathname === '/api/tree' && req.headers.has('x-catbox-first');
-    const mute = has ? new Promise(r => setTimeout(() => { if (!settled) void reach().then(ok => { if (!ok && first) r(null); }); }, DOUBT_MS)) : late;
+    const mute = has ? new Promise(r => setTimeout(() => { if (!settled) void reach().then(ok => { if (!ok && (first || apart)) r(null); }); }, DOUBT_MS)) : late;
     // 模板服务的页最多等到什么时候；接口没有上限，旧的会被当成现在的
     const end = has && !/\/api\//.test(url.pathname) ? new Promise(r => setTimeout(() => r(null), PAGE_MAX_MS)) : null, capped = p => (end ? Promise.race([p, end]) : p);
     let got = await Promise.race([answer, late, mute]);
-    if (got) return got;
+    if (got) { note(tag, false); return got; }
     // 接口等了这么久、电脑又在：多半是这条连接已经断了（手机睡醒、换了网），等不来回音也等不来报错。原来的留着，另发一次，谁先回用谁的；没存过的也一样
     const again = () => { const at = Date.now(); return fetch(req).then(r => take(r, at)).catch(() => null); }, either = (x, y) => Promise.race([x, y]).then(r => r || Promise.all([x, y]).then(l => l.find(Boolean) || null));
     if (!(has && down && first) && (has ? /\/api\/|^\/svc\//.test(url.pathname) && (failed || !settled) : /\/api\//.test(url.pathname) && !settled) && await reach()) {
@@ -347,7 +419,7 @@ self.addEventListener('fetch', e => {
       if (got) return got;
       if (failed && /\/api\//.test(url.pathname)) return rawNet;   // 电脑在、这个接口就是没读到：照实说
     }
-    if (has) { void hint(); return stale(url, await last()); }
+    if (has) { void hint(); note(tagIs(await kept), true); return stale(url, await last()); }
     // 打开页面（含右栏框里的）连不上又没存过：给一张说明页，不露浏览器自己的错误页
     return req.mode === 'navigate' ? rawNet.catch(() => notSaved(url)) : rawNet;
   })());

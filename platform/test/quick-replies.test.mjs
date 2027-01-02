@@ -35,6 +35,36 @@ test('快捷回复：题里有认不出选项的，不把题当选项出「选 N
   assert.deepEqual(quickRepliesFor(text), []);
 });
 
+test('快捷回复：自问自答的题，下面几条是结论不是选项；真在问用户的照旧出', () => {
+  const said = (q, ...items) => `测完了，结论如下：\n\n1. **两次结果一致**：\n   * 每一步都对得上。\n   * 误差很小。\n\n2. **${q}**\n${items.map(x => `   * ${x}`).join('\n')}\n\n这一轮数据都是实测的。`;
+  const facts = ['**在光线好的地方**：**完全能用**（几秒就出结果）。', '**在很暗的地方**：**只能看个大概，别指望每次都准**——换更好的镜头也一样。', '**网上那些一次就成的演示**，多半挑过片段。'];
+  for (const q of ['所以「新方案 + 旧设备」到底能不能用？', '为什么两次差这么多？', '这说明了什么？', '它是不是真的更快？']) assert.deepEqual(quickRepliesFor(said(q, ...facts)), [], q);
+  // 标了推荐的、问用户要不要的、几条短得就是回话的：还是选项
+  const labels = (q, ...items) => quickRepliesFor(said(q, ...items)).flatMap(g => g.options.map(o => o.send));
+  assert.deepEqual(labels('旧设备能不能停用？', '**现在就停用旧设备（推荐）**：省电。', '**留着当备用机再用半年**：稳。'), ['现在就停用旧设备', '留着当备用机再用半年']);
+  assert.deepEqual(labels('你要不要换新方案？', '**换成新方案并保留旧数据**：快。', '**继续用旧方案先不动它**：稳。'), ['换成新方案并保留旧数据', '继续用旧方案先不动它']);
+  assert.deepEqual(labels('这个误差能不能接受？', '**能接受**', '**不能**'), ['能接受', '不能']);
+});
+
+test('快捷回复：说了要用户拍板、或叫人选的，题再像自问自答也出它的选项', () => {
+  const ask = (head, tail = '') => `${head}\n\n1. 数据存哪里？\n   - A（推荐）：本机\n   - B：网盘\n2. 旧接口是否保留？\n   - 保留旧接口同时上新接口\n   - 直接换成新接口不留旧的${tail}`;
+  const want = [['数据存哪里', ['A：本机*', 'B：网盘']], ['旧接口是否保留', ['保留旧接口同时上新接口', '直接换成新接口不留旧的']]];
+  for (const text of [ask('需要你拍板：'), ask('有两件事要你定：'), ask('整理好了：', '\n\n每题你选哪个？')]) assert.deepEqual(show(quickRepliesFor(text)), want, text);
+  assert.deepEqual(show(quickRepliesFor('1. 旧接口是否保留？\n   - 保留旧接口同时上新接口\n   - 直接换成新接口不留旧的\n\n你定一下。')), [want[1]]);
+});
+
+test('快捷回复：只有自问自答时一个按钮都不出，后面真在问的照旧出', () => {
+  const said = q => `查完了：\n\n1. **${q}**\n   - **上次改动没有带上索引**：所以慢。\n   - **缓存一直没有命中过**：又慢一截。`;
+  for (const q of ['到底能不能用？', '这有用吗？', '为什么我这边是好的？', '为什么需要重启？', '为啥会变慢？', '怎么会这样？', '问题出在哪？', '原因是啥？', '怎么修的？', '差多少？', '效果怎么样？', '现在什么情况？', 'Why is it slow?']) {
+    assert.deepEqual(quickRepliesFor(said(q)), [], q);
+    assert.deepEqual(quickRepliesFor(`${said(q)}\n\n以上都是实测。`), [], q);
+  }
+  assert.deepEqual(show(quickRepliesFor(`${said('为什么会变慢？')}\n\n要我现在就修吗？`)), [['', ['可以，继续', '先等等']]]);
+  assert.deepEqual(show(quickRepliesFor(`1. 存哪里？\n   - A（推荐）：本机\n   - B：网盘\n\n## 附\n\n${said('为什么会变慢？').split('\n\n')[1]}`)), [['存哪里', ['A：本机*', 'B：网盘']]]);
+  // 问做法、问放哪、问留多久的是在问人
+  for (const q of ['这个怎么修？', '备份放在哪？', '日志保留多久？', 'Why not do it today?']) assert.equal(quickRepliesFor(said(q))[0]?.options.length, 2, q);
+});
+
 test('快捷回复：编号列表本身是几个方案（不是题）时照旧出「选 N」', () => {
   const text = '有三个方案：\n1. 全部重写\n2. 只改接口\n3. 先不动\n你选哪个？';
   assert.deepEqual(show(quickRepliesFor(text)), [['', ['选 1：全部重写', '选 2：只改接口', '选 3：先不动']]]);
@@ -129,7 +159,7 @@ test('对话里的 Markdown：脚注与 HTML 注释、HTML 块配合不露反斜
 test('模型下拉标签一律带强度，没有强度的模型只写名字', () => {
   const a = src.indexOf('const { EFFORT'), b = src.indexOf('function drawPick()');
   const body = src.slice(a, b).replace(/^const vendorBox[^\n]*\n/m, '').replace(/^const opt = [^\n]*\n/m, '');
-  // 强度名字在对话框和「选备用模型」共用的 model-picker.js 里
+  // 强度名字在对话框和「添加备用模型」共用的 model-picker.js 里
   const win = {};
   new Function('window', readFileSync(new URL('../lib/agent/model-picker.js', import.meta.url), 'utf8'))(win);
   const choicesOf = new Function('window', `${body}; return choicesOf;`)(win);
@@ -729,7 +759,7 @@ test('快捷回复：首段加粗仅为单字母/单数字序号时跳过、取�
 test('快捷回复：人称反转支持副词前缀与短句内「帮/给/替你」（Q-3）', () => {
   const sends = t => quickRepliesFor(t).flatMap(g => g.options.map(o => o.send));
   assert.deepEqual(sends('要我先帮你备份，还是直接给你覆盖？'), ['先帮我备份', '直接给我覆盖']);
-  assert.deepEqual(sends('改完顺便替你跑一遍测试，或者你自己跑？'), ['改完顺便替我跑一遍测试', '你自己跑']);
+  assert.deepEqual(sends('改完顺便替你跑一遍测试，或者你自己跑？'), ['改完顺便替我跑一遍测试', '我自己跑']);
 });
 
 test('快捷回复：标题前缀编号题（### 1.）与末尾纯分隔线不计入附注行数（FN-1）', () => {
@@ -1067,4 +1097,24 @@ test('列完清单客气一句「如果你给我出发地、更喜欢哪种，�
   const list = '## 行前清单\n\n- **订住宿**：先定片区\n- **确认交通**：看末班车\n- **买保险**：出发前一周\n\n';
   assert.deepEqual(quickRepliesFor(`${list}如果你给我出发地和天数，以及更偏好寺庙、购物、美食哪种，我可以按天排好。`), []);
   assert.ok(quickRepliesFor('1. 全用新版\n2. 只换封面\n\n你要哪种？').length, '真在问的照出');
+});
+
+test('快捷回复：「还是」两边的话按用户口吻说，引用里拟给别人的问句、问事实的不出', () => {
+  const sends = t => quickRepliesFor(t).flatMap(g => g.options.map(o => o.send));
+  assert.deepEqual(sends('你打算自己填，还是我接着填？'), ['自己填', '你接着填']);
+  assert.deepEqual(sends('要不要我帮你改第一段，或者先帮你列个提纲？'), ['你帮我改第一段', '先帮我列个提纲']);
+  assert.deepEqual(sends('> 这两条要不要一起删？\n对方说删的话告诉我。'), []);
+  assert.deepEqual(sends('回复 **“确认发送”**，我就发。'), ['确认发送', '先等等']);
+  assert.deepEqual(sends('方便时插上线，跟我说一声「插好了」。'), ['插好了', '先等等']);
+  assert.deepEqual(sends('你要寄 1 件、2 件还是 3 件？'), ['1 件', '2 件', '3 件']);
+  assert.deepEqual(sends('1. 先不动，晚点再说。\n2. 换一个目录。\n3. 清缓存这条远程做不了。\n\n你选 1 还是 2？'), ['选 1：先不动，晚点再说', '选 2：换一个目录']);
+  assert.deepEqual(sends('这版排版满意吗？'), ['可以，继续', '先等等']);
+  assert.deepEqual(sends('直接拍板选 **A / B**：\n- **A（推荐）**：现在发\n- **B**：晚点发\n在这里答就行。'), ['选 A：现在发', '选 B：晚点发']);
+});
+
+test('快捷回复：没有问号的邀约只出一个「没问题，继续」；叫人先去做事的、等别人的、引用里的不出', () => {
+  const sends = t => quickRepliesFor(t).flatMap(g => g.options.map(o => o.send));
+  for (const t of ['第二版做好了。没问题的话跟我说一声，我接着做封面。', '你看这版可以的话，跟我说一声，我就导出。', '片子看着没问题，跟我说一声，我就出标题。', '**没问题的话告诉我**，我再交付。', '满意的话说一声，我就把三版存进去。', '你确认没问题，回一声我就提交。']) assert.deepEqual(sends(t), ['没问题，继续'], t);
+  for (const t of ['拍完把手机连上，跟我说一声，我来导入。', '要改的话说一声，我再改。', '> 没问题的话跟我说一声，我就发。', '对方没问题的话告诉我，我就发。', '要是觉得不满意，告诉我，我再改。', '没问题，已经都弄好了。']) assert.deepEqual(sends(t), [], t);
+  assert.deepEqual(sends('清单没问题的话，回我一句「发」，我就发出去。'), ['发', '先等等'], '写明了回什么的照旧');
 });

@@ -145,6 +145,23 @@ test('外网口：没配对给配对页和公开文件，输码配对后放行',
     await req('/api/devices/remove', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1', Cookie: otherCookie }, body: JSON.stringify({ id: gone }) });
     await cut;
     assert.equal((await req('/api/whoami', { headers: { Cookie: cookie } })).status, 403);
+    // 被移除的拿着旧凭据回登录页：说得出原因；没带、乱编的不说；重新配上就不再说
+    const why = async (...c) => JSON.parse((await req('/api/devices/auth-mode', { headers: c.length ? { Cookie: c[0] } : {} })).body).why;
+    assert.deepEqual([await why(cookie), await why(), await why(`catbox_dev=${'a'.repeat(64)}`), await why(otherCookie)], ['removed', undefined, undefined, undefined]);
+    // iPad 的 Safari 把自己报成 Mac：登录页说是触屏的，记成 iPad、算手机；真 Mac 不算，别的系统说了也不改名
+    const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', win = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36';
+    const join = async (ua, more, Cookie = '') => req('/api/devices/pin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1', 'User-Agent': ua, Cookie }, body: JSON.stringify({ pin: devices.pinOf(devices.newCode()), ...more }) });
+    await devices.remove((await devices.check(otherCookie.split('=')[1])).id);
+    await join(mac, {}); await join(win, { touch: true });
+    assert.equal(await devices.hasPhone(), false);
+    await join(mac, { touch: true }, cookie);
+    assert.equal(await devices.hasPhone(), true);
+    assert.equal(await why(cookie), undefined);
+    // 名字都不一样：不给地址；来了同名的，两台都给地址尾段，只给最后一段；自己那台标出来
+    assert.deepEqual((await devices.list()).map(d => [d.name, d.tail]), [['Mac Safari', undefined], ['Windows Chrome', undefined], ['iPad Safari', undefined]]);
+    const two = String((await join(mac, {})).headers['set-cookie'][0]).split(';')[0];
+    const seen = JSON.parse((await req('/api/devices', { headers: { Cookie: two } })).body).devices;
+    assert.deepEqual(seen.map(d => [d.name, d.tail, d.me]), [['Mac Safari', '1', undefined], ['Windows Chrome', undefined, undefined], ['iPad Safari', undefined, undefined], ['Mac Safari', '1', true]]);
   } finally { await new Promise(r => site.close(r)); await rm(top, { recursive: true, force: true }); }
 });
 

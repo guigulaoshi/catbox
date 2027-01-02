@@ -41,7 +41,8 @@ test('兼容清单：每个模板都有 compat/，状态合法，README 的表�
 });
 
 const freePort = () => new Promise(r => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-const run = (tpl, ...a) => JSON.parse(execFileSync(process.execPath, [path.join(templatesDir, tpl, 'compat', 'open-ui.mjs'), ...a, '--json'], { encoding: 'utf8', timeout: 30000 }));
+const OUTSIDE = { encoding: 'utf8', timeout: 30000, env: { ...process.env, CATBOX_API: '' } };   // 当成在别家 App 里跑：从 CatBox 的对话里起测试也一样
+const run = (tpl, ...a) => JSON.parse(execFileSync(process.execPath, [path.join(templatesDir, tpl, 'compat', 'open-ui.mjs'), ...a, '--json'], OUTSIDE));
 
 test('open-ui：自带服务的和生成网页的模板，一条命令起好、再跑复用、打印各家打开方法', async (t) => {
   const targets = ['life', 'trip-planner'].filter(a => existsSync(path.join(templatesDir, a, 'compat', 'open-ui.mjs')));
@@ -60,7 +61,7 @@ test('open-ui：自带服务的和生成网页的模板，一条命令起好、�
       assert.equal(a.started, true, `${app} 起好服务`);
       assert.equal((await fetch(`${a.url}/api/health`).then(r => r.json())).ok, true);
       assert.equal(run(app, dir, '--port', port).started, false, `${app} 再跑复用`);
-      const text = execFileSync(process.execPath, [path.join(templatesDir, app, 'compat', 'open-ui.mjs'), dir, '--port', port], { encoding: 'utf8' });
+      const text = execFileSync(process.execPath, [path.join(templatesDir, app, 'compat', 'open-ui.mjs'), dir, '--port', port], OUTSIDE);
       for (const w of ['preview_start', '⇧⌘B', 'present_files']) assert.match(text, new RegExp(w), `${app} 打印了 ${w}`);
     }
   } finally {

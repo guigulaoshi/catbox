@@ -92,6 +92,76 @@ export function menuHead(quit, t = zh => zh) {
   return [{ label: t('文件', 'File'), submenu: [{ label: t('退出 CatBox', 'Quit CatBox'), accelerator: 'Ctrl+Q', click: quit }] }];
 }
 
+// 窗口排布目标区域（相对当前显示器 workArea，支持多屏非零原点）
+export function tileBounds(workArea, kind) {
+  const { x = 0, y = 0, width: w = 1440, height: h = 900 } = workArea || {};
+  const hw = Math.floor(w / 2), hh = Math.floor(h / 2);
+  if (kind === 'left') return { x, y, width: hw, height: h };
+  if (kind === 'right') return { x: x + hw, y, width: w - hw, height: h };
+  if (kind === 'top') return { x, y, width: w, height: hh };
+  if (kind === 'bottom') return { x, y: y + hh, width: w, height: h - hh };
+  if (kind === 'fill') return { x, y, width: w, height: h };
+  if (kind === 'center') {
+    const cw = Math.min(w, Math.max(640, Math.min(1280, Math.round(w * 0.82))));
+    const ch = Math.min(h, Math.max(480, Math.min(860, Math.round(h * 0.86))));
+    return { x: x + Math.round((w - cw) / 2), y: y + Math.round((h - ch) / 2), width: cw, height: ch };
+  }
+  return null;
+}
+
+// 「窗口」菜单：保留标准 windowMenu 角色，同时内置「移动与调整大小」子菜单，解决隐藏标题栏窗口缺平铺/挪动入口的问题
+// 排布前在哪（before）、排到了哪（at），记在窗口上：菜单会重建（换语言、增删电脑），记在菜单里就丢了
+const placed = new WeakMap();
+const near = (a, b) => ['x', 'y', 'width', 'height'].every(k => Math.abs(a[k] - b[k]) <= 8);
+export function windowMenu({ getWin, screen, t = zh => zh, isMac = IS_MAC }) {
+  const mod = isMac ? 'Control+Option' : 'Ctrl+Alt';
+  const arrange = kind => function place() {
+    const w = getWin?.();
+    if (!w || w.isDestroyed?.()) return;
+    // Mac 退出全屏要一会儿：退完了再排，不然量到的是全屏的大小、排好的又被系统盖掉
+    if (w.isFullScreen?.()) { w.once('leave-full-screen', place); w.setFullScreen(false); return; }
+    if (w.isMaximized?.()) w.unmaximize();
+    const cur = w.getBounds();
+    if (kind === 'restore') {
+      const was = placed.get(w);
+      if (was) { w.setBounds(was.before, true); placed.delete(w); }
+      return;
+    }
+    const disp = screen.getDisplayMatching(cur) || screen.getPrimaryDisplay();
+    const next = tileBounds(disp.workArea, kind);
+    if (!next) return;
+    // 排过之后自己又挪过：还原到挪过的地方，不是最早那处
+    const was = placed.get(w);
+    placed.set(w, { before: was && near(was.at, cur) ? was.before : cur, at: next });
+    w.setBounds(next, true);
+  };
+  const moveSub = {
+    label: t('移动与调整大小', 'Move & Resize'),
+    submenu: [
+      { label: t('左半屏', 'Left'), accelerator: `${mod}+Left`, click: arrange('left') },
+      { label: t('右半屏', 'Right'), accelerator: `${mod}+Right`, click: arrange('right') },
+      { label: t('上半屏', 'Top'), accelerator: `${mod}+Up`, click: arrange('top') },
+      { label: t('下半屏', 'Bottom'), accelerator: `${mod}+Down`, click: arrange('bottom') },
+      { type: 'separator' },
+      { label: t('居中', 'Center'), accelerator: `${mod}+C`, click: arrange('center') },
+      { label: t('铺满屏幕', 'Fill'), accelerator: `${mod}+Return`, click: arrange('fill') },
+      { label: t('还原大小', 'Restore'), click: arrange('restore') },
+    ],
+  };
+  return {
+    label: t('窗口', 'Window'),
+    role: 'windowMenu',
+    submenu: [
+      { role: 'minimize', label: t('最小化', 'Minimize') },
+      ...(isMac ? [{ role: 'zoom', label: t('缩放', 'Zoom') }] : []),
+      { type: 'separator' },
+      moveSub,
+      { type: 'separator' },
+      ...(isMac ? [{ role: 'front', label: t('前置全部窗口', 'Bring All to Front') }] : [{ role: 'close', label: t('关闭窗口', 'Close Window') }]),
+    ],
+  };
+}
+
 // 命令行、对话里重启停掉旧服务后由外壳来起：只有 Mac 需要（辅助功能、屏幕录制权限才归 CatBox）
 export const shellStartsServices = IS_MAC;
 // 「显示 › 系统权限」：只有 Mac 要用户在系统设置里开。主动登记一下（把 CatBox 写进系统设置的列表），再打开对应那一页，用户只需拨开关

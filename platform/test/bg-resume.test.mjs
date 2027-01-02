@@ -3,9 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createBgResume, createTierWatchdog, genOf, resumeText, tierWatchdogText } from '../core/bg-resume.mjs';
+import { createBgResume, createTierWatchdog, genOf, ownWaits, resumeText, tierWatchdogText } from '../core/bg-resume.mjs';
+import { createWaiting, waitingOf } from '../core/waiting.mjs';
+import { keepWaits } from '../lib/start-plan.mjs';
 
 async function rig() {
   const dir = await mkdtemp(path.join(tmpdir(), 'bg-resume-'));
@@ -50,6 +53,32 @@ test('对话服务重启：只在后台等着的对话收到「接着做」，�
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('重启前当场再记一次：上一圈之后才做完的不叫它去查；起停脚本在停主服务之前叫，旧版没这个接口、没在跑都不拦', async () => {
+  const { r, st, dir } = await rig();
+  const w = createWaiting({ cluster: { snapshot: async () => ({ nodes: [] }) }, keep: () => r.keep() });
+  const server = createServer((req, res) => { void w.handle({ req, url: new URL(req.url, 'http://x'), send: (c, j) => { res.writeHead(c); res.end(JSON.stringify(j)); } }).then(hit => { if (!hit) { res.writeHead(404); res.end(); } }); });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  const { port } = server.address();
+  try {
+    st.waiting = { a: [{ kind: 'job', name: '后台命令', task: '合回' }], b: [{ kind: 'job', name: '后台命令', task: '导出' }] };
+    await r.tick();
+    delete st.waiting.a;   // 这一圈之后才做完的
+    assert.equal(await keepWaits({ port }), true);
+    st.gen = 'tokB'; st.waiting = {};
+    assert.deepEqual(await r.tick(), ['b']);
+  } finally { server.closeAllConnections?.(); await new Promise(ok => server.close(ok)); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  assert.equal(await keepWaits({ port }), false, '没在跑');
+  const start = await readFile(new URL('../bin/start.mjs', import.meta.url), 'utf8');
+  assert.match(start, /await keepWaits\(\{ port \}\);\n\s*await stop\(port\); await askChatQuit/); assert.match(start, /cmd === 'restart'\) await keepWaits/);
+});
+
+test('后台命令自己又起的 Agent 进程不另列一条；没有后台命令时照列', () => {
+  const talk = id => ({ id, kind: 'talk' }), proc = (id, t) => ({ id, kind: 'agent', parent: t, talk: t, name: 'codex', task: '', phase: 'run' });
+  const nodes = [talk('a'), { id: 'j1', kind: 'job', parent: 'a', talk: 'a', name: '后台命令', task: '跑测试', phase: 'run' }, proc('p11', 'a'), { id: 's9', kind: 'agent', parent: 'a', talk: 'a', name: 'Explore', task: '找', phase: 'run' }, talk('b'), proc('p12', 'b'), talk('c'), { id: 'wc', kind: 'job', parent: 'c', talk: 'c', name: '定时回来', task: '09:30 回来接着干', phase: 'wait' }, proc('p13', 'c')];
+  const names = id => waitingOf(ownWaits(nodes), id).map(x => x.name || x.kind);
+  assert.deepEqual([names('a'), names('b'), names('c')], [['后台命令', 'Explore'], ['codex'], ['wake', 'codex']]);
+});
+
 test('发不出去的下一圈再发，发出去的不重发；一天以前的、对话服务没起来时不管', async () => {
   const { r, st, dir } = await rig();
   try {
@@ -70,6 +99,17 @@ test('发不出去的下一圈再发，发出去的不重发；一天以前的�
     // 隔了一天多才起来：不接
     st.gen = 'tokC'; st.t += 25 * 3600e3;
     assert.deepEqual(await r.tick(), []);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('英文界面：重启后、后台做完了替它说的都是英文', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-bg-en-')), sent = []; let gen = 'a', wait = { x: [{ kind: 'job', name: '后台命令', task: 'build' }] }, wakes = {}, now = 1e12;
+  try {
+    const r = createBgResume({ file: path.join(dir, 'w.json'), gen: async () => gen, waitingAll: async () => wait, pendingWakes: async () => wakes, lang: async () => 'en', now: () => now, send: async (id, text) => { sent.push(text); return true; } });
+    await r.tick(); gen = 'b'; wait = {}; await r.tick();
+    wakes = { y: { at: now } }; now += 60e3; await r.tick();
+    assert.equal(sent.length, 2); assert.match(sent[0], /Background command: build/);
+    for (const x of sent) assert.doesNotMatch(x, /[一-鿿]/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

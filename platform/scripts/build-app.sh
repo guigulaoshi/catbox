@@ -3,6 +3,7 @@
 # 要先在 app/ 里装好依赖（cd app && npm install；electron 和打包器只在 app/node_modules 里，不进 Git）。打出来的应用不进 Git。
 # 应用里记着这份程序在哪（起服务用），程序挪了地方要重新打包。
 [[ " $* " == *" --help "* || " $* " == *" -h "* ]] && { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0; }
+[[ $# -le 1 && "${1:-}" != -* ]] || { echo "不认识的参数「$*」，什么都没做" >&2; echo "用法：scripts/build-app.sh [放在哪个文件夹]" >&2; exit 2; }
 set -euo pipefail
 here="${0:A:h}"; repo="${here:h}"; out="${1:-$HOME/Applications}"
 packager="$repo/app/node_modules/.bin/electron-packager"

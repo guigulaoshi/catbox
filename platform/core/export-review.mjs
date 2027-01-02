@@ -1,7 +1,8 @@
 // 导出测试的文件级检查（bin/export-review.mjs 用）：审的是导出到本机的那一份，只看会发出去的文件
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { renameRetrySync } from '../lib/portable.mjs';
 
 // 导出目录变成自己的 Git 仓库：不然 Git 往上找到外面的总仓库，用它的 .gitignore，盖住公开仓库自己缺的规则
 export function ownRepo(dir) {
@@ -64,16 +65,21 @@ export function realLeaks(list, publish) {
   }).map(x => ({ file: String(x.File), line: x.StartLine, rule: x.RuleID }));
 }
 
-// 导出目录相对上次发布提交（HEAD）是否有改动：不是 Git 仓库、还没有 HEAD（首次导出）或工作区有变动都算有改动
+// 导出目录相对上次发布提交（origin/main 或 HEAD）是否有改动：不是 Git 仓库、还没有 HEAD、正在合并、本地领先 origin/main 或工作区有变动都算有改动
 export function hasRepoChanges(dir) {
   if (!existsSync(path.join(dir, '.git'))) return true;
+  if (existsSync(path.join(dir, '.git', 'MERGE_HEAD'))) return true;
   try {
     execFileSync('git', ['-C', dir, 'rev-parse', '--verify', '-q', 'HEAD'], { stdio: 'ignore', windowsHide: true });
   } catch { return true; }
   try {
     const out = execFileSync('git', ['-C', dir, 'status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    return out.trim().length > 0;
-  } catch { return true; }
+    if (out.trim().length > 0) return true;
+    const head = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+    const orig = execFileSync('git', ['-C', dir, 'rev-parse', '--verify', '-q', 'origin/main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
+    if (orig && head !== orig) return true;
+    return false;
+  } catch { return false; }
 }
 
 // 挑出需要跑自测的仓库：默认只测有改动的，all=true 时全测
@@ -82,4 +88,29 @@ export function selectTestRepos(repos, dirOf, { all = false } = {}) {
   const changed = [], skipped = [];
   for (const r of repos) (hasRepoChanges(dirOf(r)) ? changed : skipped).push(r);
   return { changed, skipped };
+}
+
+// 按仓库内容指纹过滤：同指纹已测过的直接跳过（--all-tests 强制全测）
+export function filterByStamp(repos, stamps, passed = {}, { all = false } = {}) {
+  if (all) return { todo: [...repos], reused: [] };
+  const todo = [], reused = [];
+  for (const r of repos) {
+    if (stamps[r] && stamps[r] === passed[r]) reused.push(r);
+    else todo.push(r);
+  }
+  return { todo, reused };
+}
+
+export function readExportCache(file) {
+  try {
+    const j = JSON.parse(readFileSync(file, 'utf8'));
+    return { tests: { ...(j?.tests || {}) }, windows: { ...(j?.windows || {}) } };
+  } catch { return { tests: {}, windows: {} }; }
+}
+
+export function writeExportCache(file, data) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  try { writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`); renameRetrySync(temp, file); }
+  finally { rmSync(temp, { force: true }); }
 }

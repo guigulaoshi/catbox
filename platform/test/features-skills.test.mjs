@@ -105,6 +105,15 @@ test('技能管理与模板挂载：区分模板与工具技能、继承模板�
     assert.ok(!notes.includes('CatBox 根目录是'), '没给根目录不写');
     const rooted = createTalks({ file: path.join(home, 'talks.json'), tree, agents, projectsDir, rootDir: top });
     assert.ok((await rooted.notes(pid)).includes(`CatBox 根目录是 ${top}`), '挂了模板的项目告诉 Agent 相对路径的基准');
+    // 模板的 SKILL.md 命令行只自动带名字和简介：开场说明叫 Agent 先整份读；没挂模板、模板没有 SKILL.md 的不提
+    const READ_FIRST = /本对话挂载的模板说明（开始前先整份读；里面点名的细则，做到那一步再读）：([^。]+SKILL\.md)。/;
+    await mkdir(path.join(templatesDir, 'guided'), { recursive: true });
+    await writeFile(path.join(templatesDir, 'guided', 'template.json'), JSON.stringify({ name: '带说明的模板' }));
+    await writeFile(path.join(templatesDir, 'guided', 'SKILL.md'), '---\nname: guided\ndescription: 示例\n---\n# 示例\n');
+    const guidedId = await tree.add({ parent: pid, name: '带说明', template: 'guided' });
+    assert.equal(READ_FIRST.exec(await talks.notes(guidedId))?.[1], path.join(templatesDir, 'guided', 'SKILL.md'));
+    assert.doesNotMatch(await talks.notes(pid), /本对话挂载的模板说明/, '模板没有 SKILL.md 的不提');
+    assert.doesNotMatch(notes, /本对话挂载的模板说明/, '没挂模板的不提');
 
     // 测试单技能 OSS 导出脚本（export-oss.sh --skill）
     await mkdir(path.join(skillsDir, 'tripcat', '.catbox'), { recursive: true });

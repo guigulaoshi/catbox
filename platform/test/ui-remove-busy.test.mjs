@@ -35,7 +35,9 @@ test('忙着的对话归档前确认框说明会打断，中英文、下级在�
     assert.match(await ask('zh', { a: { phase: 'run' } }), /归档「甲」[\s\S]*\n它现在还在忙，确认后会被打断。$/);
     assert.match(await ask('zh', { a: { bg: true } }), /它现在还在忙/);
     assert.match(await ask('zh', { [kid]: { phase: 'ask' } }), /它的下级对话还在忙，确认后会被打断。$/);
+    assert.match(await ask('zh', { a: { phase: 'run' } }), /\n它的 1 个下级对话一起归档。\n它现在还在忙/, '写明下级一起归档');
     const en = await ask('en', { a: { phase: 'run' } });
+    assert.match(en, /\nIts sub-chat will be archived too\.\n/);
     assert.match(en, /Archive “甲”[\s\S]*\nIt’s still working; confirming will interrupt it\.$/);
     assert.match(await ask('en', { [kid]: { bg: true } }), /\nIts sub-chats are still working; confirming will interrupt them\.$/);
   } finally {

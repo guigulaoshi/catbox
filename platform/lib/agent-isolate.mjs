@@ -9,7 +9,7 @@ export const ISOLATION_ENV = { CATBOX_ISOLATED: '1', ENABLE_CLAUDEAI_MCP_SERVERS
 export const isolated = (...envs) => envs.some(e => e && (e.CATBOX_STAGING || e.CATBOX_ISOLATED));
 export const isolationEnv = base => (isolated(base) ? ISOLATION_ENV : {});
 
-const CLAUDE_ARGS = ['--strict-mcp-config', '--no-chrome', '--disallowedTools=RemoteTrigger,CronCreate,CronDelete,PushNotification,Artifact,SendFeedback,ShareOnboardingGuide'];
+const CLAUDE_ARGS = ['--strict-mcp-config', '--no-chrome', '--disallowedTools=RemoteTrigger,CronCreate,CronDelete,PushNotification,Artifact,SendFeedback,ShareOnboardingGuide,SendToProject,SendToProjectContext,SavePlugin'];
 const CODEX_OFF = ['apps', 'plugins', 'remote_plugin', 'computer_use', 'browser_use', 'browser_use_external', 'in_app_browser', 'in_app_local_automation'];
 // 确认不了能关掉账户级能力的命令行（bin）：试用版里不起
 const BLOCKED = new Set(['agy', 'antigravity', 'gemini', 'goose', 'codebuddy', 'opencode']);

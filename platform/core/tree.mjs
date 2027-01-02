@@ -4,7 +4,7 @@
 //   services: [{ name, command?, cwd?, port, idle?, auto? }]（有 command 和 port 默认按需起停，闲 idle 分钟睡）
 //   requires: 需要的上级模板编号，或几种上级都行时写一组（不写放哪都行）
 //   requiresTemplates: 代码里要用到的别的模板编号（没装齐就不能用这个模板建对话）
-//   suggests: 推荐的下级模板编号（排在「+ 新对话」最前面）
+//   suggests: 推荐的下级模板编号（在「新对话」里排在空白对话后面）
 //   childrenIn: 下级对话建在哪个子目录（如自媒体的 videos）
 //   limit: 同一个上级里最多几份（1 = 只能有一份；不写或 0 不限）
 //   dirs: 新建时自动创建的子目录（如视频的 sources/drafts/project/final）
@@ -365,6 +365,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
     const ownIcon = (typeof own.icon === 'string' && own.icon.trim()) || (typeof chatMeta?.icon === 'string' && chatMeta.icon.trim()) || (typeof base.icon === 'string' && base.icon.trim());
     const iconMotion = normIconMotion(own.iconMotion ?? base.iconMotion ?? (ownIcon ? undefined : tplBase.iconMotion), resolveNodeIcon);
     const rawTabs = Array.isArray(m.tabs) ? m.tabs : [];
+    const offlineTab = typeof m.offline?.tab === 'string' ? m.offline.tab.trim() : '';
     // 页编号不重样：两页同名（模板一页、chat.json 又加一页同名的）时后面的编号带 -2、-3，不然点哪个都只开第一页
     const usedTab = new Set();
     const tabs = rawTabs
@@ -382,6 +383,7 @@ export function createTree({ home, rootsFile = path.join(home, 'roots.json'), hi
           url: u.url ? fill(String(u.url), tid) : `/raw/${encodeURIComponent(id)}/${fileRel.split('/').map(encodeURIComponent).join('/')}`,
           ...(u.keep ? { keep: true } : {}),
           ...(u.mobile === false ? { mobile: false } : {}),
+          ...(offlineTab && tid === offlineTab ? { writeHost: true } : {}),
           ...(u.file && typeof u.empty === 'string' && u.empty ? { emptyFile: path.resolve(dir, u.empty) } : {}),
         };
       });

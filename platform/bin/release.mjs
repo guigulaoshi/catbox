@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // 发布：把要公开的仓库从一个锁定的提交导出、审完、推上 GitHub。人只做两件事：说「上线」（锁哪个提交）和确认推送。
 //   node platform/bin/release.mjs [status] [--json]      本机导出克隆和 GitHub 上各到哪一版、最近一次导出锁的哪个提交、正在导出没有
-//   node platform/bin/release.mjs export [--at <提交>]    锁住那个提交（默认 main 现在的样子）在独立工作树里导出到 runtime/oss/<仓库>，
+//   node platform/bin/release.mjs export [--at <提交>]    锁住那个提交（默认上次推送到私有总仓库的那个；紧急上线才写 --at main）在独立工作树里导出到 runtime/oss/<仓库>，
 //                                                        跑完整导出测试（export-review.mjs），结果记进 runtime/release/state.json；
-//                                                        之后 main 再多出来的提交不追。--no-ai 不让 Agent 逐文件读；
+//                                                        main 上还没推送的、之后再多出来的提交都不带。--no-ai 不让 Agent 逐文件读；
 //                                                        导出测试含 Windows 实机自测（win-check.mjs，没配就跳过，--no-windows 不跑）
 //   node platform/bin/release.mjs publish [--version vX.Y.Z] [--yes]
 //                                                        上次导出整轮全过才往下：先合线上改动；有改动的仓库提交、打附注标签
@@ -20,11 +20,12 @@ import '../lib/help.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { linkDirSync } from '../lib/os.mjs';
+import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
 import { renameRetrySync } from '../lib/portable.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { abortPending, releaseLock, failedPart, githubSlug, nextVersion, noteSources, notesProblem, parseVersion, prepareClone, releaseStatus, tagHeads, untestedMerge, verifyCloneFiles } from '../core/release.mjs';
+import { abortPending, lastPushed, releaseLock, failedPart, githubSlug, nextVersion, noteSources, notesProblem, parseVersion, prepareClone, releaseStatus, tagHeads, untestedMerge, verifyCloneFiles } from '../core/release.mjs';
 import { checkFirst, dropCheck } from '../core/release-ci.mjs';
 import { winCheck } from './win-check.mjs';
 import { findManifests } from './export-oss.mjs';
@@ -65,6 +66,20 @@ const sh = (c, args, opts = {}) => new Promise(resolve => {
   p.on('error', e => resolve({ code: 1, text: e.message }));
 });
 const die = msg => { throw new Error(msg); };
+// 真发布的每一次都记下来（各段多久、没成的原因），发完复盘用：core/retro.mjs
+const stages = [];
+const stage = name => { const now = Date.now(); if (stages.length) stages.at(-1).ms = now - stages.at(-1).at; if (name) stages.push({ name, at: now, ms: 0 }); };
+async function journal(fn) {
+  const at = Date.now(), file = path.join(home, 'release-runs.json'); let why = '';
+  try { await fn(); } catch (e) { why = e.message || String(e); throw e; } finally {
+    stage('');
+    if (stages.length) {
+      const runs = (await readJson(file, {})).runs || [];
+      await writeJson(file, { runs: [{ at, durationMs: Date.now() - at, ok: !why, ...(why ? { why: why.slice(0, 600) } : {}), stages: stages.map(({ name, ms }) => ({ name, ms })) }, ...runs].slice(0, 100) });
+      if (!why) { console.log('\n=== 复盘 ==='); await sh(process.execPath, [path.join(plat, 'bin', 'retro.mjs'), 'release']); }
+    }
+  }
+}
 
 // 锁定提交的独立工作树：导出和打安卓包都从它来，main 之后再怎么变都不影响
 function openFreeze(commit) {
@@ -122,8 +137,10 @@ async function status() {
 
 async function exportCmd() {
   if (Object.keys(readState().pending || {}).length) die('上次发布还有未完成的仓库：继续发布（publish --yes），或放弃这一版（abort）');
-  const at = opt('--at') || 'main';
+  const at = opt('--at') || lastPushed((...a) => tryGit(mainRoot, ...a)) || die('main 没有推送过的上游，不知道上次推送的是哪个提交：用 --at <提交> 写明');
   const commit = tryGit(mainRoot, 'rev-parse', '--verify', `${at}^{commit}`) || die(`没有这个提交：${at}`);
+  const unpushed = Number(tryGit(mainRoot, 'rev-list', '--count', `${commit}..main`)) || 0;
+  if (unpushed) console.log(`main 比锁定的提交多 ${unpushed} 个提交，这次不带`);
   if (tryGit(mainRoot, 'status', '--porcelain', '--untracked-files=no')) console.log('提醒：总仓库有没提交的改动，这次不带（只发锁定的提交）');
   ensureClones();
   writeState({ ...readState(), commit, at: Date.now(), ok: null });
@@ -134,7 +151,7 @@ async function exportCmd() {
     ({ code } = await sh(process.execPath, [path.join(freeze, 'platform', 'bin', 'export-review.mjs'), clones, ...['--no-ai', '--no-windows', '--all-tests'].filter(flag)], { cwd: freeze }));
   } finally { closeFreeze(); }
   writeState({ ...readState(), commit, ok: code === 0, done: Date.now() });
-  if (code !== 0) die('导出测试没全过（含 Windows 实机自测）：回源码修好合回 main，再从新的提交导出（或只把修复补到锁定的提交上：release.mjs export --at <补好的提交>）');
+  if (code !== 0) die('导出测试没全过（含 Windows 实机自测）：回源码修好合回 main，再只把修复补到锁定的提交上导出（release.mjs export --at <补好的提交>）');
   const st = readState();
   mkdirSync(notesDir, { recursive: true });
   const todo = [];
@@ -196,11 +213,12 @@ async function publish() {
   for (const x of plan) console.log(`\n── ${x.r} ${x.version} 的发版说明 ──\n${readFileSync(notesFile(x.r), 'utf8').trim()}\n`);
   for (const x of plan.filter(x => x.online.length)) console.log(`  ${x.r}：线上改过 ${x.online.length} 个文件，先合进来（${x.online.slice(0, 6).join('、')}${x.online.length > 6 ? ' 等' : ''}）`);
   if (!flag('--yes')) { console.log('只列了要做什么；确认推送加 --yes'); return; }
+  stage('合并和重测');
 
   const conflicts = [];
-  const pending = { ...(st.pending || {}) }, releases = { ...(st.releases || {}) };
+  const pending = { ...(st.pending || {}) }, releases = { ...(st.releases || {}) }, ciPassed = { ...(st.ciPassed || {}) };
   const pushed = st.published?.commit === st.commit ? [...(st.published.repos || [])] : [];
-  const saveProgress = () => writeState({ ...st, pending, releases, published: { at: Date.now(), commit: st.commit, repos: pushed } });
+  const saveProgress = () => writeState({ ...st, pending, releases, ciPassed, published: { at: Date.now(), commit: st.commit, repos: pushed } });
   const tmp = mkdtempSync(path.join(tmpdir(), 'catbox-release-'));
   const ready = [];
   try {
@@ -240,9 +258,10 @@ async function publish() {
       }
       ready.push({ r, dir, version, head, slug: githubSlug(git(dir, 'remote', 'get-url', 'origin')) });
     }
-    // 先在 GitHub 上跑过：几个仓库全过才往下发，有一个没过就谁都不发
+    // 先在 GitHub 上跑过：几个仓库全过才往下发，有一个没过就谁都不发；已全绿且内容没变的仓库下次直接复用
+    stage('等 GitHub 测试');
     const news = ready.filter(x => !remoteTags(x.dir).has(x.version)).map(x => ({ ...x, name: x.r }));
-    const checked = await checkFirst(news, { log: m => console.log(m), gh: async args => { const r = await sh('gh', args, { quiet: true }); if (r.code !== 0) throw new Error(r.text); return r.text; } });
+    const checked = await checkFirst(news, { log: m => console.log(m), passed: ciPassed, onPass: (name, key) => { ciPassed[name] = key; saveProgress(); }, gh: async args => { const r = await sh('gh', args, { quiet: true }); if (r.code !== 0) throw new Error(r.text); return r.text; } });
     if (checked.failed) {
       for (const x of news) delete pending[x.r];
       saveProgress();
@@ -251,6 +270,7 @@ async function publish() {
     if (!checked.ok) die(checked.why);
 
     // 安装包也在推之前打好：打不出来就停，主分支还没动
+    stage('打安装包');
     const packs = new Map();
     for (const { r, dir, version, slug } of ready) {
       const view = await sh('gh', ['release', 'view', version, '-R', slug, '--json', 'assets'], { quiet: true });
@@ -282,6 +302,7 @@ async function publish() {
       }
       packs.set(r, { view, assets });
     }
+    stage('推送和建 Release');
 
     for (const { r, dir, version, head, slug } of ready) {
       const ref = `refs/tags/${version}`;
@@ -300,6 +321,7 @@ async function publish() {
         : assets.length ? ['upload', version, '-R', slug, ...assets] : null;
       if (args && (await sh('gh', ['release', ...args])).code !== 0) die(`${r} 的 Release 没完成，可重跑发布继续 ${version}`);
       delete pending[r];
+      delete ciPassed[r];
       releases[r] = { version, commit: st.commit };
       const prev = pushed.findIndex(p => p.name === r);
       if (prev >= 0) pushed.splice(prev, 1);
@@ -307,6 +329,7 @@ async function publish() {
       saveProgress();
     }
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+  stage('从 GitHub 复查');
   if (pushed.length) await verify(pushed.map(p => p.name));
   if (conflicts.length) die(`这几个仓库合并有冲突，没推：\n  ${conflicts.join('\n  ')}\n在 runtime/oss/<仓库> 里解决冲突（git add），再跑 release.mjs publish --yes`);
 }
@@ -361,7 +384,7 @@ const locked = fn => async () => {
   if (!unlock) die('另一个导出或发布正在跑，等它结束再来');
   try { await fn(); } finally { unlock(); }
 };
-const cmds = { status, export: locked(exportCmd), publish: locked(publish), abort: locked(abort), verify: () => verify(argv.slice(1).filter(a => repos.includes(a)).length ? argv.slice(1).filter(a => repos.includes(a)) : repos) };
+const cmds = { status, export: locked(exportCmd), publish: locked(() => journal(publish)), abort: locked(abort), verify: () => verify(argv.slice(1).filter(a => repos.includes(a)).length ? argv.slice(1).filter(a => repos.includes(a)) : repos) };
 try {
   if (!Object.hasOwn(cmds, cmd)) die(`不认识的命令：${cmd}（status / export / publish / abort / verify）`);
   await cmds[cmd]();

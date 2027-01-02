@@ -6,14 +6,14 @@ import vm from 'node:vm';
 
 const code = await readFile(new URL('../web/sw.js', import.meta.url), 'utf8'), ORIGIN = 'https://box.test';
 // timers：给了就不真计时，由测试 tick(毫秒) 拨到那一刻
-async function worker(net, rows = new Map(), timers = null, { onLine = true } = {}) {
+async function worker(net, rows = new Map(), timers = null, { onLine = true, said = [], marks = new Set() } = {}) {
   const on = {}, asked = [];
   const url = k => new URL(typeof k === 'string' ? k : k.url, ORIGIN).href;
   const read = [];
   const cache = { match: async k => { read.push(url(k)); return rows.get(url(k))?.clone(); }, put: async (k, r) => { const u = url(k); rows.delete(u); rows.set(u, r); }, delete: async k => rows.delete(url(k)), keys: async () => [...rows.keys()].map(u => ({ url: u })) };
-  const self = { location: { origin: ORIGIN }, navigator: { onLine }, addEventListener: (t, f) => (on[t] ||= []).push(f), skipWaiting() {}, clients: { claim: async () => {}, matchAll: async () => [] } };
+  const self = { location: { origin: ORIGIN }, navigator: { onLine }, addEventListener: (t, f) => (on[t] ||= []).push(f), skipWaiting() {}, clients: { claim: async () => {}, matchAll: async () => [{ postMessage: m => said.push(m.catbox) }] } };
   const fetch = async r => { const u = new URL(typeof r === 'string' ? r : r.url, ORIGIN); asked.push(u.pathname); const res = await net(u); if (!res) throw new TypeError('断了'); Object.defineProperty(res, 'type', { value: 'basic' }); const clone = res.clone.bind(res); res.clone = () => { const c = clone(); Object.defineProperty(c, 'type', { value: 'basic' }); return c; }; return res; };
-  vm.runInNewContext(code, { self, caches: { open: async () => cache, match: cache.match }, fetch, URL, Response, Headers, AbortSignal, setTimeout: (f, ms) => (timers ? timers.push({ f, ms }) : setTimeout(f, ms).unref()), clearTimeout, console, Promise, Date });
+  vm.runInNewContext(code, { self, caches: { open: async () => cache, match: cache.match, has: async k => marks.has(k) }, fetch, URL, Response, Headers, AbortSignal, setTimeout: (f, ms) => (timers ? timers.push({ f, ms }) : setTimeout(f, ms).unref()), clearTimeout, console, Promise, Date });
   const fire = async (type, e) => { const wait = []; for (const f of on[type]) f({ ...e, waitUntil: p => wait.push(p), ports: [] }); await Promise.all(wait); };
   const get = async (p, dest = '', mode = 'cors', after = true, heads = {}) => {
     let out; const wait = [];
@@ -336,4 +336,18 @@ test('接口短时间里连着变：不一直写，但最后一次改动留得�
   await nextMs(); await ask();
   up = false; await w.offline(true);
   assert.equal(await ask(), 'm4', '还没到点就断网：给的也是最新那份');
+});
+
+test('大文件边下边报「还连着」，小的不报；断在半路不出错', async () => {
+  const said = [], big = new Uint8Array(70000);
+  let fail;
+  const w = await worker(u => new Response(u.pathname === '/raw/a/small.png' ? '小图' : u.pathname === '/raw/a/cut.png'
+    ? new ReadableStream({ start(c) { c.enqueue(big); fail = () => c.error(new TypeError('断了')); } }) : big,
+  { headers: { 'Content-Type': 'image/png', ...(u.pathname === '/raw/a/small.png' ? { 'Content-Length': '6' } : {}) } }), new Map(), null, { said });
+  await w.get('/raw/a/small.png', 'image');
+  assert.deepEqual(said, []);
+  await w.get('/raw/a/big.png', 'image');
+  assert.ok(said.includes('net-alive'));
+  const cut = w.get('/raw/a/cut.png', 'image', 'cors', false);
+  await cut; fail();
 });

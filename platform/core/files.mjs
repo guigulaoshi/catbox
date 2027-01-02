@@ -3,6 +3,7 @@
 import { constants } from 'node:fs';
 import { access, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sandboxCsp } from '../lib/csp.mjs';
@@ -100,6 +101,10 @@ export function decodeText(buf) {
 const LIST_MAX = 1000;
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
 const shortHome = p => tildify(p);
+
+// 平台自己的页（tabs/<页>/index.html）：把 web/shell-heal.js 整段写进 <head> 最前面，页面脚本没取到时自己救（服务正重启，单独引的文件也取不到）
+const healOf = plat => readFile(path.join(plat, 'web', 'shell-heal.js'), 'utf8').catch(() => '');
+const healed = (html, js) => (js ? html.replace(/<head(?:\s[^>]*)?>/i, m => `${m}<script>${js.replace(/<(?=\/script|!--)/gi, '\\x3c')}</script>`) : html);
 
 // code：内置页面所在的代码目录（猫窝的系统页在平台代码里，不在它的数据目录），/raw 读不到时再到这里找
 export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir = '', agyDir = path.join(homedir(), '.gemini', 'antigravity-cli', 'brain'), deviceAlive }) {
@@ -426,6 +431,16 @@ export function createFiles({ tree, roots = {}, code = {}, home = '', chatsDir =
       const name = path.basename(at.real), more = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
       if (inFrame(req)) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Catbox-Missing': '1', ...more }); res.end(framedPage(name)); return true; }
       if (!strict) { res.writeHead(302, { Location: `${outPages.issue(at.real, { remote, deviceId })}${url.search}`, ...more }); res.end(); return true; }
+    }
+    if (id === 'catbox' && code.catbox && !strict && /^tabs[\\/][^\\/]+[\\/]index\.html$/.test(path.relative(await realpath(code.catbox).catch(() => code.catbox), at.real))) {
+      const [html, js] = await Promise.all([readFile(at.real, 'utf8').catch(() => null), healOf(code.catbox)]);
+      if (html != null) {
+        const body = Buffer.from(healed(html, js)), tag = `W/"${createHash('sha1').update(body).digest('base64url').slice(0, 20)}"`;
+        const head = { ETag: tag, 'Content-Type': typeOf(at.real), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
+        if (sameTag(req, tag)) { res.writeHead(304, head); res.end(); return true; }
+        res.writeHead(200, { ...head, 'Content-Length': body.length }); res.end(req.method === 'HEAD' ? undefined : body);
+        return true;
+      }
     }
     // 外面来的网页 304 也带上隔离的头，不然浏览器会拿默认的头换掉存着的。
     // SVG 不管放在哪都当图片：待办配图、下载的附件、解开的包里都可能是外面来的，直接打开时一样不许跑

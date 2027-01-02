@@ -158,10 +158,10 @@ test('界面健壮性：代码页推送不误切待办页，英文模式周/行/
     let alertMsg = '';
     page.on('dialog', async d => { alertMsg = d.message(); await d.accept().catch(() => {}); });
     await page.goto(`${base}/tabs/settings/fallback.html?lang=en`, { waitUntil: 'domcontentloaded' });
-    await page.locator('#order .mp-chip').waitFor();
-    const chipText = await page.locator('#order').textContent();
-    assert.match(chipText, /high/);
-    assert.doesNotMatch(chipText, /[\u4e00-\u9fa5]/);
+    await page.locator('#card .mp-opt').first().waitFor();
+    const cardText = await page.locator('#card').innerText();
+    assert.match(cardText, /high/i);
+    assert.doesNotMatch(cardText, /[\u4e00-\u9fa5]/);
     await page.locator('#ok').click();
     await page.waitForFunction(() => !document.getElementById('ok').disabled);
     assert.match(alertMsg, /保存失败测试/);

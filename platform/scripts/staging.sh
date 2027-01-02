@@ -5,6 +5,18 @@
 #   scripts/staging.sh stop     停掉试用版，连同外壳
 [[ " $* " == *" --help "* || " $* " == *" -h "* ]] && { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0; }
 set -u
+# 参数不认识的先报用法，不动正在跑的外壳
+need=0
+for a in "$@"; do
+  if (( need )); then [[ "$a" == --* ]] && break; need=0; continue; fi
+  case "$a" in
+    --copy) need=1 ;;
+    --real-agent|--keep) ;;
+    start|shell|stop|info) [[ "$a" == "$1" ]] || { echo "不认识「$a」，什么都没做（用法：scripts/staging.sh --help）" >&2; exit 2; } ;;
+    *) echo "不认识「$a」，什么都没做（用法：scripts/staging.sh --help）" >&2; exit 2 ;;
+  esac
+done
+(( need )) && { echo "--copy 后面写对话编号，什么都没做" >&2; exit 2; }
 here="${0:A:h:h}"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 run="$here/bin/catbox-run.mjs"

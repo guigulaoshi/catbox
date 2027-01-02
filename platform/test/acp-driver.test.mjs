@@ -15,10 +15,10 @@ import { until } from './_until.mjs';
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-acp.mjs');
 
 async function drive(opts) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'acp-')), logFile = path.join(dir, 'calls.jsonl'), evs = [];
-  const d = createAcpDriver({ cwd: dir, bin: process.execPath, args: [fake], env: { ...process.env, FAKE_ACP_LOG: logFile }, ...opts(dir) }, e => evs.push(e));
+  const dir = await mkdtemp(path.join(tmpdir(), 'acp-')), logFile = path.join(dir, 'calls.jsonl'), evs = [], held = [];
+  const d = createAcpDriver({ cwd: dir, bin: process.execPath, args: [fake], env: { ...process.env, FAKE_ACP_LOG: logFile }, ...opts(dir) }, e => { evs.push(e); if (e.t === 'alive') held.push(d.steps().length); });
   const calls = async () => (await readFile(logFile, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
-  return { d, evs, calls, dir, done: async () => { d.close(); await rm(dir, { recursive: true, force: true }); } };
+  return { d, evs, held, calls, dir, done: async () => { d.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
 test('ACP：没有旧的就新开一段、报编号；发话时带上上下文、自动放行权限、收到回答', async () => {
@@ -105,6 +105,8 @@ test('ACP：思考和工具进度通知在干活时发出 alive 防误判卡住�
     t.d.send('思考一下');
     await until(() => t.evs.some(e => e.t === 'turn' && e.phase === 'done'));
     assert.ok(t.evs.filter(e => e.t === 'alive').length >= 2, 'agent_thought_chunk 和 tool_call_update 都发了 alive');
+    assert.equal(t.held.at(-1), 1, '没完的工具算手头没完的步');
+    assert.deepEqual(t.d.steps(), [], '这一轮完了就清空');
 
     t.evs.length = 0;
     t.d.send('TRIGGER_LIMIT_ISO');

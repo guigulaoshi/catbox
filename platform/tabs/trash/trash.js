@@ -1,4 +1,4 @@
-// 归档（左栏底下「+ 新对话」右边的图标打开）：归档的对话和它的下级对话，能恢复、能马上从本地删；30 天后从本地删掉，留一条「只在备份里有」的记录，
+// 归档（左栏底下那一行最右边的图标打开）：归档的对话和它的下级对话，能恢复、能马上从本地删；30 天后从本地删掉，留一条记录，写明备份里有没有，
 // 点「从备份取回」从快照里取回归档（后台跑，取的时候每几秒刷一次），再恢复到原处。数据来自 /api/trash（core/recycle.mjs）
 import { queued } from '../../web/queued.js';
 const $ = id => document.getElementById(id);
@@ -48,7 +48,7 @@ async function drawOnce(err) {
       row.classList.add('gone');
       const from = el('small', 'from', it.from); from.translate = false;
       what.append(name, el('small', '', it.backup === 'none' ? `${when(it.at)} 归档 · 本地已删除，没设备份，找不回来${sub}`
-        : it.backup === 'timemachine' ? `${when(it.at)} 归档 · 本地已删除，要从整机备份里找${sub}` : `${when(it.at)} 归档 · 本地已删除，只在备份里有${sub}`), from);
+        : it.backup === 'timemachine' ? `${when(it.at)} 归档 · 本地已删除，要从整机备份里找${sub}` : `${when(it.at)} 归档 · 本地已删除，${it.saved === 'none' ? '没备份过，找不回来' : it.saved === 'full' || it.saved === 'old' ? '只在备份里有' : '备份里有的话能取回'}${sub}`), from);
       if (it.fetching) what.append(el('small', 'busy', '正在从备份取回，可能要几分钟…'));
       else if (it.fetchError) what.append(el('small', 'err', `没取回来：${it.fetchError}`));
       if (it.canFetch) {
@@ -87,11 +87,17 @@ async function drawOnce(err) {
     };
     const gone = el('button', 'danger', '从本地删除'); gone.type = 'button';
     let sureTimer = 0;
-    // 点两下才删：第一下变红问一句
+    // 点两下才删：第一下先查备份里有没有，再变红问一句；备份里没有、不全、没查成的写出来，一直等着用户定，不自己变回去
     gone.onclick = async () => {
       if (gone.disabled) return;
       if (!gone.classList.contains('sure')) {
+        gone.disabled = true; gone.setAttribute('aria-busy', 'true'); gone.textContent = T('正在查备份…');
+        const got = await post('/api/trash/check', { tid: it.tid }).catch(() => ({ state: 'unknown' }));
+        gone.disabled = false; gone.removeAttribute('aria-busy');
         gone.classList.add('sure'); gone.textContent = T('确认从本地删除');
+        const risk = { none: '还没备份过，删了找不回来', unset: '没设备份，删了找不回来', old: `备份里只有 ${when(got.at)} 的，之后改的找不回来`, unknown: '没查到备份里有没有，删了可能找不回来' }[got.state];
+        refocus();
+        if (risk) { what.append(el('small', 'err', risk)); what.lastChild.setAttribute('role', 'alert'); return; }
         sureTimer = setTimeout(() => { gone.classList.remove('sure'); gone.textContent = T('从本地删除'); }, 4000);
         return;
       }

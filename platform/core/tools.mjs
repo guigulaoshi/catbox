@@ -132,50 +132,49 @@ export function createTools({ registry = REGISTRY, toolsDir, home, templatesDir 
     const t = list0().find(x => x.id === id);
     if (!t) throw Object.assign(new Error('清单里没有这个工具'), { status: 404 });
     if (installed(t)) return { ok: true, already: true };
-    if (jobs.get(id)?.state === 'running') return { ok: true, running: true };
+    if (jobs.get(id)?.state === 'running') return { ok: true, running: true, done: jobs.get(id).done };
     const rec = recipe(t);
     if (rec.how !== 'auto') throw Object.assign(new Error('这台电脑上要用户自己装'), { status: 409, install: rec });
     // 先占上「正在装」再 await：同一工具连点两次不会起两个安装进程
     const logDir = path.join(home, 'logs'), log = path.join(logDir, `tools-${id}.log`);
-    const job = { state: 'running', log, error: '', at: now() };
+    let resolve; const done = new Promise(r => { resolve = r; });   // 占上时就有：后来的也等得到这一次装完
+    const job = { state: 'running', log, error: '', at: now(), done };
     jobs.set(id, job);
     let fh;
     try {
       await mkdir(logDir, { recursive: true });
       if (t.managed) await mkdir(path.join(fill('{tools}'), id), { recursive: true });
       fh = await open(log, 'w');
-    } catch (e) { jobs.delete(id); throw e; }
+    } catch (e) { jobs.delete(id); resolve(false); throw e; }
     cache = null; onChange();
-    const done = new Promise(resolve => {
-      let settled = false;
-      const finish = async ok => {
-        if (settled) return;
-        settled = true;
-        await fh.close().catch(() => {});
-        cache = null; onChange(); resolve(ok);
-      };
-      let child;
-      try {
-        child = run(rec.run, { env: withNode(pathEnv(), path.join(home, 'run', 'bin')), stdio: ['ignore', fh.fd, fh.fd], windowsHide: true });
-      } catch (e) {
-        Object.assign(job, { state: 'failed', error: String(e?.message || e) });
-        void finish(false);
-        return;
-      }
-      child.on('error', e => {
-        Object.assign(job, { state: 'failed', error: String(e?.message || e) });
-        void finish(false);
-      });
-      child.on('exit', async code => {
-        if (settled) return;
-        if (code === 0 && installed(t)) {
-          jobs.delete(id);
-          const record = path.join(home, INSTALLED);
-          await writeJson(record, { ...await readJson(record, {}), [id]: { at: now(), run: rec.run } }).catch(() => {});
-          if (t.managed) await writeFile(path.join(fill('{tools}'), id, 'tool.json'), `${JSON.stringify({ name: t.name, kind: 'tool', use: t.use }, null, 2)}\n`).catch(() => {});
-        } else Object.assign(job, { state: 'failed', error: job.error || lastOf(log, 'why') || (code === 0 ? '装完了但还是找不到' : `退出码 ${code}`) });
-        await finish(!jobs.has(id));
-      });
+    let settled = false;
+    const finish = async ok => {
+      if (settled) return;
+      settled = true;
+      await fh.close().catch(() => {});
+      cache = null; onChange(); resolve(ok);
+    };
+    let child;
+    try {
+      child = run(rec.run, { env: withNode(pathEnv(), path.join(home, 'run', 'bin')), stdio: ['ignore', fh.fd, fh.fd], windowsHide: true });
+    } catch (e) {
+      Object.assign(job, { state: 'failed', error: String(e?.message || e) });
+      void finish(false);
+      return { ok: true, started: true, done };
+    }
+    child.on('error', e => {
+      Object.assign(job, { state: 'failed', error: String(e?.message || e) });
+      void finish(false);
+    });
+    child.on('exit', async code => {
+      if (settled) return;
+      if (code === 0 && installed(t)) {
+        jobs.delete(id);
+        const record = path.join(home, INSTALLED);
+        await writeJson(record, { ...await readJson(record, {}), [id]: { at: now(), run: rec.run } }).catch(() => {});
+        if (t.managed) await writeFile(path.join(fill('{tools}'), id, 'tool.json'), `${JSON.stringify({ name: t.name, kind: 'tool', use: t.use }, null, 2)}\n`).catch(() => {});
+      } else Object.assign(job, { state: 'failed', error: job.error || lastOf(log, 'why') || (code === 0 ? '装完了但还是找不到' : `退出码 ${code}`) });
+      await finish(!jobs.has(id));
     });
     return { ok: true, started: true, done };
   }

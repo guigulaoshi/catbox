@@ -87,6 +87,12 @@ test('工作树测试不污染主图：半路失败不写进主记录，通过�
     assert.equal(findPendingRun(home, 'dev-tests.json', 'bad'), null, '失败的不进暂存');
     savePendingRun(home, 'dev-tests.json', { at: 2, stamp: 'good', ok: true, pass: 5, fail: 0, durationMs: 200 });
     assert.equal(findPendingRun(home, 'dev-tests.json', 'good')?.pass, 5);
+    // 同一份代码后来没过：前面过的那次作废，合回时要重跑；别的代码的不动
+    savePendingRun(home, 'dev-tests.json', { at: 3, stamp: 'other', ok: true, pass: 7, fail: 0, durationMs: 200 });
+    savePendingRun(home, 'dev-tests.json', { at: 4, stamp: 'good', ok: false, pass: 4, fail: 1, durationMs: 200 });
+    assert.equal(findPendingRun(home, 'dev-tests.json', 'good'), null, '没过的盖掉以前过的');
+    assert.equal(findPendingRun(home, 'dev-tests.json', 'other')?.pass, 7);
+    savePendingRun(home, 'dev-tests.json', { at: 5, stamp: 'good', ok: true, pass: 5, fail: 0, durationMs: 200 });
     consumePendingRun(home, 'dev-tests.json', 'good');
     assert.equal(findPendingRun(home, 'dev-tests.json', 'good'), null, '入账后清掉暂存');
   } finally { rmSync(home, { recursive: true, force: true }); }
@@ -103,6 +109,7 @@ test('工作树测试不污染主图：半路失败不写进主记录，通过�
     mkdirSync(path.join(repo, 'templates', 'demo'), { recursive: true });
     writeFileSync(path.join(repo, 'platform', 'test', '.gitkeep'), '');
     copyFileSync(path.join(plat, 'test', '_tmp.mjs'), path.join(repo, 'platform', 'test', '_tmp.mjs'));
+    copyFileSync(path.join(plat, 'test', '_userdirs.mjs'), path.join(repo, 'platform', 'test', '_userdirs.mjs'));
     symlinkSync(path.join(plat, 'core'), path.join(repo, 'platform', 'core'), 'dir');
     symlinkSync(path.join(plat, 'lib'), path.join(repo, 'platform', 'lib'), 'dir');
     copyFileSync(path.join(plat, 'bin', 'test.mjs'), path.join(repo, 'platform', 'bin', 'test.mjs'));
@@ -169,11 +176,16 @@ test('工作树测试不污染主图：半路失败不写进主记录，通过�
     // 3. 跑过提交档后 main 有不冲突新提交：worktree-done 自动无冲突 rebase 直接合回、不重跑；手动无冲突 rebase 后凭 patchStamp 也免重跑
     git(repo, 'worktree', 'add', '-q', path.join(repo, '.worktrees', 'feat2'), '-b', 'feat2');
     const wt2 = path.join(repo, '.worktrees', 'feat2');
-    writeFileSync(path.join(wt2, 'templates', 'demo', 'check.mjs'), 'console.log("✔ 演示通过2 (1ms)");\n');
+    writeFileSync(path.join(wt2, 'templates', 'demo', 'check.mjs'), 'if (process.env.DEMO_FAIL) process.exit(1);\nconsole.log("✔ 演示通过2 (1ms)");\n');
     git(wt2, 'commit', '-qam', 'feat2 change');
     const okRun2 = spawnSync(process.execPath, ['bin/test.mjs', '--template', 'demo'], { cwd: path.join(wt2, 'platform'), env, encoding: 'utf8' });
     assert.equal(okRun2.status, 0, okRun2.stderr || okRun2.stdout);
     const pBefore = patchStamp(path.join(wt2, 'templates', 'demo'));
+    // 同一份代码再跑一遍没过（这里让它照环境变量挂）：不留着刚才那次通过；再跑过了才算
+    const again = ok => spawnSync(process.execPath, ['bin/test.mjs', '--template', 'demo'], { cwd: path.join(wt2, 'platform'), env: { ...env, DEMO_FAIL: ok ? '' : '1' }, encoding: 'utf8' }).status === 0;
+    assert.equal(again(false), false);
+    assert.equal(findPendingRun(env.CATBOX_HOME, 'dev-tests/demo.json', '', { patch: pBefore }), null, '后来没过的作数');
+    assert.equal(again(true), true);
     assert.ok(pBefore, '算出补丁指纹');
     // main 上同时推进一个不冲突的新提交
     writeFileSync(path.join(repo, 'templates', 'demo', 'other.txt'), 'main moved\n');

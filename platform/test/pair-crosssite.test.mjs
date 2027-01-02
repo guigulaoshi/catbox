@@ -69,3 +69,42 @@ test('配对页：中文输入法全角模式打的数字（１２３４５６�
     assert.equal(await page.inputValue('#pin'), '123456');
   } finally { await browser.close(); }
 });
+
+test('密码、配对码错太多次：各锁各的，都写还要等几秒、按钮点不了，到点自己放开', async t => {
+  const browser = await openBrowser();
+  if (!browser) return t.skip('没有无头浏览器');
+  try {
+    const page = await browser.newPage({ locale: 'en-US' }), lock = { pin: 60, login: 30 }, asked = [];
+    await page.route('**/*', r => {
+      const p = new URL(r.request().url()).pathname, kind = p.split('/').pop();
+      if (p === '/api/devices/auth-mode') return r.fulfill({ json: { password: true } });
+      if (lock[kind]) { asked.push(kind); return r.fulfill({ status: 429, json: { error: '错太多次', retryAfter: lock[kind] } }); }
+      if (p.startsWith('/api/')) return r.fulfill({ status: 403, json: { error: '未配对' } });
+      return r.fulfill({ path: path.join(platRoot, 'web', p === '/pair.js' ? 'pair.js' : 'pair.html') });
+    });
+    await page.clock.install();
+    await page.goto('http://pair.test/');
+    const state = () => page.evaluate(() => [document.getElementById('err').textContent.replace(/\d+/, 'N'), document.getElementById('go').disabled]);
+    const said = () => page.waitForFunction(() => /Too many/.test(document.getElementById('err').textContent));
+    const LOCKED = ['Too many attempts, try again in Ns', true];
+    await page.fill('#pw', 'nope-nope'); await page.click('#go'); await said();
+    await page.fill('#pw', 'again-again');
+    assert.deepEqual(await state(), LOCKED);
+    // 密码锁着，配对码照样能试；它自己锁了也说清楚
+    await page.click('#tab-pin'); await page.fill('#pin', '123456');
+    assert.deepEqual(await state(), ['', false]);
+    await page.click('#go'); await said();
+    assert.deepEqual(asked, ['login', 'pin']);
+    await page.fill('#pin', '654321');
+    assert.deepEqual(await state(), LOCKED);
+    // 30 秒到了：密码放开，配对码还锁着；60 秒都放开，字还在
+    await page.clock.runFor(31000);
+    assert.deepEqual(await state(), LOCKED);
+    await page.click('#tab-pw');
+    assert.deepEqual(await state(), ['', false]);
+    await page.click('#tab-pin');
+    assert.deepEqual(await state(), LOCKED);
+    await page.clock.runFor(31000);
+    assert.deepEqual(await state(), ['', false]);
+  } finally { await browser.close(); }
+});

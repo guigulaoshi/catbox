@@ -205,6 +205,16 @@ export function killTree(pid, signal = 'SIGTERM') {
 // 这一整棵还有没有活着的（killTree 收的那些）：外层 shell 先走了、里面的还在收尾也算活着
 export const treeAlive = pid => { if (!IS_WIN) { try { process.kill(-pid, 0); return true; } catch (e) { if (e.code === 'EPERM') return true; } } return alive(pid); };
 
+// 收干净一整棵再回：先请它退，graceMs 还没退完的强停，等真没了（起的时候要 group: true 或 detached: true）
+export async function stopTree(pid, { graceMs = 3000 } = {}) {
+  if (IS_WIN) return void await endTreeWin(pid);
+  const gone = async ms => { for (const end = Date.now() + ms; treeAlive(pid);) { if (Date.now() > end) return false; await new Promise(r => setTimeout(r, 50)); } return true; };
+  killTree(pid, 'SIGTERM');
+  if (await gone(graceMs)) return;
+  killTree(pid, 'SIGKILL');
+  await gone(1000);
+}
+
 // Windows 上收干净一整棵：照进程表定名单，只收名单上的（不用 /T：它连带收掉的那些不在名单上，它们刚起的子进程就认不出来了）；
 // 收完再对一遍，上级是刚收掉的、名单定完才冒出来的接着收，找不到为止。一开始就在、又不在名单上的一律不碰。
 // 回一共收了哪些进程号。别的系统按进程组收，用 killTree 就够

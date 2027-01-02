@@ -14,6 +14,7 @@ import { createArchive } from './archive.mjs';
 import { createChatFiles } from './chat-files.mjs';
 import { pagesOf } from './new-pages.mjs';
 import { CONTINUE } from './handoff.mjs';
+import { goOnText } from './go-on.mjs';
 import { RESTARTED, takeRestartBy } from '../start-plan.mjs';
 
 export const CUT_NOTE = '上次退出时这一轮被打断了，接着做';
@@ -23,6 +24,7 @@ import { ACP_AGENTS } from './acp-agents.mjs';
 import { killTree, spawnCommand, strayNetPath } from '../os.mjs';
 import { sendFile } from '../send-file.mjs';
 import { sameTag } from '../slim.mjs';
+import { smallOf } from './small-pic.mjs';
 import { claudeDir, codexDir } from './dirs.mjs';
 
 // tune：给每段对话的看门参数（测试里调短）
@@ -74,7 +76,7 @@ export async function imageIn(want, roots) {
 }
 // 没人看着、闲着的对话最多留这么多个热着（一个 Agent 进程两三百兆）：一口气点开二十段，超出的先收最早闲下来的，再点开从对话记录接上
 export const MAX_IDLE = 3;
-export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onHandoffDone = () => {}, onLimit = () => {}, stillWaiting = async () => false, locationFor = null, refresh = null, uidOf = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
+export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', drivers = DRIVERS, tune = {}, onNative = () => {}, onHandoffDone = () => {}, onLimit = () => {}, stillWaiting = async () => false, locationFor = null, lang = () => 'zh', refresh = null, uidOf = null, version = agent => drivers[agent] === DRIVERS[agent] ? cliVersion(agent) : '', ensureLocal = ensureOllama, unloadLocal = unloadOllama, localIdleMs = LOCAL_IDLE_MS, localLeaveMs = 3000, maxIdle = MAX_IDLE }) {
   const versions = new Map();
   // 额度、中断、对话还是终端这几样按对话的 uid 记（chat-files.mjs）；whos：开着的各段是谁
   const files = createChatFiles(runtimeDir, { uidOf }), whos = new Map();
@@ -120,7 +122,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     if (!rec) return null;
     files.set('cut', who, null);
     if (rec.at && (Date.now() - rec.at > 24 * 3600e3 || rec.at < clearedAt)) return null;
-    return { at: rec.at || 0, text: String(rec.text || ''), go: String(rec.go || ''), open: Array.isArray(rec.open) ? rec.open : null, rest: Array.isArray(rec.rest) ? rec.rest : [], lost: rec.lost || null, crash: !!rec.crash };
+    return { at: rec.at || 0, text: String(rec.text || ''), go: goOnText(String(rec.go || ''), lang() === 'en'), open: Array.isArray(rec.open) ? rec.open : null, rest: Array.isArray(rec.rest) ? rec.rest : [], lost: rec.lost || null, crash: !!rec.crash };
   };
   // 还等着接着做的（服务重启前正在干活的那几段，给 uid，没有的给编号）：主服务起来后挨个打开，打开时自动发 go
   const pendingInterrupted = () => files.entries('cut').filter(([, v]) => (v?.go || v?.rest?.length || v?.lost) && !(v.at && Date.now() - v.at > 24 * 3600e3)).map(([id]) => id);
@@ -221,7 +223,7 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
         id, agent: spec.agent, drivers, cachedItems, secret: !!where.secret,
         limit: files.get('limits', who),
         onLimit: v => { files.set('limits', who, v); if (v) Promise.resolve(onLimit(id, v)).catch(() => {}); },
-        options: { earlier, open: cut?.open || null, rest: cut?.rest || [], lost: cut?.lost || null, crash: !!(cut?.crash && cut.go), again: !!cut?.go && prompt === cut.go, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', locationFingerprint: spec.locationFingerprint || '', noteBook, pages: () => pagesOf(where.cwd || ''), blank: { get: () => files.get('blank', who)?.native || '', set: v => files.set('blank', who, v ? { native: v } : null) }, handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
+        options: { earlier, open: cut?.open || null, rest: cut?.rest || [], lost: cut?.lost || null, crash: !!(cut?.crash && cut.go), again: !!cut?.go && prompt === cut.go, cwd: where.cwd, resume: spec.resume || '', last: !!spec.last, sessionId: spec.sessionId || '', prompt, notes: spec.notes || '', locationFingerprint: spec.locationFingerprint || '', noteBook, pages: () => pagesOf(where.cwd || ''), blank: { get: () => files.get('blank', who)?.native || '', set: v => files.set('blank', who, v ? { native: v } : null) }, unsaid: () => archive?.unsaid(id, { agent: spec.agent || '', native: spec.resume || '', home: where.cwd || '' }), handoff: spec.handoff || '', keepHistory: !!spec.keepHistory, env: agentEnv(process.env, { ...where.env, CATBOX_EDIT_ID: id, CATBOX_EDIT_DIR: where.cwd || '', CATBOX_AGENT: spec.agent || '' }), greet, ...(spec.tune || {}) },
         onFarewell: text => farewells.set(key, text),
         // 收掉、Agent 自己退出时还排着的：记下来，重新打开这一条接着送；页面先来接的也一样，只开一份
         // later：叫醒时起不来的，只记着，等下回打开
@@ -327,25 +329,36 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     if (req.method === 'GET' && p === '/api/agent/stream') {
       if (!s) { send(404, { error: '这一条还没有对话' }); return true; }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-      const beat = setInterval(() => res.write(': 在\n\n'), 20000);
+      let closed = false, off = () => {};
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        clearInterval(beat);
+        off();
+        if (LOCAL_AGENTS.has(s.agent) && !s.watchers() && !s.warming && !['run', 'ask'].includes(s.phase)) scheduleLeaveClose(id, s);
+      };
+      const beat = setInterval(() => {
+        if (res.destroyed || res.writableEnded) { cleanup(); return; }
+        try { res.write(': 在\n\n'); } catch { try { res.destroy(); } catch {} cleanup(); }
+      }, 20000);
+      beat.unref?.();
       cancelLeave(id);
       // 对话没了（关掉、Agent 退出）就结束这条推送，页面重新接
       // last=N：接上来那份整的只给末尾几条（from 是第一条排第几），手机上不用每切一次就重传几百 KB；后面的改动照旧一条条给
       const last = Math.max(0, Math.floor(Number(url.searchParams.get('last')) || 0));
       let first = true;
-      const off = s.listen(msg => {
+      off = s.listen(msg => {
+        if (closed || res.destroyed || res.writableEnded) { cleanup(); return; }
         const from = first && last && msg.op === 'reset' ? Math.max(0, msg.items.length - last) : 0;
         first = false;
-        res.write(`data: ${JSON.stringify(from ? { ...msg, from, items: msg.items.slice(from) } : msg)}\n\n`);
+        try { res.write(`data: ${JSON.stringify(from ? { ...msg, from, items: msg.items.slice(from) } : msg)}\n\n`); } catch { try { res.destroy(); } catch {} cleanup(); return; }
         if (msg.op === 'phase' && msg.phase === 'gone') { clearInterval(beat); res.end(); }
         // 本地 Agent 在后台跑完当前轮且没人盯着时，立刻进入收尾回收
         if (msg.op === 'phase' && LOCAL_AGENTS.has(s.agent) && !['run', 'ask', 'gone'].includes(msg.phase) && !s.watchers()) scheduleLeaveClose(id, s);
       });
-      req.on('close', () => {
-        clearInterval(beat);
-        off();
-        if (LOCAL_AGENTS.has(s.agent) && !s.watchers() && !s.warming && !['run', 'ask'].includes(s.phase)) scheduleLeaveClose(id, s);
-      });
+      req.on?.('close', cleanup);
+      res.on?.('close', cleanup);
+      res.on?.('error', cleanup);
       return true;
     }
     // 整段对话（换 Agent 时写交接稿、以及前台运行详情弹窗用）
@@ -359,9 +372,12 @@ export function createAgentHost({ runtimeDir, archiveDir = '', uploadsDir = '', 
     }
     // 对话里提到的本机图片（Agent 写的 file:// 或绝对路径）：允许当前项目目录、平台目录、运行目录以及各家 Agent 产物/临时目录
     if (req.method === 'GET' && p === '/api/agent/image') {
-      const file = await imageIn(String(url.searchParams.get('path') || ''), [cwds.get(id), HOME_DIR, path.dirname(runtimeDir), ...AGENT_IMAGE_ROOTS]);
+      let file = await imageIn(String(url.searchParams.get('path') || ''), [cwds.get(id), HOME_DIR, path.dirname(runtimeDir), ...AGENT_IMAGE_ROOTS]);
       if (!file) { send(404, { error: '没有这张图' }); return true; }
-      const mime = IMAGE_TYPES[path.extname(file).toLowerCase()];
+      let mime = IMAGE_TYPES[path.extname(file).toLowerCase()];
+      // small=1：对话里那一小格要的，有小图给小图，没有照旧给原图
+      const small = url.searchParams.get('small') === '1' ? await smallOf(file) : null;
+      if (small) ({ file, mime } = small);
       if (!mime) { send(404, { error: '没有这张图' }); return true; }
       // 每次都来问：文件没变回 304，被盖成新的就给新的
       const info = await stat(file).catch(() => null);

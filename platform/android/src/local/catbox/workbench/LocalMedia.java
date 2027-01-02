@@ -240,6 +240,10 @@ final class LocalMedia implements LocalMediaEngine.Env {
     engine.dropHost(host);
   }
 
+  void dropCache(String host) {
+    engine.dropCache(host);
+  }
+
   JSONObject list(String host) {
     JSONObject o = new JSONObject();
     JSONArray arr = new JSONArray();

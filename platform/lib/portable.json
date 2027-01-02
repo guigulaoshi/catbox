@@ -25,6 +25,29 @@
       ]
     },
     {
+      "source": "platform/web/tone.js",
+      "copies": [
+        "templates/kidstudy/web/tone.js",
+        "templates/life/tasks/web/tone.js",
+        "templates/media/media/web/tone.js",
+        "templates/trip-planner/app/public/tone.js",
+        "templates/vibecut/engine/web/tone.js",
+        "templates/vibecut/web/recorder/tone.js",
+        "templates/wechat/web/tone.js"
+      ]
+    },
+    {
+      "source": "platform/web/keep.js",
+      "copies": [
+        "templates/kidstudy/web/keep.js",
+        "templates/life/tasks/web/keep.js",
+        "templates/media/media/web/keep.js",
+        "templates/trip-planner/app/public/keep.js",
+        "templates/vibecut/engine/web/keep.js",
+        "templates/wechat/web/keep.js"
+      ]
+    },
+    {
       "source": "platform/web/swipe.js",
       "copies": [
         "templates/kidstudy/web/swipe.js",
@@ -55,6 +78,12 @@
       "source": "platform/lib/pack-run.mjs",
       "copies": [
         "templates/media/media/lib/pack-run.mjs"
+      ]
+    },
+    {
+      "source": "platform/test/_userdirs.mjs",
+      "copies": [
+        "templates/media/media/test/_userdirs.mjs"
       ]
     },
     {

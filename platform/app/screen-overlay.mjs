@@ -97,6 +97,7 @@ export function overlayHtml(holder, { chatName = '', lang = 'zh' } = {}) {
 export function startScreenOverlay({ home, BrowserWindow, screen, headless = false, isRemote = () => false, log = () => {} }) {
   let win = null;
   let stopped = false;
+  let broken = false;
   let sseAbort = null;
   let pollTimer = null;
   let reconnectTimer = null;
@@ -121,6 +122,18 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
     }
   };
 
+  // 还是被系统拉大了：宁可不提示，也不能盖住整个屏幕。收掉并停用到下次打开猫窝，不反复开了又黑
+  const dropStretched = () => {
+    if (!win || win.isDestroyed()) return false;
+    const { width, height } = win.getBounds();
+    if (!win.isFullScreen() && width <= OVERLAY_W * 1.5 && height <= OVERLAY_H * 1.5) return false;
+    broken = true;
+    log('屏幕提示浮窗被系统拉大，已收掉', new Error(`${width}x${height}`));
+    const w = win; win = null; lastSig = '';
+    try { w.destroy(); } catch { /* ignore */ }
+    return true;
+  };
+
   const ensureWin = () => {
     if (win && !win.isDestroyed()) return win;
     const b = overlayBounds(screen.getPrimaryDisplay().workArea);
@@ -133,6 +146,9 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
       movable: false,
       minimizable: false,
       maximizable: false,
+      fullscreenable: false,   // 默认是可全屏的：猫窝主窗口在全屏时，macOS 会把它也拉成整屏，屏幕和截屏全黑
+      maxWidth: OVERLAY_W,
+      maxHeight: OVERLAY_H,
       closable: false,
       focusable: false,
       skipTaskbar: true,
@@ -144,6 +160,7 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
     try { win.setIgnoreMouseEvents(true, { forward: true }); } catch { /* ignore */ }
     raiseOverlay(win);
     win.on('closed', () => { win = null; lastSig = ''; });
+    for (const e of ['resize', 'enter-full-screen']) win.on(e, dropStretched);
     return win;
   };
 
@@ -166,12 +183,12 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
     return syncing;
   }
   async function syncOnce() {
-    if (stopped || headless || isRemote()) { hide(); return; }
+    if (stopped || broken || headless || isRemote()) { hide(); return; }
     const data = await fetch(`${home}api/locks`, { signal: AbortSignal.timeout(2500) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
     const holder = pickScreenHolder(data);
     if (!holder) { hide(); return; }
     await refreshMeta(!!(holder.chat && !nameMap.has(holder.chat)));
-    if (stopped) return;   // 正在退出：别再新开一个关不掉的窗口
+    if (stopped || broken) return;   // 正在退出或已被系统拉大停用：别再新开窗口
     const chatName = nameMap.get(holder.chat) || '';
     const sig = `${lang}|${holder.chat}|${chatName}|${holder.what}`;
     const w = ensureWin();
@@ -181,9 +198,10 @@ export function startScreenOverlay({ home, BrowserWindow, screen, headless = fal
       const html = overlayHtml(holder, { chatName, lang });
       await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(err => log('屏幕提示浮窗加载失败', err));
     }
-    if (!stopped && !w.isDestroyed() && !w.isVisible()) {
+    if (!stopped && !broken && !w.isDestroyed() && !w.isVisible()) {
       try { w.showInactive(); } catch { w.show(); }
     }
+    dropStretched();
   }
 
   const syncSoon = () => {

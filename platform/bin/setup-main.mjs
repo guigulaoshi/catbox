@@ -15,6 +15,7 @@ import { ACP_AGENTS } from '../lib/agent/acp-agents.mjs';
 import { homeDir, homeProblem } from '../lib/home.mjs';
 import { personalDir } from '../lib/places.mjs';
 import { settingFile, THEME } from '../core/personal.mjs';
+import { onlyArgs } from '../lib/args.mjs';
 import { cliSay } from '../core/cli-lang.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +24,7 @@ if (args.has('--help') || args.has('-h')) {
   console.log('用法：node platform/bin/setup.mjs [--check] [--no-app] [--json] [--lang zh|en]');
   process.exit(0);
 }
+onlyArgs('node platform/bin/setup.mjs [--check] [--no-app] [--json] [--lang zh|en]', { flags: ['--check', '--no-app', '--json'], values: ['--lang'] });   // 写错的停下：--check 写错就真起服务、打外壳了
 // 语言：浏览器报的语言靠不住（手机设成英文、Agent App 的预览栏一律报英文），用户跟 Agent 说话用的语言最准，装的时候就定下来
 const argv = process.argv.slice(2), at = argv.indexOf('--lang'), eq = argv.find(a => a.startsWith('--lang='));
 const lang = at >= 0 ? argv[at + 1] : eq ? eq.slice(7) : '';

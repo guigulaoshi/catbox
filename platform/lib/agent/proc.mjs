@@ -8,6 +8,7 @@ import { exitWhy } from './plain.mjs';
 import { isolationEnv } from '../agent-isolate.mjs';
 import { loginEnv, sessionVar } from '../login-env.mjs';
 import { svcOffset } from '../portable.mjs';
+import { toolsEnv } from '../places.mjs';
 
 // 子进程的环境：别把起这个服务的那个 Agent 的会话变量，以及当前 CatBox 实例变量（CATBOX_HOME、CATBOX_PORT…）带进去，
 // 免得 Agent 另起干净试装实例或跑脚本时误覆盖正式版运行目录；PATH 补上常见位置（从图形程序里起来时没有 Homebrew）
@@ -29,7 +30,7 @@ export function agentEnv(base = process.env, extra = {}) {
     if (sessionVar(k) || ['CLAUDECODE', 'AI_AGENT', 'BAGGAGE', 'CLAUDE_PID', 'ELECTRON_RUN_AS_NODE'].includes(k) || INSTANCE_ENV.test(k)) continue;
     env[k] = v;
   }
-  return { ...loginEnv(withPath(env, { first: agentPath(base) })), CATBOX_API: apiOf(base), ...offsetEnv(base), ...lockEnv(base), ...isolationEnv(base), LANG: env.LANG || 'zh_CN.UTF-8', ...extra };
+  return { ...loginEnv(withPath(env, { first: agentPath(base) })), CATBOX_API: apiOf(base), ...toolsEnv(base), ...offsetEnv(base), ...lockEnv(base), ...isolationEnv(base), LANG: env.LANG || 'zh_CN.UTF-8', ...extra };
 }
 
 const MAX_LINE = 32 << 20;
@@ -127,6 +128,7 @@ export function spawnLines(command, args, { cwd, env = agentEnv(), onMessage, on
   });
   return {
     child,
+    pid: () => child.pid || 0,
     write: obj => { if (!gone && child.stdin.writable) child.stdin.write(`${JSON.stringify(obj)}\n`); },
     alive: () => !gone,
     stderr: () => err,
@@ -181,6 +183,7 @@ export function createRpc({ command, args, cwd, env, jsonrpc = true, onNotify = 
     },
   });
   return {
+    pid: proc.pid,
     proc,
     call: (method, params) => new Promise((resolve, reject) => {
       if (!proc.alive()) return reject(new Error('Agent 已经退出'));

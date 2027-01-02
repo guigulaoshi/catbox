@@ -257,6 +257,9 @@ export function verifyCloneFiles(localDir, remoteDir) {
   return { ok: !missing.length && !extra.length && !missingKey.length, missing, extra, missingKey, count: remote.size };
 }
 
+// 上次推送到私有总仓库的提交：导出和上线默认发它，main 上还没推送的不带。没推送过回空。g 是跑 git 的函数，出错回 null
+export const lastPushed = g => g('rev-parse', '--verify', '-q', 'main@{upstream}^{commit}') || '';
+
 // export / publish / abort 同时只跑一个：拿到返回放锁函数，别人占着返回 null；占锁的进程没了就接手
 export function releaseLock(file) {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -292,5 +295,5 @@ export function abortPending(state, clones) {
     done.push({ name: r, version, online });
   }
   for (const drop of tags) drop();
-  return { state: { ...state, pending: {}, releases, ok: null }, done };
+  return { state: { ...state, pending: {}, ciPassed: {}, releases, ok: null }, done };
 }

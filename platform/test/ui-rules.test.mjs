@@ -38,6 +38,15 @@ test('连不上电脑的页面：中文界面出中文，别的语言一律英�
   assert.match(read('app/main.mjs'), /lang: lang\.cur \}\)/, '打开时带上外壳的语言');
 });
 
+test('右栏页签图标：「稿子」页签与录像/录音一样使用麦克风图标', () => {
+  const fn = /function tabIconSvg[\s\S]*?\n\}/.exec(read('web/shell.js'))?.[0];
+  assert.ok(fn, '找到 tabIconSvg');
+  const icon = name => vm.runInNewContext(`${fn}; tabIconSvg(name, '')`, { name });
+  assert.equal(icon('稿子'), icon('录音'));
+  assert.equal(icon('稿子'), icon('录像'));
+  assert.match(icon('稿子'), /rect x="9" y="2" width="6" height="12"/);
+});
+
 
 // 只装样式表和几个元素，量浏览器算出来的样子
 async function styled(files, html, more, look) {

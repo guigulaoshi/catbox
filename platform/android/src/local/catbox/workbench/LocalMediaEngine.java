@@ -681,13 +681,16 @@ final class LocalMediaEngine {
     return true;
   }
 
-  void dropHost(String host) {
+  void dropHost(String host) { drop(host, false); }
+  // 只清从电脑下来的小版本，相册原片的登记留着
+  void dropCache(String host) { drop(host, true); }
+  private void drop(String host, boolean cacheOnly) {
     List<String> toRelease = new ArrayList<>();
     List<String> droppedKeys = new ArrayList<>();
     synchronized (this) {
       for (Iterator<Entry> it = entries.values().iterator(); it.hasNext(); ) {
         Entry e = it.next();
-        if (!e.host.equals(host)) continue;
+        if (!e.host.equals(host) || (cacheOnly && !"cache".equals(e.kind))) continue;
         it.remove();
         e.run++;
         abortLocked(e);

@@ -238,7 +238,18 @@ test('在对话里重启：起的服务不带调用方变量；发起重启的�
     await host2.open('b.other', { cwd: top, spec: { agent: 'antigravity', resume: 'n2' } });
     await until(() => sent.length >= 2, '两段都接着做');
     assert.deepEqual(Object.fromEntries(sent.map(([k, t]) => [k, t.split('【用户这次说的】\n').pop()])), { n1: RESTARTED, n2: '接着做。' });
-    host2.closeAll();
+    // 英文界面：接着做的那句是英文；对话服务照个人数据目录里的设置认语言，读不到算中文
+    const { uiLang } = await import('../chat-server.mjs'), was = process.env.CATBOX_DATA;
+    try {
+      process.env.CATBOX_DATA = top; assert.equal(uiLang(), 'zh');
+      await writeFile(path.join(top, 'theme.json'), '{"lang":"en"}'); assert.equal(uiLang(), 'en');
+    } finally { if (was === undefined) delete process.env.CATBOX_DATA; else process.env.CATBOX_DATA = was; }
+    host2.shutdown(); sent.length = 0;
+    const host3 = createAgentHost({ runtimeDir: top, drivers: { antigravity: mk() }, version: async () => '', lang: () => 'en' });
+    await host3.open('b.other', { cwd: top, spec: { agent: 'antigravity', resume: 'n2' } });
+    await until(() => sent.length >= 1, '接着做');
+    assert.match(sent[0][1], /Continue the work that was interrupted\.$/);
+    host3.closeAll();
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
@@ -401,5 +412,28 @@ test('新开以后一句没说过的那段接不上：安静地再开一段；�
     again.send('说句话'); host.close('one'); await host.flush();
     assert.equal(told(await open('t2')), true);
     host.closeAll();
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+test('没有「还没说过话」记号的老数据：换到这家后一句没说过的不提接不上；说过话的、认不准的照样提', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-unsaid-'));
+  try {
+    const { createArchive } = await import('../lib/agent/archive.mjs');
+    const mk = (opts, emit) => { let id = opts.resume; return {
+      kind: 'codex', id: () => id,
+      async start() { if (opts.resume) emit({ t: 'fresh', text: 'no rollout found' }); id = 'new'; emit({ t: 'id', id }); },
+      async history() { return []; }, send() {}, answer() { return false; }, interrupt() {}, close() {},
+    }; };
+    const dir = path.join(top, 'history'), old = createArchive({ dir });
+    const say = (id, at, agent, native) => old.append(id, [{ k: 'me', text: `话${at}`, at }, { k: 'ai', text: '好', at: at + 1 }], { agent, native, home: path.join(top, id) });
+    await say('blank', 1000, 'claude', 'c1');
+    await say('said', 1000, 'claude', 'c1'); await say('said', 2000, 'codex', 'x1');
+    await say('back', 1000, 'codex', 'x1'); await say('back', 2000, 'claude', 'c1');
+    await say('vague', 1000, 'codex', ''); await say('vague', 2000, 'claude', 'c1');
+    await say('same', 1000, 'claude', 'c1'); await say('same', 2000, 'codex', 'x0');
+    const host = createAgentHost({ runtimeDir: top, archiveDir: dir, drivers: { codex: mk }, version: async () => '' }), got = {};
+    for (const id of ['blank', 'said', 'back', 'vague', 'same']) got[id] = (await host.open(id, { cwd: path.join(top, id), spec: { agent: 'codex', resume: 'x1' } })).snapshot().items.some(x => x.k === 'note' && /新开了一段/.test(x.text));
+    assert.deepEqual(got, { blank: false, said: true, back: true, vague: true, same: true });
+    host.closeAll(); await host.flush();
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

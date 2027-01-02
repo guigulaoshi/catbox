@@ -10,6 +10,7 @@ import path from 'node:path';
 import { readdir, readFile } from 'node:fs/promises';
 import { THEME } from './personal.mjs';
 import { readJson, readJsonStrict, writeJson } from '../lib/agent/jsonfile.mjs';
+import { etagOf, sameTag } from '../lib/slim.mjs';
 
 const SETS = {
   light: { paper: '#ffffff', ink: '#14151a', mute: '#7b7f8c', line: '#e7e8ec', wash: '#f1f2f5', side: '#f7f7f9', code: '#f6f6f8', 'honey-deep': '#fde9b0', bar: '#fae8be', 'bar-line': '#e5cb8d', bad: '#c62828' },
@@ -72,7 +73,6 @@ export function createTheme({ dataDir, root, templatesDir = '', events = null, o
     }
     if (req.method === 'GET' && p === '/i18n.js') {
       const code = await readFile(path.join(root, 'web', 'i18n.js'), 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       const words = await templateWords({ templatesDir, selfDir: root }).catch(() => ({}));
       const t = await inLine(async () => {
         try {
@@ -86,7 +86,12 @@ export function createTheme({ dataDir, root, templatesDir = '', events = null, o
           return null;
         }
       });
-      res.end(`window.CATBOX_LANG = ${JSON.stringify(langOf(t))};\nwindow.CATBOX_WORDS = ${JSON.stringify(words)};\n${code}`);
+      // 每个框都要引它：每次来问，没变（语言、词表都算在里面）回 304，慢网上不一遍遍下
+      const js = `window.CATBOX_LANG = ${JSON.stringify(langOf(t))};\nwindow.CATBOX_WORDS = ${JSON.stringify(words)};\n${code}`, tag = etagOf(js);
+      const head = { 'Cache-Control': 'no-cache', ETag: tag, Vary: 'Accept-Language' };
+      if (sameTag(req, tag)) { res.writeHead(304, head); res.end(); return true; }
+      res.writeHead(200, { ...head, 'Content-Type': 'text/javascript; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+      res.end(js);
       return true;
     }
     if (req.method === 'GET' && p === '/api/theme') { const t = await readJson(file, null); send(200, viewOf(t)); return true; }

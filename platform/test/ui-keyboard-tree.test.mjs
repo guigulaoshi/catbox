@@ -52,6 +52,12 @@ test('左栏只用键盘：菜单进得去出得来，焦点不掉到页面外',
     await page.keyboard.press('Enter');
     await page.waitForSelector('.node[data-id="notes"]', { state: 'detached' });
     await page.waitForFunction(() => document.activeElement && document.activeElement !== document.body);
+    // 最上面那个钮（不在树里）开的菜单，Tab 关掉也回到它
+    await page.focus('#home');
+    await page.keyboard.press('Shift+F10');
+    await page.waitForFunction(() => document.getElementById('menu').contains(document.activeElement));
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'home');
     // 归档页里只用键盘恢复：列表重画后焦点还在弹窗里，不掉没
     await page.focus('#recycle');
     await page.keyboard.press('Enter');

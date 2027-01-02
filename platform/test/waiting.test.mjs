@@ -68,8 +68,8 @@ test('/api/chat/icon：引到这段对话的图标', async () => {
   try {
     { const [code, to] = await at('trip'); assert.equal(code, 302); assert.match(to, /^\/api\/templates\/icon\/trip\?v=\d+$/); }
     assert.match((await at('own'))[1], /^\/raw\/own\/\.catbox\/icon\.svg/);
-    assert.deepEqual(await at('catbox'), [302, '/logo.svg']);
-    assert.deepEqual(await at('没有'), [302, '/cat-default.svg']);
+    assert.deepEqual(await at('catbox'), [302, '/logo-small.png']);
+    assert.deepEqual(await at('没有'), [302, '/cat-default-small.png']);
   } finally {
     box.server.closeAllConnections?.(); box.server.close();
     await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

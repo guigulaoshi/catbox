@@ -1,31 +1,41 @@
 // 重启后接着做后台的活：对话服务一停，挂在后台的东西（后台命令、Monitor、工作流、后台子 Agent、定好的回来时间）跟着 Agent 一起没了，
 // 也不会再有完成通知把对话叫醒。这一轮已经说完、只在后台等着的对话，不在「被打断的对话」里（那只记正在说话的），得另外接上。
-// 主服务每 30 秒记一次各对话在后台等什么、当时是哪一个对话服务（term.json 的 boot 每次启动都换）；
+// 主服务每 30 秒记一次（重启前起停脚本再叫它当场记一次，刚做完的不当成没做完）各对话在后台等什么、当时是哪一个对话服务（term.json 的 boot 每次启动都换）；
 // 发现对话服务换了，就给记录里还在等的对话发一句，让它查做到哪了、接着做完。只重启主服务时对话服务没换，后台的东西还在，不发。
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { readJson, writeJson } from '../lib/agent/jsonfile.mjs';
-import { BG_STOPPED, WAKE } from '../lib/agent/go-on.mjs';
+import { BG_STOPPED, goOnText, WAKE } from '../lib/agent/go-on.mjs';
 
 const KINDS = new Set(['job', 'agent', 'wake']);
 const MAX_AGE = 24 * 3600e3;
 
+// 后台命令自己又起的 Agent 进程（测试里临时起的也在内）跟着那条命令算，不另列一条；nodes 是 cluster.snapshot 的
+export const ownWaits = nodes => {
+  const held = new Set(nodes.filter(n => n.kind === 'job' && n.phase !== 'wait').map(n => n.talk));
+  return nodes.filter(n => !(n.kind === 'agent' && /^p\d+$/.test(n.id) && held.has(n.talk)));
+};
+
 export const genOf = token => (token ? createHash('sha1').update(String(token)).digest('hex').slice(0, 12) : '');
 
-// 发给对话的那句
-export function resumeText(items) {
+const EN_NAMES = { '后台命令': 'Background command', '后台任务': 'Background task', '子 Agent': 'Subagent', '盯着': 'Watching', '工作流': 'Workflow' };
+// 发给对话的那句，跟着界面语言写
+export function resumeText(items, en = false) {
+  if (en) return [goOnText(BG_STOPPED, true), ...items.map(it => (it.kind === 'wake' ? `- Due back at ${it.task || 'a set time'} to continue` : `- ${EN_NAMES[it.name] || it.name || 'Background task'}${it.task ? `: ${it.task}` : ''}`)), '', 'First check how far each one got (do not redo finished work), finish what is left, then carry on with the original plan.'].join('\n');
   const lines = items.map(it => (it.kind === 'wake' ? `- 定好 ${it.task || '某个时间'} 回来接着干` : `- ${it.name || '后台任务'}：${it.task || ''}`.replace(/：$/, '')));
   return [BG_STOPPED, ...lines, '', '先查一下做到哪了（做完的别重做），把没做完的接着做完，再照原来的计划往下走。'].join('\n');
 }
 
 // file：记录放哪；gen()：现在的对话服务是哪一个（没起来回空）；waitingAll()：{ 对话编号: [{ kind, name, task }] }；send(id, text)：发进那段对话
 // pendingWakes()（可选）：{ 对话编号: { at } }，检出后台任务已完成并写入记录但 Agent（如 agy acp）未自动续跑的对话，超时后自动发一句唤醒
-export function createBgResume({ file, gen, waitingAll, send, pendingWakes = null, busy = async () => false, wakeGraceMs = 15e3, now = Date.now, io = { read: readJson, write: writeJson } }) {
+export function createBgResume({ file, gen, waitingAll, send, pendingWakes = null, busy = async () => false, lang = async () => 'zh', wakeGraceMs = 15e3, now = Date.now, io = { read: readJson, write: writeJson } }) {
+  const isEn = async () => (await Promise.resolve().then(lang).catch(() => 'zh')) === 'en';
   const read = () => io.read(file, null);
   const save = j => io.write(file, j);
-  // 一圈没走完（打开对话可能要等一会儿）不再起下一圈
-  let busyTick = null;
-  const tick = () => (busyTick ||= step().finally(() => { busyTick = null; }));
+  // 一圈没走完（打开对话可能要等一会儿）不再起下一圈；forget 与 tick 共用串行锁，防删无痕对话期间被新 tick 读旧盘复活
+  let busyTick = null, chain = Promise.resolve();
+  const serial = fn => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
+  const tick = () => (busyTick ||= serial(step).finally(() => { busyTick = null; }));
   async function step() {
     const g = await gen();
     if (!g) return [];
@@ -46,7 +56,7 @@ export function createBgResume({ file, gen, waitingAll, send, pendingWakes = nul
       const note = () => save({ gen: g, at: now(), chats: {}, ...(Object.keys(left).length ? { owed: left, owedAt } : {}), ...(Object.keys(wakes).length ? { wakes } : {}) });
       await note();
       for (const [id, items] of Object.entries({ ...left })) {
-        if (!(await send(id, resumeText(items)).catch(() => false))) continue;
+        if (!(await send(id, resumeText(items, await isEn())).catch(() => false))) continue;
         sent.push(id); delete left[id];
         await note();
       }
@@ -59,7 +69,7 @@ export function createBgResume({ file, gen, waitingAll, send, pendingWakes = nul
         if (!at || tNow - at < wakeGraceMs || tNow - at >= MAX_AGE) continue;
         if (wakes[id] === at || sent.includes(id)) continue;
         if (await busy(id).catch(() => true)) continue;
-        if (!(await send(id, WAKE).catch(() => false))) continue;
+        if (!(await send(id, goOnText(WAKE, await isEn())).catch(() => false))) continue;
         wakes[id] = at;
         sent.push(id);
         await save({ gen: g, at: now(), chats: saved?.chats || {}, ...(Object.keys(left).length ? { owed: left, owedAt } : {}), wakes });
@@ -73,25 +83,27 @@ export function createBgResume({ file, gen, waitingAll, send, pendingWakes = nul
     await save({ gen: g, at: now(), chats, ...(Object.keys(left).length ? { owed: left, owedAt } : {}), ...(Object.keys(wakes).length ? { wakes } : {}) });
     return sent;
   }
-  async function forget(ids) {
+  function forget(ids) {
     const drop = new Set(ids || []);
-    if (!drop.size) return;
-    if (busyTick) await busyTick.catch(() => {});
-    const saved = await read();
-    if (!saved || typeof saved !== 'object') return;
-    let hit = false;
-    for (const key of ['chats', 'owed', 'wakes']) {
-      const map = saved[key];
-      if (!map || typeof map !== 'object') continue;
-      for (const id of drop) if (Object.prototype.hasOwnProperty.call(map, id)) { delete map[id]; hit = true; }
-    }
-    if (!hit) return;
-    const next = { gen: saved.gen || '', at: saved.at || now(), chats: saved.chats || {} };
-    if (saved.owed && Object.keys(saved.owed).length) { next.owed = saved.owed; if (saved.owedAt) next.owedAt = saved.owedAt; }
-    if (saved.wakes && Object.keys(saved.wakes).length) next.wakes = saved.wakes;
-    await save(next);
+    if (!drop.size) return Promise.resolve();
+    return serial(async () => {
+      const saved = await read();
+      if (!saved || typeof saved !== 'object') return;
+      let hit = false;
+      for (const key of ['chats', 'owed', 'wakes']) {
+        const map = saved[key];
+        if (!map || typeof map !== 'object') continue;
+        for (const id of drop) if (Object.prototype.hasOwnProperty.call(map, id)) { delete map[id]; hit = true; }
+      }
+      if (!hit) return;
+      const next = { gen: saved.gen || '', at: saved.at || now(), chats: saved.chats || {} };
+      if (saved.owed && Object.keys(saved.owed).length) { next.owed = saved.owed; if (saved.owedAt) next.owedAt = saved.owedAt; }
+      if (saved.wakes && Object.keys(saved.wakes).length) next.wakes = saved.wakes;
+      await save(next);
+    });
   }
-  return { tick, forget };
+  // keep：不管有没有一圈正在走，都重新记一次现在的
+  return { tick, keep: () => serial(step), forget };
 }
 
 // 审核、模拟（用户叫起、一直做到做完或喊停）停住了推一句的话；tier 是 core/dev.mjs TEST_TIERS 里那一类

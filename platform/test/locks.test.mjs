@@ -17,7 +17,7 @@ import path from 'node:path';
 import { busyInBackground, waitingOf } from '../core/waiting.mjs';
 import { until } from './_until.mjs';
 
-const HUMAN = fileURLToPath(new URL('../../skills/mac-computer-use/scripts/human', import.meta.url));
+const INPUT = fileURLToPath(new URL('../../skills/mac-computer-use/scripts/mac-input', import.meta.url));
 
 // 可控的时钟和定时：不真等
 function fake() {
@@ -317,13 +317,13 @@ test('对话里敲 adb：自动占住再跑，别的对话占着就不跑、说�
   } finally { locks.close(); srv.closeAllConnections(); srv.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
-test('前台动键鼠的脚本：屏幕锁被别的对话占着就不做、退出 75、撤掉排队', { skip: (process.platform !== 'darwin' || !existsSync(HUMAN)) && '只在 Mac 上、带着这个技能时跑' }, async () => {
+test('前台动键鼠的脚本：屏幕锁被别的对话占着就不做、退出 75、撤掉排队', { skip: (process.platform !== 'darwin' || !existsSync(INPUT)) && '只在 Mac 上、带着这个技能时跑' }, async () => {
   const calls = [];
   const server = http.createServer((req, res) => { let body = ''; req.setEncoding('utf8'); req.on('data', c => { body += c; }); req.on('end', () => { calls.push([req.url, JSON.parse(body || '{}')]); res.end(JSON.stringify(req.url.endsWith('take') ? { ok: false, ticket: 't1', names: ['screen'] } : { ok: true })); }); });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const cache = await mkdtemp(path.join(tmpdir(), 'cb-human-'));
+  const cache = await mkdtemp(path.join(tmpdir(), 'cb-input-'));
   try {
-    const child = spawn(HUMAN, ['click', '1', '1'], { env: { ...process.env, CATBOX_EDIT_ID: 'me', CATBOX_CHAT_ID: 'me', CATBOX_LOCK_API: `http://127.0.0.1:${server.address().port}`, CATBOX_SCREEN_WAIT: '1', CATBOX_MAC_AX_CACHE: cache }, stdio: 'ignore' });
+    const child = spawn(INPUT, ['click', '1', '1'], { env: { ...process.env, CATBOX_EDIT_ID: 'me', CATBOX_CHAT_ID: 'me', CATBOX_LOCK_API: `http://127.0.0.1:${server.address().port}`, CATBOX_SCREEN_WAIT: '1', CATBOX_MAC_AX_CACHE: cache }, stdio: 'ignore' });
     assert.equal(await new Promise(r => child.on('close', r)), 75);
     assert.deepEqual(calls.map(c => c[0].split('/').pop()), ['take', 'take', 'give']);
     assert.equal(calls[1][1].ticket, 't1');

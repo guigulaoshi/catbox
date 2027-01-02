@@ -4,6 +4,7 @@
 # 用法：scripts/reopen-app.sh [应用在哪，默认 ~/Applications/CatBox.app]
 # 有项目在忙（直播中，见 catbox.json 的 busy）就不重开：重开会关掉项目在窗口里开的网页（直播间读评论的那些）。
 [[ " $* " == *" --help "* || " $* " == *" -h "* ]] && { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0; }
+[[ $# -le 1 && "${1:-}" != -* ]] || { echo "不认识的参数「$*」，什么都没做" >&2; echo "用法：scripts/reopen-app.sh [应用在哪]" >&2; exit 2; }
 set -u
 app="${1:-$HOME/Applications/CatBox.app}"
 api="${CATBOX_API:-http://127.0.0.1:${CATBOX_PORT:-4500}}"

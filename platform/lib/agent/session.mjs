@@ -5,18 +5,20 @@
 // 下一句接着原来那段。Agent 报的错归成几种说清楚（plain.mjs），原话和它的退出、认不出的消息都记进日志（CatBox日志）。
 import { SESSION_LOST, errorKind, explainError } from './plain.mjs';
 import { agentEnv } from './proc.mjs';
+import { descendants, etimeMs, processRows } from '../os.mjs';
 import { createClaudeDriver } from './drivers/claude.mjs';
 import { createCodexDriver } from './drivers/codex.mjs';
 import { createAcpDriver } from './drivers/acp.mjs';
 import { DEFAULT_LOCAL_MODEL, OLLAMA_URL } from './local.mjs';
 import { ACP_AGENTS } from './acp-agents.mjs';
+import { namesIn } from './upload-names.mjs';
 
 // FILL：对话页起来时至少给这么多条历史；Agent 自己的记录读出来不够（截图多的会话记录很大，末尾一段装不下几条），从平台档案往前补
 // 新开一段时附上的最近往来：总共多少字、每条最多多少字
 const RECAP_CHARS = 6000, RECAP_ONE = 1200;
 export const FILL = 50;
 // 超过 KEEP + SPARE 才一次裁回 KEEP：裁一次要把整份推给所有设备
-const KEEP = 600, SPARE = 60, START_MS = 60000, STILL_MS = 5 * 60000, STOP_MS = 15000;
+const KEEP = 600, SPARE = 60, START_MS = 60000, STILL_MS = 5 * 60000, WORK_MS = 30 * 60000, STOP_MS = 15000;
 // 启动期要接的那段不存在、或绑死的旧目录已经不在了；发话期只认 SESSION_LOST，不把工具报错的 ENOENT 误判成会话丢失
 const BOOT_LOST = new RegExp(`${SESSION_LOST.source}|no such file or directory|enoent|not a directory`, 'i');
 // 停下时还没送到 Agent 的话：对话里留着，但以后不再替用户补送
@@ -51,7 +53,7 @@ export const DRIVERS = {
 // refresh()：重起底下的 Agent 前重新问这段该带什么（系统说明、每步先问、上下文窗口），设置改过的照新的起
 // 没给 bgBusy（单测、不在对话服务里）：不问后台，照原来当场收
 const NO_BG = async () => false;
-export function createSession({ id, agent, options = {}, drivers = DRIVERS, cachedItems = [], limit = null, onLimit = () => {}, onNative = () => {}, onHandoffDone = () => {}, beforeBoot = null, onChange = () => {}, onFarewell = () => {}, onLeft = () => {}, onItems = null, refresh = null, bgBusy = NO_BG, holdMs = 30000, bgSettleMs = Math.min(holdMs, 15000), log = line => console.error(line), stillMs = STILL_MS, stopMs = STOP_MS, secret = false }) {
+export function createSession({ id, agent, options = {}, drivers = DRIVERS, cachedItems = [], limit = null, onLimit = () => {}, onNative = () => {}, onHandoffDone = () => {}, beforeBoot = null, onChange = () => {}, onFarewell = () => {}, onLeft = () => {}, onItems = null, refresh = null, bgBusy = NO_BG, rows = processRows, holdMs = 30000, bgSettleMs = Math.min(holdMs, 15000), log = line => console.error(line), stillMs = STILL_MS, stopMs = STOP_MS, secret = false }) {
   const make = drivers[agent];
   if (!make) throw Object.assign(new Error(`${agent} 还不能用对话方式`), { code: 'NO_DRIVER' });
   const seed = Array.isArray(cachedItems) && cachedItems.length ? cachedItems : (Array.isArray(options.earlier) ? options.earlier : []);
@@ -96,7 +98,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   const resetOf = () => (resetAt > limitAt ? resetAt : 0);
   // 额度用完怎么认：先看驱动照 Agent 给的记号标的 kind（rate_limit_event、错误代号），没标才退回去看原话
   const seeLimit = (raw, kind = '') => { if (!dry && (kind || errorKind(raw)) === 'limit') { limitAt = Date.now(); onChange(); tellLimit(); } };
-  let talked = false, resetAt = Number(limit?.resetAt) || 0, retried = false, stopping = false, stopTimer = null, runAt = options.prompt ? Date.now() : 0, stopAt = 0, stuck = false, quiet = 0, holdUntil = 0, tickAt = Date.now(), ticker = null;
+  let talked = false, resetAt = Number(limit?.resetAt) || 0, retried = false, stopping = false, stopTimer = null, runAt = options.prompt ? Date.now() : 0, stopAt = 0, stuck = false, quiet = 0, lookAt = 0, checking = false, tickAt = Date.now(), ticker = null;
   // inFlight：本轮刚送给底层驱动、还没收到任何回复的原始用户文本；recoverTried：防发话期会话丢失死循环（每轮最多自动新开重发一次）
   let inFlight = '', recoverTried = 0;
 
@@ -125,6 +127,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   let last = Math.max(0, ...items.map(x => Number(x?.at) || 0).filter(t => t < Date.now() + 1000));
   const clock = (step = 0, at = Date.now()) => (last = Math.max(at, last + step));
   const push = item => {
+    if (item.k === 'me' && !item.names) { const names = namesIn(item.text); if (names) item.names = names; }   // 贴的文件存盘时改过名：带上原名给人看
     item.at = clock(item.k === 'me' ? 1 : 0, Number(item.at) || Date.now());
     items.push(item);
     if (items.length > KEEP + SPARE) { items.splice(0, items.length - KEEP); broadcast(snapshot()); persist(false); return; }
@@ -177,7 +180,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   const setPhase = (p, err = '') => {
     if (phase === 'gone') return;
     if (p === 'gone') { clearInterval(ticker); clearTimeout(stopTimer); }
-    if (p !== 'run') { quiet = 0; if (stuck) setStuck(false); }
+    if (p !== 'run') { quiet = lookAt = 0; if (stuck) setStuck(false); }
     if (p === 'done' && waiting.length) settleAt = Date.now() + SETTLE_MS;
     if (p !== 'run' && p !== 'ask') waiting.length = 0;
     const next = pendingAsks().length && p !== 'gone' ? 'ask' : p;
@@ -190,17 +193,30 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
     onChange();
   };
 
-  const setStuck = v => { stuck = v; broadcast({ op: 'stuck', stuck: v }); if (v) say(`${Math.round(stillMs / 60000)} 分钟没动静`); };
-  // 在干活时数没动静的时间；两次之间隔得太久是电脑睡着了，那一段不算
+  const setStuck = v => { stuck = v; broadcast({ op: 'stuck', stuck: v }); if (v) say(`${Math.round(quiet / 60000)} 分钟没动静`); };
+  // 在干活时数没动静的时间（quiet）；两次之间隔得太久是电脑睡着了，那一段不算。lookAt：查过进程、还在跑的，数到这么久再看
   const tick = Math.max(20, Math.min(15000, stillMs / 4));
   function watch() {
     const now = Date.now(), dt = now - tickAt;
     tickAt = now;
     if (phase !== 'run' || stuck || dt > tick * 3) return;
-    // 正在等一步本来就要跑很久的（长命令、子 Agent）：它的期限加一分钟之内不算没动静
-    if (now < holdUntil) return;
     quiet += dt;
-    if (quiet >= stillMs) setStuck(true);
+    // 手头还没出结果的几步 [{ at, ms }]。本来就要跑很久的（长命令、子 Agent）：它的期限 ms 加一分钟之内不算没动静
+    const steps = driver?.steps?.() || [], limit = driver?.sparse ? stillMs * 2 : stillMs, pid = driver?.pid?.() || 0;
+    if (steps.some(x => x.ms && now < x.at + x.ms + 60000)) return;
+    if (quiet < Math.max(limit, lookAt) || checking) return;
+    if (!steps.length || !pid || quiet > WORK_MS) { setStuck(true); return; }
+    checking = true;
+    void working(pid, Math.min(...steps.map(x => x.at))).then(yes => {
+      checking = false;
+      if (phase !== 'run' || stuck || quiet < limit) return;
+      if (yes) lookAt = quiet + 60000; else setStuck(true);   // 还在跑：过一分钟再看
+    });
+  }
+  // 没动静不等于卡住：手头这一步起的命令还在跑，就是在等它，最多认半小时。这一步之前就起了的（MCP 服务、放到后台的）不算；进程表没拿到当不知道，照没动静算
+  async function working(pid, from) {
+    const table = await rows().catch(() => []), by = new Map(table.map(r => [r.pid, r])), most = Date.now() - from + 1000;
+    return descendants(table, pid).some(k => { const ms = etimeMs(by.get(k).etime); return ms >= 0 && ms <= most; });
   }
   // 收掉这一段（停不下来、你点了重开）：留话给下次开的那一段，页面重新接上原来那段
   function hard(why) {
@@ -226,7 +242,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
   const lostWasBlank = () => !!options.resume && options.blank?.get() === options.resume;
   function emit(ev) {
     outAt = Date.now();
-    quiet = 0;
+    quiet = lookAt = 0;
     if (stuck) setStuck(false);
     if (ev.t === 'log') { say(ev.text); return; }
     // 已主动收掉（phase === 'gone'）后，底层进程迟到的 exit / 报错只记日志，绝不再往对话条目或缓存里塞「退出码 143」
@@ -237,7 +253,6 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       if (phase === 'run' || phase === 'ask' || warming || swapping) { laterTune = true; setSwitching({ label: tuneLabel || options.model || '新模型', state: 'wait', reason: 'run' }); } else void swapWhenFree('', tuneLabel);
       return;
     }
-    if (ev.t === 'wait') { holdUntil = Math.max(holdUntil, Date.now() + ev.ms + 60000); return; }
     if (ev.t === 'limit') { resetAt = ev.resetAt; if (limitAt) tellLimit(); return; }
     if (ev.t === 'retry') { say(`在重试：${ev.text}`); if (!retried) { retried = true; push({ k: 'note', text: '出错了，正在重试…', at: Date.now() }); } return; }
     if (ev.t === 'err') { seeLimit(ev.text, ev.kind); say(`出错：${ev.text}`); push({ k: 'note', text: plain(ev.text, ev.kind), at: Date.now() }); return; }
@@ -297,7 +312,7 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       if (p !== 'run') {
         if (p === 'done') { inFlight = ''; handoffSent = ''; recoverTried = 0; }
         else { inFlight = ''; handoffSent = ''; }
-        doneAt = Date.now(); retried = false; holdUntil = 0;
+        doneAt = Date.now(); retried = false;
         // 这一轮完了，还挂着的提问没人等了，收起来（不然一直停在等你）
         for (const [i, x] of items.entries()) if (x.k === 'ask' && !x.done) { items[i] = { ...x, done: true, skipped: true }; put(i, items[i]); }
         // 你点的停下：不算出错
@@ -608,6 +623,9 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
       if (phase === 'gone') { warming = false; throw new Error('对话已经关了'); }
       // 原来那段一句都没说过（开过、没发过话，Codex 这种没发话不落盘的重启后就接不上）：新开就是了，不提「接不上」吓人
       const said = [...(options.earlier || []), ...old].some(x => x?.k === 'me' || x?.k === 'ai');
+      // 没有「新开了还没说过话」记号的（以前的版本没记）：照档案认
+      if (fresh && said && await Promise.resolve(options.unsaid?.()).catch(() => false)) fresh = '';
+      if (phase === 'gone') { warming = false; throw new Error('对话已经关了'); }
       const notes = [said ? fresh : '', options.greet].filter(Boolean).map(text => ({ k: 'note', text, at: Date.now() }));
       // 显示和接着记的历史以本地对话记录（平台档案 options.earlier）为准：哪家 Agent 都一样，换过 Agent 也全。
       // Agent 自己的记录（old）只补本地记录最后一条之后、带时间、内容又没有的（在 CatBox 外头接着聊过，比如 Claude 应用）；
@@ -620,7 +638,9 @@ export function createSession({ id, agent, options = {}, drivers = DRIVERS, cach
         const at = x => Number(x.at) || 0, end = arch.findLastIndex(x => x?.k !== 'note') + 1, last = Math.max(0, ...arch.slice(0, end).map(at));
         const sig = x => `${x.k}|${String(x.text || '').trim()}`, seen = new Set(arch.slice(-40).map(sig));
         // 档案里没答完的提问：新起的进程里没有能回答它的那一头，当答过了，不然一直停在「问你问题」
-        const more = end ? old.filter(x => at(x) > last && !seen.has(sig(x))) : old, tail = [...more, ...arch.slice(end)].sort((a, b) => at(a) - at(b));
+        // 按停停下的，档案里已经写了「已停下」：Agent 自己记的那次打断是同一回事，不再补一行（CatBox 外头后来打断的时间更晚，照补）
+        const halts = arch.filter(x => x?.k === 'note' && x.text === '已停下').map(at), halted = x => x?.k === 'note' && x.text === '已打断' && halts.some(t => at(x) <= t + 5000);
+        const more = (end ? old.filter(x => at(x) > last && !seen.has(sig(x))) : old).filter(x => !halted(x)), tail = [...more, ...arch.slice(end)].sort((a, b) => at(a) - at(b));
         base = [...arch.slice(0, end), ...tail].slice(-(options.keepHistory ? KEEP : FILL) - more.length).map(x => (x?.k === 'ask' && !x.done && !more.includes(x) ? { ...x, done: true, skipped: true } : x));
       } else base = old;
       giveUp();

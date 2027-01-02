@@ -5,7 +5,7 @@ import { renameSync } from 'node:fs';
 import path from 'node:path';
 
 export async function readJson(file, fallback) {
-  try { return JSON.parse(await readFile(file, 'utf8')); } catch { return fallback; }
+  try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); } catch { return fallback; }
 }
 
 // 严格读取：文件不存在（ENOENT）回 fallback；存在但 JSON 损坏或结构不对时抛错，绝不静默当空文件随后写回覆写掉

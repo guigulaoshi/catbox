@@ -16,12 +16,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeStamp, recordTestRun } from '../core/dev.mjs';
-import { badFiles, ownRepo, publishFiles, realLeaks, selectTestRepos } from '../core/export-review.mjs';
+import { badFiles, filterByStamp, ownRepo, publishFiles, readExportCache, realLeaks, selectTestRepos, writeExportCache } from '../core/export-review.mjs';
 import { EXPORT_REVIEW, setLive, redLine, tally } from '../core/test-plan.mjs';
 import { exportPack, findManifests, scan } from './export-oss.mjs';
 import { historyScan, ignoreArgs, ignoreFile, mainRoot, missing, scripts, words } from '../test/release/_export.mjs';
 import { releaseHome } from '../test/release/_remote.mjs';
-import { winCheck } from './win-check.mjs';
+import { repoStamp, winCheck } from './win-check.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(plat);
@@ -30,6 +30,9 @@ const flag = f => argv.includes(f);
 const repoArg = argv.flatMap((a, i) => (a === '--repo' && argv[i + 1] ? [argv[i + 1]] : []));
 const target = path.resolve(argv.find((a, i) => !a.startsWith('--') && argv[i - 1] !== '--repo') || path.join(mainRoot, 'runtime', 'oss'));
 const home = releaseHome();
+const cacheFile = path.join(home, 'release', 'export-cache.json');
+const cache = readExportCache(cacheFile);
+const saveCache = () => writeExportCache(cacheFile, cache);
 const started = Date.now(), stamp = codeStamp(root);
 let commit = ''; try { commit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { /* 不是 Git 仓库 */ }
 const ignore = existsSync(ignoreFile) ? readFileSync(ignoreFile, 'utf8').split('\n').map(s => s.trim()).filter(s => s && !s.startsWith('#')) : [];
@@ -123,28 +126,50 @@ const run = {
   async tests() {
     if (flag('--no-tests')) return { skip: '这次没跑（--no-tests）' };
     if (!existsSync(path.join(scripts, 'test-export.mjs'))) return { skip: '没有导出技能的 test-export.mjs' };
-    const { changed, skipped } = selectTestRepos(repos, dirOf, { all: flag('--all-tests') });
+    const all = flag('--all-tests');
+    const { changed, skipped } = selectTestRepos(repos, dirOf, { all });
     if (!changed.length) return { skip: '所有仓库均无改动，跳过' };
+    const stamps = Object.fromEntries(changed.map(r => [r, repoStamp(dirOf(r))]));
+    const { todo, reused } = filterByStamp(changed, stamps, cache.tests, { all });
+    for (const r of reused) console.log(`  ✔ ${r}：内容未变且已测过，跳过`);
     const bad = [];
     // Git 不许往导出目录外面找，测的跟别人克隆下来的一样
     const env = { ...process.env, GIT_CEILING_DIRECTORIES: target };
-    for (const repo of changed) if ((await sh(process.execPath, [path.join(scripts, 'test-export.mjs'), dirOf(repo)], { env })).code !== 0) bad.push(repo);
-    const scope = skipped.length ? `仅测有改动：${changed.join('、')}` : '';
-    return { ok: !bad.length, note: bad.length ? `${bad.join('、')} 自己的测试没全过` : scope };
+    for (const repo of todo) {
+      if ((await sh(process.execPath, [path.join(scripts, 'test-export.mjs'), dirOf(repo)], { env })).code === 0) {
+        if (stamps[repo]) { cache.tests[repo] = stamps[repo]; saveCache(); }
+      } else bad.push(repo);
+    }
+    const notes = [];
+    if (todo.length && (skipped.length || reused.length)) notes.push(`仅测：${todo.join('、')}`);
+    if (reused.length) notes.push(`沿用已测：${reused.join('、')}`);
+    return { ok: !bad.length, note: bad.length ? `${bad.join('、')} 自己的测试没全过` : notes.join('；') };
   },
   // 测的是 Git 签出的样子（换行照那台 Windows 的 Git 设置）：导出目录要是 Git 仓库
   async windows(log = console.log) {
     if (flag('--no-tests')) return { skip: '这次没跑（--no-tests）' };
     if (flag('--no-windows')) return { skip: '这次没跑（--no-windows）' };
-    const { changed, skipped } = selectTestRepos(repos, dirOf, { all: flag('--all-tests') });
+    const all = flag('--all-tests');
+    const { changed, skipped } = selectTestRepos(repos, dirOf, { all });
     if (!changed.length) return { skip: '所有仓库均无改动，跳过' };
     const dirs = changed.map(dirOf).filter(d => existsSync(path.join(d, '.git')));
     if (!dirs.length) return { skip: '导出目录不是 Git 仓库' };
-    const r = await winCheck(dirs, { log });
+    const stamps = {};
+    for (const d of dirs) stamps[path.basename(d)] = repoStamp(d);
+    for (const n of ['catbox', 'cupcat']) {
+      if (!stamps[n] && existsSync(path.join(target, n, '.git'))) stamps[n] = repoStamp(path.join(target, n));
+    }
+    const r = await winCheck(dirs, { log, stamps, passed: all ? {} : cache.windows });
     if (r.skipped) return { skip: r.skipped };
+    let updated = false;
+    for (const x of r.results) if (x.ok && x.stamp && cache.windows[x.name] !== x.stamp) { cache.windows[x.name] = x.stamp; updated = true; }
+    if (updated) saveCache();
     const bad = r.results.filter(x => !x.ok).map(x => `${x.name}（${x.note}）`);
-    const scope = skipped.length ? `仅测有改动：${changed.join('、')}` : '';
-    return { ok: r.ok, note: bad.length ? `${bad.join('、')} 在 Windows 上没全过` : scope };
+    const reused = r.results.filter(x => x.ok && x.note === '这份已经测过、全过').map(x => x.name);
+    const notes = [];
+    if (skipped.length) notes.push(`仅测有改动：${changed.join('、')}`);
+    if (reused.length) notes.push(`沿用已测：${reused.join('、')}`);
+    return { ok: r.ok, note: bad.length ? `${bad.join('、')} 在 Windows 上没全过` : notes.join('；') };
   },
   async history() {
     if (missing()) return { skip: missing() };

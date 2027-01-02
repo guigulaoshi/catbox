@@ -10,6 +10,23 @@ import { createCatbox } from '../server.mjs';
 
 const plat = path.dirname(path.dirname(fileURLToPath(import.meta.url))), DAY = 86400e3;
 
+test('待办追加指示：接在原文后面、执行时一起发；待办不能转成待议；待议、在执行和做完的不收', async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-add-')), file = path.join(top, '.catbox', 'todos.json');
+  const dev = createDev({ home: top, selfDir: plat, catboxDir: top, tree: { nodes: async () => [], find: async () => null } });
+  const list = async () => JSON.parse(await readFile(file, 'utf8')).items, act = (action, more) => dev.mutateTodo({ id: 'catbox', action, ...more });
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await act('add', { text: '换个图标' }); await act('add', { text: '要哪种颜色', kind: 'triage' });
+    const [ask, it] = await list();
+    await act('append', { itemId: it.id, text: '  用圆角的 ' }); await act('append', { itemId: it.id, text: '深浅色都要' });
+    assert.equal((await list())[1].text, '换个图标\n\n追加指示：用圆角的\n\n追加指示：深浅色都要');
+    await assert.rejects(act('kind', { itemId: it.id, kind: 'triage' }), /不能转成待议/);
+    await assert.rejects(act('append', { itemId: ask.id, text: '红' }), /只有待办/);
+    for (const [status, why] of [['doing', /在执行/], ['done', /做完/]]) { await act('status', { itemId: it.id, status }); await assert.rejects(act('append', { itemId: it.id, text: '晚了' }), why); }
+    assert.ok(!(await list()).some(x => /晚了|红/.test(x.text)) && !(await list())[1].kind);
+  } finally { await rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
 test('等别人处理：到期转待议；再等一次后只剩两个选择；丢弃当场了结；选解决变成待办', async () => {
   const top = await mkdtemp(path.join(tmpdir(), 'catbox-wait-')), file = path.join(top, '.catbox', 'todos.json');
   let t = Date.now();

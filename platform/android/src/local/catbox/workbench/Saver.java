@@ -50,7 +50,7 @@ final class Saver {
   // data: 地址整个在内存里，最多这么大；网上下的边下边写，不限
   static final long MAX = 200L * 1024 * 1024;
 
-  static boolean zh() { return Locale.getDefault().getLanguage().startsWith("zh"); }
+  static boolean zh() { return Look.zh(); }
   static String t(String zh, String en) { return zh() ? zh : en; }
 
   static final class Saved { final String name; final boolean image, video, existed; Saved(String n, boolean i, boolean v, boolean e) { name = n; image = i; video = v; existed = e; } }

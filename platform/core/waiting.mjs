@@ -308,9 +308,10 @@ export function busyInBackground(nodes, liveTests = {}, locks = [], extra = []) 
   return out;
 }
 
-// expect(tier, key)：这一档测试平时要多久（毫秒，不知道给 0）
-export function createWaiting({ cluster, liveTests = () => ({}), term = null, expect = null, locks = () => [], extra = () => [] }) {
+// expect(tier, key)：这一档测试平时要多久（毫秒，不知道给 0）；keep()：把各对话在后台等什么当场记下来（重启对话服务前叫，core/bg-resume.mjs）
+export function createWaiting({ cluster, liveTests = () => ({}), term = null, expect = null, locks = () => [], extra = () => [], keep = null }) {
   async function handle({ req, url, send }) {
+    if (req.method === 'POST' && url.pathname === '/api/chat/waiting/keep' && keep) { const ok = await keep().then(() => true, () => false); send(ok ? 200 : 503, { ok }); return true; }
     if (req.method !== 'GET') return false;
     if (url.pathname === '/api/chat/waiting') {
       const id = url.searchParams.get('id') || '';

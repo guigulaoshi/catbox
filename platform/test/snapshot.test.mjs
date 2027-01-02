@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chatDirs, excludeArgs, fullerThan, isHiddenDir, keepCopies, parseAt, pickSnapshot, resticLiteral, sizeOf, snapshotPaths, unbackedDirs } from '../core/snapshot-plan.mjs';
+import { chatDirs, excludeArgs, fullerThan, isHiddenDir, keepCopies, parseAt, pickSnapshot, resticLiteral, sizeOf, snapshotPaths, unbackedDirs, countChats, moreChats, rivals } from '../core/snapshot-plan.mjs';
 import { backupSizes } from '../core/dev.mjs';
 import { findCommand, withPath } from '../lib/os.mjs';
 
@@ -269,4 +269,23 @@ test('恢复前看一眼：最新一张不到前面的一半才停；没记文�
   const shells = Array.from({ length: 300 }, (_, i) => at(`n${i}`, 20, i + 10, '新')), last = shells.at(-1);
   assert.equal(fullerThan([at('old', 1000, 1, '旧'), at('old2', 1000, 2, '旧'), ...shells], last).id, 'old2');
   assert.equal(fullerThan([at('was', 1000, 1, '新'), ...shells], last), null);
+});
+
+test('每月恢复演练默认时间错开每日快照', async () => {
+  const { SNAPSHOT_TASKS } = await import('../core/backup-target.mjs');
+  const drill = SNAPSHOT_TASKS.find(t => t.id === 'monthly-restore-drill');
+  assert.ok(drill && drill.when !== '0 5 1 * *', '每月恢复演练默认时间应错开 05:00 的每日快照');
+});
+
+test('恢复前看一眼：数对话只数对话总目录里的，归档、猫窝、别处的不算；别的电脑的对话更多就停，这台自己的要多出一倍', () => {
+  const f = p => `/Users/x/CatBox/${p}/.catbox/chat.json`;
+  assert.equal(countChats([f('chats/猫窝'), f('chats/甲'), f('chats/甲/乙'), f('chats/.catbox/archived/t/丙'), f('templates/a/chats/样例'), '/Users/x/CatBox/chats/甲/chat.json']), 2);
+  assert.equal(countChats([f('chats/甲')]), 1, '猫窝还没有 chat.json 的'); assert.equal(countChats([f('chats/猫窝')]), 0); assert.equal(countChats([]), 0);
+  assert.equal(countChats(['/C/Users/x/CatBox/chats/猫窝/.catbox/chat.json', '/C/Users/x/CatBox/chats/甲/.catbox/chat.json']), 1);
+  const s = (id, h, tag) => ({ id, time: new Date(2026, 5, 1, h).toISOString(), hostname: 'x', tags: [tag] });
+  const list = [s('o1', 1, '旧'), s('o2', 2, '旧'), s('n1', 30, '新'), s('n2', 54, '新'), s('n3', 55, '新')], pick = list.at(-1);
+  assert.deepEqual(rivals(list, pick).map(x => x.id), ['n2', 'n1', 'o2'], '别的电脑取最近一张，自己的每天一张');
+  const more = o => moreChats(list, pick, new Map(Object.entries(o)))?.id;
+  assert.equal(more({ n3: 0, o2: 1 }), 'o2'); assert.equal(more({ n3: 5, o2: 6 }), 'o2'); assert.equal(more({ n3: 6, o2: 6 }), undefined);
+  assert.equal(more({ n3: 3, n2: 6 }), undefined); assert.equal(more({ n3: 2, n2: 6 }), 'n2'); assert.equal(more({ n3: 0, n2: 0, o2: 0 }), undefined);
 });

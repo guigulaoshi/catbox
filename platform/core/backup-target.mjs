@@ -18,7 +18,7 @@ export const FOLDER_SUB = 'catbox-snapshots';
 export const SNAPSHOT_TASKS = [
   { id: 'hourly-snapshot', name: '每小时快照', when: '7 * * * *', op: 'backup' },
   { id: 'daily-snapshot-prune', name: '快照按保留规则清理', when: '30 4 * * *', op: 'prune' },
-  { id: 'monthly-restore-drill', name: '每月恢复演练', when: '0 5 1 * *', op: 'drill' },
+  { id: 'monthly-restore-drill', name: '每月恢复演练', when: 'monthly', op: 'drill' },
 ];
 
 export const targetFile = dataDir => path.join(dataDir, 'backup.json');
@@ -72,10 +72,22 @@ export async function targetStatus({ dataDir, driveAuthorized }) {
 const STALE_MS = 48 * 3600e3;
 export function backupHealth({ last = null, task = null, since = 0, now = Date.now() }) {
   const at = last ? +new Date(last.at) || 0 : 0, run = task?.last;
-  if (run && run.ok === false && run.at > Math.max(at, since)) return { ...(last || {}), ok: false, at: new Date(run.at).toISOString(), error: '快照这次没跑起来，去「系统 › 任务」看这条定时的运行记录' };
+  if (run && run.ok === false && run.at > Math.max(at, since)) return { ...(last || {}), ok: false, at: new Date(run.at).toISOString(), error: run.cut ? '上次快照拍到一半被打断了（猫窝重启或退出），下次到点会再拍' : run.summary || '快照这次没跑起来，去「系统 › 任务」看这条定时的运行记录' };
   const from = Math.max(at, since);
   if ((!last || last.ok) && from && now - from > STALE_MS) return { ...(last || {}), ok: false, stale: true, at: last?.at || '', error: at ? `${Math.floor((now - at) / 864e5)} 天没拍成快照了` : '选好以后一张快照都没拍成' };
   return last;
+}
+
+// 给页面看的：last 上一次怎么样（backupHealth）；made 在这台电脑上往现在这个地方拍成过没有，没拍成过的不亮绿；running 正在拍，或在等工具装好
+// runs：snapshot-status.json；task：「每小时快照」那条定时；shot：core/backup-shot.mjs 的 state()
+export function backupView({ target, runs = {}, selectedAt = 0, task = null, shot = null, now = Date.now() }) {
+  const repo = repoOf(target);
+  if (!repo) return { last: null, made: false, running: false };
+  const mine = e => (belongsToBackupRepo(e, repo, selectedAt) ? e : null), was = runs?.made?.[repo];
+  let last = mine(runs?.backup) || (was?.at ? { ok: true, at: was.at, id: was.id, repository: repo } : null);
+  const made = !!(last?.ok || was?.at || mine(runs?.prune)?.ok || mine(runs?.drill)?.ok);   // 老版本没留 made：清理、演练成过的也说明拍成过
+  if (shot?.failed && shot.failed.at > (Date.parse(last?.at) || 0)) last = { ...(last || {}), ok: false, at: new Date(shot.failed.at).toISOString(), error: shot.failed.error };
+  return { last: backupHealth({ last, task, since: selectedAt, now }), made, running: !!(task?.running || shot?.busy) };
 }
 
 // 选一种：写 backup.json，挂上或关掉猫窝的快照定时

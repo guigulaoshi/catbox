@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createTerm } from '../lib/term/service.mjs';
 import { createSession } from '../lib/agent/session.mjs';
+import { secsToEtime } from '../lib/os.mjs';
 import { ensureClaudeResume } from '../lib/agent/drivers/claude.mjs';
 import { logDirName } from '../lib/agent/transcript.mjs';
 import { createTree } from '../core/tree.mjs';
@@ -443,9 +444,9 @@ test('在等一步本来就跑很久的命令：不算没动静；没在等的�
   // 看有没有动静靠定时器隔一会儿看一眼、按 Date.now() 累计：换成手动的钟和定时器，拨 700ms 代替真等
   test.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
   t.after(() => test.mock.timers.reset());
-  const mk = wait => (opts, emit) => ({
+  const t0 = Date.now(), mk = wait => (opts, emit) => ({
     kind: 'claude', id: () => 'sid-w', async start() {}, async history() { return []; },
-    send() { emit({ t: 'turn', phase: 'run' }); emit({ t: 'tool', label: '跑命令 sleep' }); if (wait) emit({ t: 'wait', ms: wait }); }, interrupt() {}, close() {},
+    send() { emit({ t: 'turn', phase: 'run' }); emit({ t: 'tool', label: '跑命令 sleep' }); }, steps: () => [{ at: t0, ms: wait }], interrupt() {}, close() {},
   });
   const waiting = createSession({ id: 'w1', agent: 'claude', options: { cwd: '/tmp' }, drivers: { claude: mk(600000) }, stillMs: 200, log: () => {} });
   const plain = createSession({ id: 'w2', agent: 'claude', options: { cwd: '/tmp' }, drivers: { claude: mk(0) }, stillMs: 200, log: () => {} });
@@ -456,6 +457,65 @@ test('在等一步本来就跑很久的命令：不算没动静；没在等的�
     assert.equal(waiting.snapshot().stuck, false, '长命令的期限之内不算卡住');
     assert.equal(plain.snapshot().stuck, true, '没在等的照常提示');
   } finally { waiting.close(); plain.close(); }
+});
+
+test('没动静时再看进程：手头这一步起的命令还在跑不算卡住，跑完了还没动静才提示；不边写边报的放宽一倍', async t => {
+  test.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  t.after(() => test.mock.timers.reset());
+  const row = (pid, ppid, etime) => ({ pid, ppid, etime, cmd: 'x' }), t0 = Date.now();
+  const etime = born => { const s = Math.round((Date.now() - born) / 1000); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  let asked = 0, cmd = true;
+  const mk = (more = {}) => (_o, emit) => ({ kind: 'x', id: () => 'sid', async start() {}, async history() { return []; }, send() { emit({ t: 'turn', phase: 'run' }); emit({ t: 'tool', label: '跑命令' }); }, interrupt() {}, close() {}, ...more });
+  const rows = async () => { asked++; return [row(10, 1, etime(t0 - 600000)), row(11, 10, etime(t0 - 590000)), ...(cmd ? [row(12, 10, etime(t0))] : [])]; };   // 11 是开场就起的服务，12 是这一步的命令
+  const open = async driver => { const s = createSession({ id: 'w', agent: 'claude', options: { cwd: '/tmp' }, drivers: { claude: driver }, stillMs: 300000, rows, log: () => {} }); await s.start(); s.send('干活'); return s; };
+  const run = await open(mk({ pid: () => 10, steps: () => [{ at: t0, ms: 0 }] })), slow = await open(mk({ sparse: true }));
+  const pass = async ms => { for (let n = 0; n < ms; n += 15000) { test.mock.timers.tick(15000); await new Promise(r => setImmediate(r)); } };
+  try {
+    await pass(420000);
+    assert.ok(asked > 0);
+    assert.equal(run.snapshot().stuck, false, '命令还在跑');
+    assert.equal(slow.snapshot().stuck, false, '不边写边报的 10 分钟才算');
+    cmd = false;
+    await pass(240000);
+    assert.equal(run.snapshot().stuck, true, '命令没了、还没动静');
+    assert.equal(slow.snapshot().stuck, true);
+  } finally { run.close(); slow.close(); }
+});
+
+// 手动的钟跑一段对话：procs 是 Agent 底下的进程 [{ pid, from }]，steps 是手头没完的步；script(第几毫秒, emit) 中途说点什么。回第几分钟报的卡住（没报是 0）和日志
+async function stuckAt(t, { procs = [], steps = [], sparse = false, script = () => {}, sleepAt = -1, sleepMs = 0, max = 20 }) {
+  test.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const t0 = Date.now(), logs = [], born = ms => secsToEtime((Date.now() - t0 - ms) / 1000);
+  let emit;
+  const driver = (_o, e) => { emit = e; return { kind: 'x', sparse, id: () => 'sid', pid: () => 10, steps: () => steps.map(x => ({ at: t0 + x.at, ms: x.ms || 0 })), async start() {}, async history() { return []; }, send() { e({ t: 'turn', phase: 'run' }); }, interrupt() {}, close() {} }; };
+  const rows = async () => [{ pid: 10, ppid: 1, etime: born(-1000), cmd: 'agent' }, ...procs.map(p => ({ pid: p.pid, ppid: 10, etime: born(p.from), cmd: 'x' }))];
+  const s = createSession({ id: 'k', agent: 'claude', options: { cwd: '/tmp' }, drivers: { claude: driver }, rows, log: l => logs.push(l) });
+  try {
+    await s.start(); s.send('干活');
+    for (let ms = 0; ms < max * 60000; ms += 15000) {
+      script(ms, emit);
+      if (ms === sleepAt) test.mock.timers.setTime(Date.now() + sleepMs);   // 睡着：钟往前跳，定时器没跑
+      test.mock.timers.tick(15000); await new Promise(r => setImmediate(r));
+      if (s.snapshot().stuck) return { at: (ms + 15000) / 60000, logs };
+    }
+    return { at: 0, logs };
+  } finally { s.close(); test.mock.timers.reset(); }
+}
+test('刚起好就发话、然后真卡死：跟着一起起来的服务、放到后台的都不算在跑，5 分钟就提示', async t => {
+  assert.equal((await stuckAt(t, { procs: [{ pid: 11, from: -500 }, { pid: 12, from: 100 }] })).at, 5, '手头没有没完的步');
+  assert.equal((await stuckAt(t, { procs: [{ pid: 11, from: 100 }, { pid: 12, from: 20000 }], steps: [{ at: 30000 }] })).at, 5, '这一步之前就起了的');
+});
+test('命令自己出过声再安静下来、电脑中间睡过：还在跑就不算卡住；最多认半小时', async t => {
+  const cmd = { procs: [{ pid: 12, from: 1000 }], steps: [{ at: 500 }] };
+  assert.equal((await stuckAt(t, { ...cmd, script: (ms, emit) => { if (ms === 60000) emit({ t: 'alive' }); } })).at, 0, '吐过输出的');
+  assert.equal((await stuckAt(t, { ...cmd, sleepAt: 240000, sleepMs: 40 * 60000 })).at, 0, '睡着的时间不算');
+  const long = await stuckAt(t, { ...cmd, max: 40 });
+  assert.ok(long.at > 30 && long.at <= 31.5, `半小时后才提示：${long.at}`);
+});
+test('日志写实际等了多久', async t => {
+  const r = await stuckAt(t, { sparse: true });
+  assert.equal(r.at, 10);
+  assert.match(r.logs.at(-1), / 10 分钟没动静/);
 });
 
 test('换 Agent 后不立刻自动发消息（交接稿放进 notes，等用户下次说话带去）；一轮结束（done/error/idle）清空排着的话', async () => {

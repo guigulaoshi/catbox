@@ -1,6 +1,6 @@
 // 设置 › 备份：心里有数——存在哪、最近几次跑得怎样、云端占多大、本地要备多少、怎么涨、留着哪些快照、备什么不备什么，最下面是本地个人数据各多大。
 // 数据：GET /api/dev/backup-stats（bin/snapshot.mjs 每次拍完、清理完写的统计）、GET /api/dev/backup-local（照快照的范围现算本地个人数据）；
-// 「重算」POST /api/dev/backup-stats 现场去仓库里数一遍。
+// 「重算」POST /api/dev/backup-stats 现场去仓库里数一遍；「立刻备份」POST /api/dev/backup-now 跑一次「每小时快照」，跑完由 schedules 事件叫这里重取。
 import { waitOff, waitOn } from './wait.js';
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -89,11 +89,18 @@ function barChart(points) {
 
 // 快照按保留规则分档：两天内每小时、一个月内每天、三个月内每周、更早每月
 const TIERS = [[2 * DAY, '两天内 · 每小时一张'], [31 * DAY, '一个月内 · 每天一张'], [92 * DAY, '三个月内 · 每周一张'], [Infinity, '更早 · 每月一张，永久保留']];
-function snapList(snaps) {
-  const box = el('details', 'bk-fold');
-  const sum = el('summary');
-  sum.append(el('span', '', '保留的快照'), noTr(el('span', 'bk-count', String(snaps.length))));
+// 折起来的一块：点开了，数据变了重画也照旧开着
+function fold(title) {
+  const box = el('details', 'bk-fold'), sum = el('summary');
+  sum.append(el('span', '', title));
+  box.open = opened.has(title);
+  box.ontoggle = () => { if (box.open) opened.add(title); else if (box.isConnected) opened.delete(title); };
   box.append(sum);
+  return box;
+}
+function snapList(snaps) {
+  const box = fold('保留的快照');
+  box.firstChild.append(noTr(el('span', 'bk-count', String(snaps.length))));
   const cols = el('div', 'bk-snap bk-snap-head');
   for (const c of ['时间', '文件数', '大小', '新传']) cols.append(el('span', '', c));
   box.append(cols);
@@ -110,8 +117,7 @@ function snapList(snaps) {
 }
 
 function scope() {
-  const box = el('details', 'bk-fold');
-  box.append(el('summary', '', '备什么、不备什么'));
+  const box = fold('备什么、不备什么');
   const rows = [
     [true, '整个 CatBox 文件夹：各对话的上下文、文档、聊天记录、待办、定时、生成的页面和文稿，平台程序、模板、技能'],
     [true, '三家 Agent 的设置和记忆'],
@@ -124,13 +130,43 @@ function scope() {
   return box;
 }
 
+// 怎么恢复：照存到哪（kind）说；能交给猫窝做的，把要说的话填进猫窝的输入框，用户补上再发
+const toShell = msg => window.parent.postMessage(msg, '*');
+const isEn = () => window.catboxLang === 'en';
+const askFile = () => (isEn() ? 'Get a file back from the backup for me:\nFile name, or which chat it was in: \nRoughly when it was still right: \n\nFollow "Restore" in platform/docs/backup.md. Restore it into an empty temporary folder and show me first; do not overwrite the current one.' : '帮我从备份里取回一个文件：\n文件名，或在哪段对话里：\n大概什么时候还是好的：\n\n照 platform/docs/backup.md「恢复」做，先恢复到空的临时目录给我看，别直接盖掉现在的。');
+const GUIDE = 'https://github.com/guigulaoshi/catbox/blob/main/INSTALL.md';
+const askMove = () => (isEn() ? `This is my new computer. Restore everything from the old computer's backup.\nWhere the backup is (Google Drive, or which folder): \n\nFollow "Restoring from a backup" in ${GUIDE}.` : `这是新电脑，帮我从旧电脑的备份恢复。\n备份放在哪（Google Drive，或哪个文件夹）：\n\n照 ${GUIDE} 里的「从备份恢复」做。`);
+function restore(kind) {
+  const box = fold('怎么恢复'), whole = kind === 'timemachine';
+  const hand = ask => ['交给猫窝', () => toShell({ catbox: 'draft', id: 'catbox', text: ask() })];
+  const rows = [
+    ['误删的对话', whole ? '在左栏底下的「归档」里，30 天内能直接恢复；过了 30 天，从整机备份里找' : '在左栏底下的「归档」里，30 天内能直接恢复；过了 30 天，备份里有的也能在那里取回', ['打开归档', () => toShell({ catbox: 'popup', title: T('归档'), url: '/raw/catbox/tabs/trash/index.html' })]],
+    ['误删、改坏的文件', whole ? '从整机备份里找回' : kind === 'none' ? '还没选备份位置，没备份过的取不回来' : '告诉猫窝是哪个文件、大概什么时候还是好的，它从快照里取', whole || kind === 'none' ? null : hand(askFile)],
+    ['换了电脑', whole ? '用整机备份把 CatBox 文件夹放回新电脑' : '新电脑上先装好猫窝，别急着选备份位置，在那台的这里点「交给猫窝」', whole ? null : hand(askMove), whole ? '' : GUIDE],
+    ...(whole ? [] : [['不在备份里的', '无痕对话和视频找不回来；钥匙和登录态不备，换了电脑要重新登录、授权']]),
+  ];
+  for (const [title, text, act, link] of rows) {
+    const r = el('div', 'bk-how'), acts = el('div', 'bk-how-acts');
+    r.append(el('b', '', title), el('p', '', text));
+    if (act) { const b = el('button', 'pickbtn', act[0]); b.type = 'button'; b.onclick = act[1]; acts.append(b); }
+    if (link) { const a = el('a', '', '安装说明'); a.href = link; a.target = '_blank'; a.rel = 'noopener'; acts.append(a); }
+    if (acts.childElementCount) r.append(acts);
+    box.append(r);
+  }
+  return box;
+}
+
 // 本地个人数据一组：rows = [{ name, size, meta, user, parts: [{ name, size, user }] }]
+const opened = new Set();
 function group(title, rows) {
-  const g = el('section', 'bk-group'), h = el('h3', '', title);
+  const g = el('section', 'bk-group gen-group'), h = el('h3', '', title);
   h.append(el('span', '', size(rows.reduce((a, r) => a + r.size, 0))));
   g.append(h);
   const max = Math.max(...rows.map(r => r.size), 1);
-  for (const r of rows.sort((a, b) => b.size - a.size)) {
+  // 先列最大的几个，别的收在「其余 N 项」里；点开了重画也照旧开着
+  const TOP = 5, all = rows.sort((a, b) => b.size - a.size), fold = all.length > TOP + 1;
+  const more = el('div'); more.hidden = fold && !opened.has(title);
+  for (const [at, r] of all.entries()) {
     const parts = r.parts || [];
     const item = el(parts.length ? 'details' : 'div', 'bk-item'), sum = el(parts.length ? 'summary' : 'div', 'bk-sum');
     const label = el('span', 'bk-label', r.name); if (r.user) noTr(label);
@@ -144,47 +180,85 @@ function group(title, rows) {
       for (const p of parts) { const row = el('div'); row.append(p.user ? noTr(el('span', '', p.name)) : el('span', '', p.name), el('span', '', size(p.size))); list.append(row); }
       item.append(list);
     }
-    g.append(item);
+    (fold && at >= TOP ? more : g).append(item);
+  }
+  if (fold) {
+    const b = el('button', 'bk-more'); b.type = 'button';
+    const say = () => { b.textContent = T(more.hidden ? `其余 ${all.length - TOP} 项` : '收起'); b.setAttribute('aria-expanded', String(!more.hidden)); };
+    b.onclick = () => { more.hidden = !more.hidden; if (more.hidden) opened.delete(title); else opened.add(title); say(); };
+    say(); g.append(more, b);
   }
   return g;
 }
 
+// 立刻备份：点下去马上换成「正在备份…」，之后照服务说的（running）显示，刷新了也认得
+let sending = false, sendErr = '', shown = null;
+async function backupNow() {
+  if (sending) return;
+  sending = true; sendErr = ''; $('bk-head').replaceChildren(topOf(shown));
+  try { await post('/api/dev/backup-now'); } catch (e) { sendErr = e.message; sending = false; }
+  await drawData(); sending = false;
+  if (!shown?.running || sendErr) $('bk-head').replaceChildren(topOf(shown));
+}
 function head(b) {
   const box = el('div', 'bk-where');
   const kind = b?.target?.kind || 'none';
-  const ok = kind === 'timemachine' || (b?.target?.configured && b?.runs?.backup?.ok !== false && !b?.runs?.backup?.warnings?.length);
+  const remote = kind === 'drive' || kind === 'folder', first = !b?.made, running = !!b?.running || sending;   // first：往这个地方一张都没拍成过
+  const ok = kind === 'timemachine' || (b?.target?.configured && !first && b?.runs?.backup?.ok !== false && !b?.runs?.backup?.warnings?.length);
   const line = el('div', 'bk-where-main');
   const where = kind === 'drive' ? 'Google Drive · CatBox/snapshots/' : kind === 'folder' ? `${b.target.folder}/catbox-snapshots/` : '';
-  line.append(el('i', `bk-dot ${kind === 'none' || !ok ? 'warn' : 'on'}`), where ? noTr(el('b', '', where)) : el('b', '', kind === 'timemachine' ? 'Time Machine 等整机备份' : '还没选备份存到哪'));
+  line.append(el('i', `bk-dot ${ok ? 'on' : first && remote && b.target.configured && (running || b.runs?.backup?.ok !== false) ? 'wait' : 'warn'}`), where ? noTr(el('b', '', where)) : el('b', '', kind === 'timemachine' ? 'Time Machine 等整机备份' : '还没选备份存到哪'));
   box.append(line);
-  if (kind === 'drive' || kind === 'folder') {
+  if (remote) {
     const runs = el('div', 'bk-runs');
     for (const [k, label] of [['backup', '上次快照'], ['prune', '上次清理'], ['drill', '上次恢复演练']]) {
+      if (k === 'backup' && first) { const cell = el('span', 'bk-first'); cell.append(el('small', '', label), el('span', '', running ? '正在拍第一张' : '还没拍成过')); runs.append(cell); continue; }
       const r = b.runs?.[k], cell = el('span', r && !r.ok ? 'bad' : '');
       cell.append(el('small', '', label), noTr(el('span', '', r?.at ? when(r.at) : '—')));
       if (r && !r.ok) { cell.title = r.error || ''; cell.append(el('small', 'bad', r.stale ? '很久没拍' : '失败')); }
       runs.append(cell);
     }
     box.append(runs);
-    if (b.runs?.backup && !b.runs.backup.ok && b.runs.backup.error) box.append(el('p', 'bk-err', b.runs.backup.error));
+    const why = sendErr || (!running && b.runs?.backup && !b.runs.backup.ok && b.runs.backup.error);
+    if (why) box.append(el('p', 'bk-err', why));
     const missed = (b.runs?.backup?.ok && b.runs.backup.warnings) || [];
     if (missed.length) { const p = el('p', 'bk-err', `上次快照有 ${missed.length} 项没备好，别的都备了`); box.append(p, ...missed.slice(0, 10).map(w => noTr(el('p', 'bk-err', w)))); }
     if (kind === 'drive' && b.target.configured === false) box.append(el('p', 'bk-err', 'Google Drive 还没授权，快照拍不成：去「连接」里授权'));
-  } else if (kind === 'none') box.append(el('p', 'bk-err', '去「连接 › 备份与仓库」选一个'));
+    const go = el('button', 'pickbtn bk-now', running ? '正在备份…' : '立刻备份'); go.type = 'button'; go.disabled = running;
+    if (running) go.setAttribute('aria-busy', 'true');
+    go.onclick = backupNow;
+    box.append(go);
+  } else if (kind === 'none') {
+    const go = el('button', 'bk-go', '去「连接 › 备份与仓库」选一个'); go.type = 'button';
+    go.onclick = () => window.postMessage({ catbox: 'settings-tab', tab: 'conn', at: 'sec-backup' }, location.origin);
+    box.append(go);
+  }
   return box;
 }
 
-let busy = false, again = false, refreshing = false;
-export async function drawData() {
-  if (busy) { again = true; return; }
-  busy = true;
+// 存在哪 + 最近几次跑得怎样 + 重算
+function topOf(b) {
+  const top = head(b);
+  if (['drive', 'folder'].includes(b?.target?.kind)) {
+    const re = el('button', 'pickbtn bk-refresh', refreshing ? '正在重算…' : '重算'); re.type = 'button'; re.disabled = refreshing;
+    re.onclick = async () => {
+      refreshing = true; re.disabled = true; re.textContent = T('正在重算…');
+      try { await post('/api/dev/backup-stats'); } catch (e) { alert(T(e.message)); }
+      refreshing = false; void drawData();
+    };
+    top.querySelector('.bk-where-main').append(re);
+  }
+  return top;
+}
+
+let drawing = null, again = false, refreshing = false;
+// 正在画时又叫的：画完再画一遍；等它的人等到最后一遍
+export function drawData() {
+  if (drawing) { again = true; return drawing; }
   if (!$('bk-groups').childElementCount) waitOn($('bk-groups'));
-  try {
-    do {
-      again = false;
-      await drawDataOnce();
-    } while (again);
-  } finally { busy = false; waitOff($('bk-groups')); }
+  return (drawing = (async () => {
+    try { do { again = false; await drawDataOnce(); } while (again); } finally { drawing = null; waitOff($('bk-groups')); }
+  })());
 }
 async function drawDataOnce() {
     const [b, d] = await Promise.all([
@@ -203,18 +277,8 @@ async function drawDataOnce() {
     }
     const st = b?.stats, snaps = st?.snapshots || [];
     const kind = b?.target?.kind || 'none', remote = kind === 'drive' || kind === 'folder';
-    // 存在哪 + 最近几次跑得怎样 + 重算
-    const top = head(b);
-    if (remote) {
-      const re = el('button', 'pickbtn bk-refresh', refreshing ? '正在重算…' : '重算'); re.type = 'button'; re.disabled = refreshing;
-      re.onclick = async () => {
-        refreshing = true; re.disabled = true; re.textContent = T('正在重算…');
-        try { await post('/api/dev/backup-stats'); } catch (e) { alert(T(e.message)); }
-        refreshing = false; void drawData();
-      };
-      top.querySelector('.bk-where-main').append(re);
-    }
-    $('bk-head').replaceChildren(top);
+    shown = b; if (b.running) sendErr = '';
+    $('bk-head').replaceChildren(topOf(b));
 
     // 四格概况
     const localPts = snaps.filter(s => s.bytes != null).map(s => ({ t: s.time, v: s.bytes }));
@@ -259,6 +323,7 @@ async function drawDataOnce() {
     const sl = $('bk-snaps');
     if (snaps.length) { sl.replaceChildren(snapList(snaps)); sl.hidden = false; } else sl.hidden = true;
     $('bk-scope').replaceChildren(scope());
+    $('bk-restore').replaceChildren(restore(kind));
 
     // 本地个人数据各多大
     if (!d || d.error) { $('bk-groups').replaceChildren(el('div', 'bk-empty', '暂时算不出来')); return; }

@@ -85,3 +85,36 @@ test('Token 页：右栏 520px 与手机 390px 下饼图卡片单列堆叠且 Ag
     }
   } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
+
+test('Token 页（猫窝）：标题写这台电脑，对话以外的单列一行，加起来等于总数；趋势图停在最新时宽窄变了照样贴着最右', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-toksum-')), home = path.join(top, 'home');
+  await mkdir(home, { recursive: true });
+  const box = createCatbox({ home, selfDir: plat, catboxDir: path.join(top, 'nest'), agentOptions: { models: async () => ({}) } });
+  await new Promise(r => box.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${box.server.address().port}`;
+  const stat = (total, byTalk) => ({ input: total, output: 0, cacheRead: 0, cacheWrite: 0, total, net: total, turns: 1, byAgent: { codex: { total } }, byTalk });
+  const day = stat(900000, { catbox: { total: 200000 }, _other: { total: 700000 } });
+  const daily = Array.from({ length: 60 }, (_, i) => ({ day: new Date(Date.UTC(2026, 11, 28 - i)).toISOString().slice(0, 10), ...day }));
+  const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+  await page.route('**/api/tokens*', r => r.fulfill({ json: { grandTotal: day, daily, weekly: [], monthly: [], byId: { catbox: { own: { total: 200000 }, tree: { total: 200000 } } } } }));
+  try {
+    for (const [lang, title, rest] of [['zh', '这台电脑', '对话以外'], ['en', 'This computer', 'Outside chats']]) {
+      await page.goto(`${base}/raw/catbox/tabs/tokens/index.html?id=catbox&lang=${lang}`);
+      await page.waitForFunction(t => document.querySelector('#head b')?.textContent === t, title);
+      const pie = await page.$eval('.piecard:nth-child(2)', c => ({ sum: c.querySelector('.center b').textContent, rows: [...c.querySelectorAll('.ln')].map(x => x.textContent) }));
+      assert.equal(pie.sum, '900K', '和总数对得上'); assert.equal(pie.rows.length, 2); assert.equal(pie.rows[1], rest);
+    }
+    const edge = () => page.$eval('.chart', c => Math.round(c.scrollWidth - c.clientWidth - c.scrollLeft));
+    await page.waitForFunction(() => { const c = document.querySelector('.chart'); return c.scrollLeft > 0 && c.scrollWidth - c.clientWidth - c.scrollLeft < 2; });
+    for (const width of [520, 1100, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction(() => { const c = document.querySelector('.chart'); return c.scrollWidth - c.clientWidth - c.scrollLeft < 2; }, null, { timeout: 5000 }).catch(() => {});
+      assert.ok(await edge() < 2, `${width}px 最新的那根跑到屏幕外了：${await edge()}`);
+    }
+    // 往前翻着看的，变宽窄不拽回来
+    await page.$eval('.chart', c => new Promise(ok => { c.addEventListener('scroll', ok, { once: true }); c.scrollLeft = 100; }));
+    await page.setViewportSize({ width: 520, height: 800 });
+    await page.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))));
+    assert.ok(await edge() > 50);
+  } finally { await page.close(); box.server.closeAllConnections?.(); box.server.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});

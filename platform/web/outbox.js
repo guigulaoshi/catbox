@@ -62,7 +62,7 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
   }
   const docKey = (uid, path) => `doc:${uid}|${path}`;
   const of = type => Object.entries(rows).filter(([k]) => k.startsWith(`${type}:`)).map(([key, v]) => ({ ...v, key }));
-  const dirty = d => d.text !== d.base.text || !!d.sent;
+  const dirty = d => (d?.base ? d.text !== d.base.text : false) || !!d?.sent;
   const byOrder = (a, b) => {
     const ao = Number.isInteger(a.order), bo = Number.isInteger(b.order);
     if (ao && bo) return a.order - b.order;
@@ -104,13 +104,14 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     void flush();
     return { id, uid };
   }
-  async function say({ id, uid = uidOf(id), text, after = 0 }) {
+  // opId：直接发过、没等到回音的那句带着原来的编号来，电脑收过就不说第二遍；mine：同一页刚发成的几句的编号
+  async function say({ id, uid = uidOf(id), text, after = 0, opId = uuid(), mine = [] }) {
     await ready;
-    const opId = uuid();
-    await write(`msg:${opId}`, { opId, id, uid, text, after, at: now() });
+    await write(`msg:${opId}`, { opId, id, uid, text, after, ...(mine.length ? { mine } : {}), at: now() });
     void flush();
     return opId;
   }
+  const gave = [];   // 这一页刚补交成的几句：后面补交的不把它们当成别人说的
   const going = new Set();   // 这一刻正在交的消息或新建对话
   const sure = async opId => { await ready; const k = `msg:${opId}`; if (rows[k]) { await write(k, { ...rows[k], sure: true, state: '' }); void flush(); } };
   // 正在交的那几条拿不回来了：回 false
@@ -122,6 +123,12 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     for (const x of [...of('msg'), ...of('doc'), ...of('chat')]) if (x.uid === uid || (!x.uid && x.id === localId(uid))) await write(x.key, null);
     return true;
   }
+  // 这台设备被电脑移除了（web/wipe.js）：预存的稿子清掉，改过没交的、离线新建还没交的那段的留着，话和新建的对话本来就是没交的
+  async function forget() {
+    await ready;
+    if (store.shared) await reread();
+    for (const { key } of of('doc')) { const d = rows[key]; if (d && !d.unsaved && !dirty(d) && !of('chat').some(c => c.uid === d.uid)) await write(key, null); }
+  }
   const byAt = (a, b) => a.at - b.at;
   const waiting = () => [...of('chat').sort(byAt), ...of('doc').filter(dirty).sort(byAt), ...of('msg').sort(byAt)];
 
@@ -132,15 +139,16 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     const ops = [], where = new Map(), held = new Set();
     // 电脑说内容不对的（太长之类）：没改过就不再交，也不占别人的位置；同一段对话后面的等着它
     const bad = x => { if (x.state !== 'bad') return false; held.add(x.uid || x.id); return true; };
-    for (const c of of('chat').sort(byAt)) { if (bad(c)) continue; ops.push({ opId: c.opId, type: 'chat.create', chat: { id: localId(c.uid), uid: c.uid }, name: c.name, parent: c.parent, template: c.template }); where.set(c.opId, c.key); }
+    for (const c of of('chat').sort(byAt)) { if (bad(c)) continue; ops.push({ opId: c.opId, type: 'chat.create', chat: { id: localId(c.uid), uid: c.uid }, name: c.name, parent: c.parent, from: c.from, template: c.template }); where.set(c.opId, c.key); }
     for (const d of of('doc').filter(dirty).sort(byAt)) {
       if (bad(d)) continue;
       // 正在交的那份定住：没回音就原样再交，之后又改的等下一轮
-      if (!d.sent) { d.sent = { opId: uuid(), base: d.base, text: d.text }; const { key, ...v } = d; await write(key, { ...rows[key], sent: v.sent }); }
+      if (!rows[d.key]) continue;
+      if (!d.sent) { d.sent = { opId: uuid(), base: d.base, text: d.text }; await write(d.key, { ...rows[d.key], sent: d.sent }); }
       ops.push({ opId: d.sent.opId, type: 'doc.put', chat: { id: d.id, uid: d.uid }, path: d.path, base: d.sent.base, text: d.sent.text });
       where.set(d.sent.opId, d.key);
     }
-    for (const m of of('msg').sort(byAt)) { if (bad(m)) continue; ops.push({ opId: m.opId, type: 'message.send', chat: { id: m.id, uid: m.uid }, text: m.text, after: m.after, ...(m.sure ? { sure: true } : {}) }); where.set(m.opId, m.key); }
+    for (const m of of('msg').sort(byAt)) { if (bad(m)) continue; ops.push({ opId: m.opId, type: 'message.send', chat: { id: m.id, uid: m.uid }, text: m.text, after: m.after, ...(m.mine || gave.length ? { mine: [...(m.mine || []), ...gave] } : {}), ...(m.sure ? { sure: true } : {}) }); where.set(m.opId, m.key); }
     // 一次别交太多：长稿一批几篇。一轮把每一批都交到，前面交不上的不挡后面别的对话
     let moved = false, stuck = false;
     while (ops.length) {
@@ -177,14 +185,17 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
           onMoved({ [localId(v.uid)]: r.id }, r.name);
           await write(key, null);
           if (r.orphan) onOrphan(r.name);
-        } else if (key.startsWith('msg:')) await write(key, null);
+        } else if (key.startsWith('msg:')) { gave.push(r.opId); gave.splice(0, gave.length - 20); await write(key, null); }
         else {
-          const cur = rows[key], { sent, ...rest } = cur;
+          const cur = rows[key], { sent, ...rest } = cur || {};
+          if (!sent) continue;
           await write(key, { ...rest, base: { text: sent.text, hash: r.how === 'kept' ? sent.base.hash : r.hash }, conflict: r.status === 'conflict' ? r.conflict : '', error: '' });
         }
         moved = true;
       } else {
-        const state = { held: 'held', ask: 'ask', lost: 'lost', bad: 'bad', wait: 'wait', stop: 'stop' }[r.status] || 'retry', { sent, ...row } = rows[key];
+        const cur = rows[key];
+        if (!cur) continue;
+        const state = { held: 'held', ask: 'ask', lost: 'lost', bad: 'bad', wait: 'wait', stop: 'stop' }[r.status] || 'retry', { sent, ...row } = cur;
         // 内容不对的不再拿这份交：改过以后重新交新的
         if (v.state !== state || v.error !== (r.error || '')) await write(key, { ...row, ...(sent && state !== 'bad' ? { sent } : {}), state, error: r.error || '' });
         stuck = true;
@@ -217,5 +228,5 @@ export function createOutbox({ store, get, post, now = Date.now, onChange = () =
     for (const d of of('doc')) if (!seen.has(d.key) && !dirty(d) && !d.conflict && same(d.key)) await write(d.key, null);
     return conflicts;
   }
-  return { offline: false, ready, docs, doc, uidOf, edit, adopt, newChat, say, sure, drop, dropChat, flush, refresh, waiting, chats: () => of('chat').sort(byAt), messages: id => of('msg').filter(m => m.id === id || (m.uid && localId(m.uid) === id)).sort(byAt).map(m => ({ ...m, going: going.has(m.opId) })), get stale() { return stale; }, get failed() { return failed; } };
+  return { offline: false, ready, docs, doc, uidOf, edit, adopt, newChat, say, sure, drop, dropChat, forget, flush, refresh, waiting, chats: () => of('chat').sort(byAt), messages: id => of('msg').filter(m => m.id === id || (m.uid && localId(m.uid) === id)).sort(byAt).map(m => ({ ...m, going: going.has(m.opId) })), get stale() { return stale; }, get failed() { return failed; } };
 }

@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="猫窝">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-<link rel="icon" href="/logo.svg">
+<link rel="icon" href="/logo-small.png">
 <title>猫窝</title>
 <!-- 没配对的设备打开猫窝时看到这页：输电脑「设置 › 连接 › 网页版」给的访问密码，或「设备 › 连一台新的」给的 6 位配对码；自包含（没配对拿不到别的页面资源） -->
 <style>
@@ -39,7 +39,7 @@ button#go:disabled { opacity: .5; }
 button:active:not(:disabled) { opacity: .55; }
 /* 等 /api/devices/auth-mode 回来（定下来是密码还是配对码）时的转圈；没配对拿不到 /loading.css，把那里的转圈原样抄在这里 */
 .cb-loading { display: flex; align-items: center; justify-content: center; min-height: 96px; }
-.cb-loading::before { content: ""; box-sizing: border-box; flex: none; width: 22px; height: 22px; border: 2.4px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite var(--cb-run, running); }
+.cb-loading::before { content: ""; box-sizing: border-box; flex: none; --cb-w: 2.4px; width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle at 50% calc(var(--cb-w) / 2), var(--cb-ring, #f5b92e) calc(var(--cb-w) / 2), transparent calc(var(--cb-w) / 2 + .5px)), radial-gradient(circle at calc(100% - var(--cb-w) / 2) 50%, var(--cb-ring, #f5b92e) calc(var(--cb-w) / 2), transparent calc(var(--cb-w) / 2 + .5px)), conic-gradient(var(--cb-ring, #f5b92e) 0 90deg, var(--cb-track, rgb(245 185 46 / .24)) 90deg 360deg); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--cb-w) - .5px), #000 calc(100% - var(--cb-w))); mask: radial-gradient(farthest-side, transparent calc(100% - var(--cb-w) - .5px), #000 calc(100% - var(--cb-w))); animation: cb-spin .9s linear infinite var(--cb-run, running); }
 @keyframes cb-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .cb-loading::before { animation: none; } }
 .cb-loading[hidden], form[hidden] { display: none; }
@@ -47,13 +47,16 @@ button:active:not(:disabled) { opacity: .55; }
 #hosts[hidden] { display: none; }
 #how { margin: 6px 0 0; color: var(--mute); font-size: 13px; text-wrap: balance; }
 #how:empty { display: none; }
+#why { margin: -8px 0 16px; color: var(--mute); font-size: 14px; text-wrap: balance; }
+#why[hidden] { display: none; }
 #err { min-height: 22px; margin: 12px 0 0; color: var(--bad); font-size: 14px; }
 </style>
 </head>
 <body>
 <main>
-  <img src="/logo.svg" alt="">
+  <img src="/logo-small.png" alt="">
   <h1 data-t="连接猫窝">连接猫窝</h1>
+  <p id="why" role="status" hidden></p>
   <div id="tabs" class="tabs" role="tablist" hidden>
     <button id="tab-pw" type="button" role="tab" aria-selected="false" data-t="密码">密码</button>
     <button id="tab-pin" type="button" role="tab" aria-selected="true" data-t="配对码">配对码</button>

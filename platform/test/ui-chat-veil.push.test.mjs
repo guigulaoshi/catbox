@@ -80,6 +80,62 @@ test('对话页：连不上电脑或服务重启返回 502/503 时，显示存�
   }
 });
 
+test('对话页：存在这台设备上的记录里有公式，再打开时首屏那层转圈照样揭开', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat"}'); }
+    if (p === '/term/api/agent/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+      res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'me', text: '面积怎么算', at: Date.now() }, { k: 'ai', text: '圆的面积：\n\n$$S = \\pi r^2$$', at: Date.now() }], phase: 'idle', now: Date.now() })}\n\n`);
+      return;
+    }
+  });
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  const shown = () => page.waitForFunction(() => getComputedStyle(document.getElementById('boot')).display === 'none' && document.getElementById('cover').hidden && !!document.querySelector('.math'), null, { timeout: 5000 });
+  try {
+    await page.goto(`${srv.base}/term/chat?id=maths`);
+    await shown();
+    await page.waitForFunction(() => localStorage.getItem('catbox-items:maths'));
+    await page.reload();   // 这回一起来就照存着的画，公式样式在首屏揭开之前就插进来了
+    await shown();
+  } finally { await page.close(); srv.close(); }
+});
+
+test('对话页：存着的记录是各样条目（登录过期提示、提问、工具、代码、带草稿），一起来就画得出、不报没初始化、存着的不丢', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => { if (p.startsWith('/term/api/')) return new Promise(() => {}); });   // 电脑一直不回：看到的都是存着的
+  const at = Date.now(), items = [
+    { k: 'me', text: '看看这个', at }, { k: 'tools', list: ['读了 a.md'], ats: [at], n: 1, at }, { k: 'ai', text: '```js\nlet a = 1;\n```\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |', at },
+    { k: 'ask', id: 'q', done: true, questions: [{ question: '选哪个', options: [{ label: '甲' }, { label: '乙' }] }], answers: {}, at }, { k: 'me', text: '排着的', at, queued: true }, { k: 'note', text: 'Claude 登录过期，请重新登录', at },
+  ];
+  try { for (const width of [390, 1200]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    try {
+      const cdp = await page.context().newCDPSession(page), early = [];
+      await cdp.send('Debugger.enable'); await cdp.send('Debugger.setPauseOnExceptions', { state: 'all' });
+      cdp.on('Debugger.paused', e => { const d = String(e.data?.description || ''); if (/before initialization/.test(d)) early.push(d.slice(0, 300)); void cdp.send('Debugger.resume').catch(() => {}); });
+      await page.goto(`${srv.base}/i18n.js`);
+      await page.evaluate(x => { localStorage.setItem('catbox-items:kinds', JSON.stringify(x)); localStorage.setItem('catbox-draft:kinds', JSON.stringify({ text: '没写完' })); }, items);
+      await page.goto(`${srv.base}/term/chat?id=kinds`);
+      await page.waitForFunction(() => getComputedStyle(document.getElementById('boot')).display === 'none' && document.getElementById('cover').hidden && document.body.innerText.includes('登录过期'), null, { timeout: 5000 }).catch(async e => { throw new Error(`${e.message}\n${early.join('\n')}\n${await page.evaluate(() => JSON.stringify([document.getElementById('cover').hidden, document.documentElement.className, document.body.innerText.slice(0, 300)]))}`); });
+      assert.deepEqual(early, []);
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('catbox-items:kinds')).length), items.length);
+    } finally { await page.close(); }
+  } } finally { srv.close(); }
+});
+
+test('对话页：连上了、只是 Agent 起得慢，不说连接慢、不叫人重试', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const srv = await chatPageServer(async (req, res, p) => {
+    if (p === '/term/api/open') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"kind":"chat","warming":true}'); }
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ op: 'reset', items: [], phase: 'run', warming: true, hasResume: true, now: Date.now() })}\n\n`); }
+  });
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+  try {
+    await page.route('**/term/chat.js', async r => { const got = await r.fetch(), text = await got.text(); assert.ok(text.includes('SLOW_VEIL_MS = 10000')); return r.fulfill({ response: got, body: text.replace('SLOW_VEIL_MS = 10000', 'SLOW_VEIL_MS = 300') }); });
+    await page.goto(`${srv.base}/term/chat?id=warm`);
+    await page.waitForFunction(() => document.querySelector('#cover.slow p')?.textContent === '正在打开，稍等…', null, { timeout: 5000 });
+    assert.equal(await page.isVisible('#cover button'), false);
+  } finally { await page.close(); srv.close(); }
+});
+
 test('对话页：离线时输入框写「离线中，连上后再发」，点发送不发、字留着；连上了照常发', { skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const sent = [];
   const srv = await chatPageServer(async (req, res, p) => {

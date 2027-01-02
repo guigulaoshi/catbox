@@ -10,7 +10,7 @@ test('额度用完时的设置：默认等恢复，备用模型只收 Agent:模�
   assert.deepEqual(onLimitOf({ onLimit: { mode: 'switch', fallbacks: ['codex:gpt-5', 'codex:gpt-5', 'bad', 3] } }), { mode: 'switch', fallbacks: ['codex:gpt-5'] });
 });
 
-function rig({ mode, fallbacks = [], sessions, quota = {} }) {
+function rig({ mode, fallbacks = [], sessions, quota = {}, lang }) {
   const sent = [], moved = [], tuned = [], retuned = [];
   const ok = body => ({ ok: true, json: async () => body });
   const chat = {
@@ -35,12 +35,12 @@ function rig({ mode, fallbacks = [], sessions, quota = {} }) {
     retune: async () => {},
   };
   const store = { setTune: async (id, agent, t) => { tuned.push([id, agent, t.model, t.effort]); } };
-  const limits = createLimits({ chat, agents: { onLimit: async () => ({ mode, fallbacks }) }, switcher, store, log: () => {} });
+  const limits = createLimits({ chat, agents: { onLimit: async () => ({ mode, fallbacks }) }, switcher, store, lang, log: () => {} });
   return { limits, sent, moved, tuned, retuned };
 }
 
 test('额度用完：换备用模型时跳过没额度的、按顺序交给下一个有额度的，同一停只处理一次', async () => {
-  const sessions = [{ id: 'p1', phase: 'error', limit: { at: 1, resetAt: 0 } }];
+  const sessions = [{ id: 'p1', phase: 'error', limit: { at: Date.now(), resetAt: 0 } }];
   const r = rig({ mode: 'switch', fallbacks: ['claude:opus', 'claude:sonnet', 'codex:gpt-5|low'], sessions, quota: { 'claude:sonnet': 0 } });
   await r.limits.check();
   assert.deepEqual(r.tuned, [['p1', 'codex', 'gpt-5', 'low']], '带上勾的强度');
@@ -51,8 +51,80 @@ test('额度用完：换备用模型时跳过没额度的、按顺序交给下�
   r.limits.stop();
 });
 
+test('额度用完换备用模型：英文界面替它说的是英文', async () => {
+  const r = rig({ mode: 'switch', fallbacks: ['codex:gpt-5|low'], sessions: [{ id: 'p1', phase: 'error', limit: { at: Date.now(), resetAt: 0 } }], quota: { 'claude:opus': 0 }, lang: async () => 'en' });
+  await r.limits.check(); r.limits.stop();
+  assert.equal(r.sent[0][1], 'Claude Opus ran out of usage, so this chat moved to Codex GPT-5. Continue the unfinished work.');
+});
+
+// 一段对话、几个模型，时间自己拨：left 是各模型的额度窗口（没写的查不到），cur 是这会儿用的
+async function board(t, { fallbacks, mode = 'switch', left = {}, cur = 'claude:opus' }) {
+  const { mkdtemp, rm } = await import('node:fs/promises'), { tmpdir } = await import('node:os'), path = (await import('node:path')).default;
+  const dir = await mkdtemp(path.join(tmpdir(), 'catbox-backups-')), names = { 'claude:opus': 'Claude Opus', 'codex:gpt': 'Codex GPT', 'agy:gem': 'Agy Gem' };
+  const b = { now: 1_800_000_000_000, left, cur, mode, fallbacks, log: [], session: { id: 'p1', phase: 'error', limit: null } };
+  const ok = body => ({ ok: true, json: async () => body });
+  const chat = { ensure: async () => null, term: async (api, o = {}) => (api === 'sessions' ? ok({ sessions: [b.session] }) : api === 'agent/send' ? (b.log.push([b.cur, o.body.text]), b.session.limit = null, b.session.phase = 'run', ok({})) : null) };
+  const switcher = {
+    usage: { forModel: async (a, m) => (b.left[`${a}:${m}`] ? [b.left[`${a}:${m}`]] : []) },
+    current: async () => { const [agent, model] = b.cur.split(':'); return { agent, model }; },
+    catalog: async () => Object.entries(names).map(([k, n]) => ({ agent: k.split(':')[0], model: k.split(':')[1], group: n.split(' ')[0], name: n.split(' ')[1], efforts: [] })),
+    move: async (_id, to, o) => { b.cur = `${to}:${o.model}`; },
+  };
+  let limits = null;
+  // 每走一步都当主服务刚重启：记着的全靠落盘的那份，到点的马上做
+  b.step = async (ms = 0) => { limits?.stop(); b.now += ms; limits = createLimits({ chat, agents: { onLimit: async () => ({ mode: b.mode, fallbacks: b.fallbacks }) }, switcher, store: { setTune: async () => {} }, file: path.join(dir, 'w.json'), now: () => b.now, log: () => {}, gap: 1 }); const n = b.log.length; await limits.resume(); return { said: async () => { await until(() => b.log.length > n, '接着做'); return b.log.at(-1); }, quiet: () => assert.equal(b.log.length, n) }; };
+  b.hit = (resetIn = 0) => { b.session.limit = { at: b.now, resetAt: resetIn ? b.now + resetIn : 0 }; b.session.phase = 'error'; };
+  t.after(async () => { limits?.stop(); await rm(dir, { recursive: true, force: true }); });
+  return b;
+}
+const MIN = 60e3, HOUR = 60 * MIN;
+
+test('换备用模型，都没额度：等着，列表里哪个先恢复就用哪个；同时恢复的照先后', async t => {
+  const b = await board(t, { fallbacks: ['codex:gpt', 'agy:gem'] }), out = h => ({ left: 0, resetAt: b.now + h * HOUR });
+  b.left = { 'claude:opus': out(5), 'codex:gpt': out(3), 'agy:gem': out(1) };
+  b.hit(5 * HOUR);
+  (await b.step()).quiet();
+  (await b.step(30 * MIN)).quiet();
+  // 排后面的先恢复：就用它，不等前面的
+  b.left['agy:gem'] = { left: 100, resetAt: 0 };
+  const [who, text] = await (await b.step(31 * MIN)).said();
+  assert.equal(who, 'agy:gem'); assert.match(text, /Claude Opus额度用完了，换成 Agy Gem/);
+  // 它也用完了；这回两个一起恢复：照列表的先后
+  b.left['agy:gem'] = { left: 0, resetAt: b.now + HOUR }; b.hit(HOUR);
+  (await b.step()).quiet();
+  b.left['codex:gpt'] = b.left['agy:gem'] = { left: 100, resetAt: 0 };
+  assert.equal((await (await b.step(2 * HOUR)).said())[0], 'codex:gpt');
+});
+
+test('换备用模型，都没额度：原来那个先恢复就接着用它，不换', async t => {
+  const b = await board(t, { fallbacks: ['codex:gpt'] });
+  b.left = { 'claude:opus': { left: 0, resetAt: b.now + HOUR }, 'codex:gpt': { left: 0, resetAt: b.now + 9 * HOUR } };
+  b.hit(HOUR); (await b.step()).quiet();
+  b.left['claude:opus'] = { left: 100, resetAt: 0 };
+  const [who, text] = await (await b.step(62 * MIN)).said();
+  assert.equal(who, 'claude:opus'); assert.match(text, /额度应该恢复了/);
+});
+
+test('换备用模型：查不到额度的两个都撞上了，不来回换；知道几点恢复的到点才用', async t => {
+  const b = await board(t, { fallbacks: ['codex:gpt'] });
+  b.hit(2 * HOUR); assert.equal((await (await b.step()).said())[0], 'codex:gpt');
+  b.now += MIN; b.hit(4 * HOUR); (await b.step()).quiet();
+  (await b.step(HOUR)).quiet();
+  assert.equal((await (await b.step(62 * MIN)).said())[0], 'claude:opus');
+});
+
+test('本来在等恢复，改成「换备用模型」马上看列表；改回来照等恢复重新等', async t => {
+  const b = await board(t, { mode: 'wait', fallbacks: ['codex:gpt'] });
+  b.left = { 'codex:gpt': { left: 0, resetAt: b.now + 9 * HOUR } };
+  b.hit(5 * HOUR); (await b.step()).quiet();
+  b.mode = 'switch'; (await b.step(MIN)).quiet();
+  b.mode = 'wait'; (await b.step(11 * MIN)).quiet();
+  b.mode = 'switch'; b.left = {};
+  assert.equal((await (await b.step(MIN)).said())[0], 'codex:gpt');
+});
+
 test('额度用完：同一家换模型当场换；选了停下的什么都不做', async () => {
-  const sessions = [{ id: 'p1', phase: 'error', limit: { at: 2, resetAt: 0 } }];
+  const sessions = [{ id: 'p1', phase: 'error', limit: { at: Date.now(), resetAt: 0 } }];
   const a = rig({ mode: 'switch', fallbacks: ['claude:sonnet'], sessions });
   await a.limits.check();
   assert.deepEqual(a.retuned, [['p1', 'sonnet']]);
@@ -192,9 +264,9 @@ test('额度用完、不知道几点恢复：去试一下不说「恢复了」�
 
 test('额度用完换同一家的备用模型：当场换不了、收掉重开的，那句由换的一边带着，不先发给旧模型', async () => {
   for (const got of [{ held: true }, { said: true }, {}]) {
-    const sent = [], said = [], saved = [];
+    const sent = [], said = [], saved = [], at = Date.now();
     const ok = body => ({ ok: true, json: async () => body });
-    const chat = { ensure: async () => ({ ok: true }), term: async (api, o = {}) => { if (api === 'sessions') return ok({ sessions: [{ id: 'p', phase: 'error', limit: { at: 1 } }] }); if (api === 'agent/retune') return { ok: false }; sent.push(o.body.text); return ok({}); } };
+    const chat = { ensure: async () => ({ ok: true }), term: async (api, o = {}) => { if (api === 'sessions') return ok({ sessions: [{ id: 'p', phase: 'error', limit: { at } }] }); if (api === 'agent/retune') return { ok: false }; sent.push(o.body.text); return ok({}); } };
     const switcher = { usage: { forModel: async () => [] }, current: async () => ({ agent: 'claude', model: 'a' }), catalog: async () => ['a', 'b'].map(m => ({ agent: 'claude', group: 'Claude', model: m, name: m })), retune: async (id, want, o) => { said.push(o?.say); return got; } };
     const l = createLimits({ chat, switcher, agents: { onLimit: async () => ({ mode: 'switch', fallbacks: ['claude:b'] }) }, store: { setTune: async (...args) => saved.push(args) }, log: () => {} });
     await l.check(); l.stop();

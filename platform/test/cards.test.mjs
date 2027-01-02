@@ -48,7 +48,9 @@ test('卡片：默认开关和顺序、改了记住、几页各记各的、没�
     assert.equal(await readFile(file, 'utf8'), '{坏');
     // 写得不对的不列，说得出为什么
     await card(dir, 'half', { en: {} }); await rm(path.join(dir, 'half', 'card.js'));
+    await writeFile(path.join(dir, 'growth', 'card.json'), `\uFEFF${await readFile(path.join(dir, 'growth', 'card.json'), 'utf8')}`);   // 开头带 BOM 的照读
     const { cards, problems } = await readCards(dir);
+    assert.ok(cards.some(x => x.id === 'growth'));
     // 一个写错类型的不连累别的
     await rm(file); await card(dir, 'oops', { needs: { tools: 'ffmpeg' } }); await writeFile(path.join(dir, 'heat', 'card.json'), 'null');
     const still = await c.handle('GET');

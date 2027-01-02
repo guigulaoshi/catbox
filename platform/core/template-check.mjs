@@ -75,6 +75,16 @@ export async function checkTemplate(dir) {
     else if (ports.has(port)) bad(`${zh}的端口 ${port} 跟前面的重复`, `${en} repeats port ${port}`);
     ports.add(port);
   }
+  if (c.offline !== undefined) {
+    if (!plain(c.offline)) bad('offline 要写成对象', 'offline must be an object');
+    else if (c.offline.tab !== undefined) {
+      if (!str(c.offline.tab)) bad('offline.tab 要写成字符串（对应 tabs 里的某个 id）', 'offline.tab must be a non-empty string matching a tab id');
+      else {
+        const tabIds = new Set((Array.isArray(c.tabs) ? c.tabs : []).filter(t => plain(t) && str(t.id)).map(t => t.id.trim()));
+        if (!tabIds.has(c.offline.tab.trim())) bad(`offline.tab 指向的「${c.offline.tab}」不在 tabs 的 id 里`, `offline.tab "${c.offline.tab}" does not match any tab id in tabs`);
+      }
+    }
+  }
   return { config: c, problems };
 }
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, linkDirSync, normPathCase, walkSize, pathKey, processRows, processTable, shellArgv, withNode, withPath, fillCommand } from '../lib/os.mjs';
+import { cacheDirs, parseWinRows, secsToEtime, etimeMs, shellDataDir, commandOf, cwdTable, desktopAppDir, dirSize, diskSpace, findCommand, keepLast, killTree, linkDirSync, normPathCase, walkSize, pathKey, processRows, processTable, shellArgv, stopTree, treeAlive, withNode, withPath, fillCommand } from '../lib/os.mjs';
 
 const plat = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Mac 外壳（app/）、安卓、构建脚本本来就只在那个系统上跑
@@ -345,4 +345,13 @@ test('命令里的 {template}：Windows 的反斜杠换成 /，目录带空格�
     const r = spawnSync(sh, [...args, fillCommand('node {template}/a.mjs', dir)], { encoding: 'utf8', env: withPath(process.env), windowsVerbatimArguments: /cmd(\.exe)?$/i.test(sh), windowsHide: true });
     assert.equal(r.stdout.trim(), 'filled ok', r.stderr);
   } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('收一整棵：不理会退出信号的也收得掉，回来时已经真没了', async () => {
+  const p = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('好了')"], { stdio: ['ignore', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true });
+  try {
+    await new Promise(r => p.stdout.once('data', r));
+    await stopTree(p.pid, { graceMs: 100 });
+    assert.equal(treeAlive(p.pid), false);
+  } finally { killTree(p.pid, 'SIGKILL'); }
 });

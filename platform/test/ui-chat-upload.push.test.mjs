@@ -135,3 +135,38 @@ test('无痕对话离线时：不往设备上存，字留在框里、说清楚',
     assert.deepEqual(await page.evaluate(() => [saved, document.getElementById('text').value]), [0, '悄悄话']);
   } finally { await close(); }
 });
+
+test('传大图：另传一张小的给对话里那一格，点开看的是原图', { skip: SKIP }, async () => {
+  const small = [], asked = [], file = '/tmp/up/a.png', dot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const srv = await chatPageServer(async (req, res, p) => {
+    const json = o => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); }, u = new URL(req.url, 'http://x');
+    if (p === '/term/api/open') return json({ kind: 'chat' });
+    if (p === '/term/api/agent/stream') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); return res.write(`data: ${JSON.stringify({ op: 'reset', items: [{ k: 'me', text: `看\n（贴了一张图：${file}）`, at: Date.now() }], phase: 'idle', now: Date.now() })}\n\n`); }
+    if (p === '/term/api/file') { for await (const _ of req); return json({ file, kind: 'image' }); }
+    if (p === '/term/api/file/small') { const b = []; for await (const c of req) b.push(c); small.push([u.searchParams.get('path'), req.headers['content-type'], Buffer.concat(b).length]); return json({ ok: true }); }
+    if (p === '/term/api/agent/image') { asked.push(u.searchParams.get('small')); res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(dot); }
+  });
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x`);
+    await page.waitForSelector('.thumb img');
+    await page.evaluate(() => document.querySelector('.thumb img').decode());
+    assert.deepEqual(asked, ['1'], '那一格只要小图');
+    await page.click('.thumb img');
+    await page.waitForFunction(() => { const s = document.getElementById('viewer-img').src; return s.includes('api/agent/image') && !s.includes('small=1'); });
+    assert.ok(asked.includes(null), '大图要原图');
+    assert.match(await page.getAttribute('.thumb img', 'src'), /small=1/, '那一格还是小图');
+    await page.click('#viewer-close');
+    // 一张真的大图：随机噪点，压不小
+    const big = Buffer.from(await page.evaluate(async () => {
+      const c = Object.assign(document.createElement('canvas'), { width: 1200, height: 800 }), x = c.getContext('2d'), d = x.createImageData(1200, 800);
+      for (let i = 0, n = 1; i < d.data.length; i++) { n = (n * 48271) % 2147483647; d.data[i] = i % 4 === 3 ? 255 : n & 255; }
+      x.putImageData(d, 0, 0); return c.toDataURL('image/png').split(',')[1];
+    }), 'base64');
+    await page.setInputFiles('#filein', { name: 'a.png', mimeType: 'image/png', buffer: big });
+    await page.waitForSelector('#pics .pic:not([data-wait]):not([data-bad])');
+    assert.equal(small.length, 1);
+    assert.equal(small[0][0], file); assert.match(small[0][1], /^image\/(webp|png)$/);
+    assert.ok(small[0][2] < big.length / 2, `小图 ${small[0][2]} 字节，原图 ${big.length}`);
+  } finally { await page.close(); srv.close(); }
+});

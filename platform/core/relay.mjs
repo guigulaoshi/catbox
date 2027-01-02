@@ -2,7 +2,9 @@
 // 接口（均走主服务 4500，POST 须带 X-Catbox: 1）：
 //   GET  /api/talk/list                        列出全部项目对话（id、名字、父级、Agent、当前状态）
 //   GET  /api/talk/read?id=<编号或名字>&limit=8 只读查看目标最近记录（在线读实时快照，休眠读本地缓存，不叫醒目标）
-//   POST /api/talk/send                        { from, to, text, wait?, callback?, timeoutSec?, force?, hops? }
+//   POST /api/talk/send                        { from, to, text, wait?, callback?, timeoutSec?, force?, hops?, page? }
+//     page：用户在模板页面上自己点了提交（剪辑页的批注这类），写页名；照用户自己的话显示，不当成别的对话派的活，不回传。只能发给 from 自己或它下面的对话。
+//     text 里「【给 Agent 的说明】」单独一行，它下面的是给 Agent 的细节，对话页收起来，点开才看（不认 page 的旧平台照样整段送到，细节不丢）
 // 转发跳数由平台自己算：发起方正在处理一条别的对话发来的消息（消息头上写着第几跳），它再发就接着数，超过 MAX_HOPS 拒掉。
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -22,7 +24,7 @@ const RETRY_MAX = 30 * 60e3, GIVE_UP_MS = 24 * 3600e3;
 const safeId = id => String(id || 'misc').replace(/[^\p{L}\p{N}_.-]+/gu, '_');
 const firstLine = s => String(s || '').replace(/\r/g, '').split('\n').map(l => l.trim()).find(Boolean)?.slice(0, 160) || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const HOP_HEAD = /^【跨对话(?:消息|回复) #\w+ 来自[^\n]*】（第 (\d+) 跳）(?:\n|$)/;
+const HOP_HEAD = /^【(?:跨对话(?:消息|回复) #\w+ 来自|用户在)[^\n]*】（第 (\d+) 跳）(?:\n|$)/;
 const hopNote = n => (n > 0 ? `（第 ${n} 跳）` : '');
 
 const macNotify = (title, text) => {
@@ -120,7 +122,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const items = snap.items
       .filter(it => it && ['me', 'ai', 'note', 'ask'].includes(it.k))
       .slice(-n)
-      .map(it => ({ k: it.k, text: String(it.text || it.title || '').slice(0, 4000), ...(it.at ? { at: it.at } : {}) }));
+      .map(it => ({ k: it.k, text: String(it.text || it.title || '').slice(0, 4000), ...(it.at ? { at: it.at } : {}), ...(it.k === 'me' && it.mid ? { mid: it.mid } : {}) }));
     return {
       id: node.id,
       name: node.name,
@@ -296,14 +298,25 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     for (const j of openJobs.values()) for (const k of ['from', 'to']) if (map[j[k]]) { j[k] = map[j[k]]; hit = true; }
     if (hit) await saveOpen();
   }
-  // 彻底删掉的对话：它的结果不留在本机
+  // 彻底删掉的对话：它的结果不留在本机（含内存 history、spawned 与进行中唤醒防回写）
+  const forgotten = new Set();
   async function forget(ids) {
+    const drop = new Set(ids || []);
+    if (!drop.size) return;
+    for (const id of drop) forgotten.add(id);
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (drop.has(history[i].from) || drop.has(history[i].to)) history.splice(i, 1);
+    }
     let hit = false;
-    for (const [tag, j] of openJobs) if (ids.includes(j.from) || ids.includes(j.to)) { clearTimeout(resend.get(tag)); resend.delete(tag); openJobs.delete(tag); hit = true; }
+    for (const [tag, j] of openJobs) {
+      if (drop.has(j.from) || drop.has(j.to)) { clearTimeout(resend.get(tag)); resend.delete(tag); openJobs.delete(tag); spawned.delete(tag); hit = true; }
+    }
     if (hit) await saveOpen();
   }
 
-  async function send({ from = '', to = '', text = '', wait = false, callback, timeoutSec = 180, force = false, hops = 0 } = {}) {
+  async function send({ from = '', to = '', text = '', wait = false, callback, timeoutSec = 180, force = false, hops = 0, page = '' } = {}) {
+    const pageName = String(page || '').replace(/[\s「」【】]+/g, ' ').trim().slice(0, 40);
+    if (pageName) { wait = false; callback = false; }
     const clean = String(text || '').trim().slice(0, MAX_TEXT);
     if (!clean) throw Object.assign(new Error('消息内容不能为空'), { status: 400 });
     const target = await resolveNode(to);
@@ -311,6 +324,12 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const fromStr = String(from || '').trim();
     const fromNode = fromStr ? await resolveNode(fromStr).catch(() => null) : null;
     if (fromNode && fromNode.id === target.id) throw Object.assign(new Error('不能给自己发跨对话消息'), { status: 400 });
+    if (pageName) {
+      const nodes = await tree.nodes(), up = new Map(nodes.map(n => [n.id, n.parent]));
+      let at = up.get(target.id);
+      for (let i = 0; at && at !== fromNode?.id && i < 50; i++) at = up.get(at);
+      if (!fromNode || at !== fromNode.id) throw Object.assign(new Error('页面上提交的只能发给这段对话下面的对话'), { status: 403 });
+    }
     // 发起方写错了编号还要回话：回话没处送，对方干完了这边一直等；不要回话的（callback: false）from 可以只是个落款
     if (fromStr && !fromNode && callback !== false && !wait) throw Object.assign(new Error(`没有找到发消息的对话「${fromStr}」：from 写这段对话自己的编号；不用回话就传 callback: false`), { status: 400 });
 
@@ -331,13 +350,18 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const fromLabel = fromNode ? fromNode.name : (fromStr || '猫窝');
     const fromTag = fromNode ? `（id: ${fromNode.id}）` : '';
     const mark = `【跨对话消息 #${tag} 来自「${fromLabel}」`;
-    const prompt = [
+    const prompt = pageName ? [
+      `【用户在「${pageName}」页提交】${hopNote(hopCount)}`,
+      clean,
+    ].join('\n') : [
       `${mark}${fromTag}】${hopNote(hopCount + 1)}`,
       '对方通过 CatBox 跨对话接口发来协作请求：请直接按要求处理并给出清晰答复，不要反复追问确认；完成后第一行写一句话结论。',
       '',
       clean,
     ].join('\n');
     const startedAt = now();
+    forgotten.delete(target.id);
+    if (fromNode) forgotten.delete(fromNode.id);
     try {
       ens = await chat.ensure(target.id).catch(e => ({ ok: false, error: e.message }));
       if (!ens?.ok || ens.kind !== 'chat') {
@@ -353,12 +377,13 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
     const liveAfter = await liveSessions();
     const agent = liveAfter.get(target.id)?.agent || '';
     const wantCallback = callback === undefined ? (!wait && !!fromNode) : (!!callback && !!fromNode);
+    const goneMid = forgotten.has(target.id) || (fromNode && forgotten.has(fromNode.id));
     const rec = { tag, from: fromNode?.id || fromStr, to: target.id, toName: target.name, agent, hops: hopCount + 1, status: 'run', at: startedAt, doneAt: 0, firstLine: '', callback: false };
-    remember(rec);
+    if (!goneMid) remember(rec);
 
     if (!wait) {
-      if (wantCallback) watchBackground({ rec, fromNode, targetNode: target, tag, mark, startedAt });
-      return { ok: true, tag, id: target.id, name: target.name, agent, started: true, callback: wantCallback };
+      if (wantCallback && !goneMid) watchBackground({ rec, fromNode, targetNode: target, tag, mark, startedAt });
+      return { ok: true, tag, id: target.id, name: target.name, agent, started: true, callback: wantCallback && !goneMid };
     }
 
     const maxMs = Math.max(1000, Math.min(waitMaxMs, (Number(timeoutSec) || 180) * 1000));
@@ -420,6 +445,7 @@ export function createRelay({ home, tree, talks, chat, pollMs = 1000, waitMaxMs 
           timeoutSec: j.timeoutSec,
           force: !!j.force,
           hops: j.hops,
+          page: j.page,
         });
         reply(200, out);
         return true;

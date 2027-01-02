@@ -79,5 +79,8 @@ test('签名失败时上一个好包和它的元数据还在；参数写错直�
     const bad = await t.build('--nope');
     assert.equal(bad.code, 1);
     assert.match(bad.text, /用法/);
+    // 跟在后面的写错、写反也停下：漏看一个 --staging 就会装成正式包
+    for (const a of [['--force', '--staging', 'emulator-5554'], ['--staging', '--force'], ['--staging', 'emulator-5554', '--nope'], ['', '--staging']]) assert.match((await t.build(...a)).text, /什么都没做/, a.join(' '));
+    assert.throws(() => t.installed(), /ENOENT/, '什么都没装');
   } finally { rmSync(top, { recursive: true, force: true }); }
 });

@@ -8,7 +8,8 @@ import path from 'node:path';
 import { CRASH_NOTE, createAgentHost } from '../lib/agent/host.mjs';
 import { createRelay } from '../core/relay.mjs';
 import { resumeText } from '../core/bg-resume.mjs';
-import { isGoOn, LIMIT_BACK, LIMIT_TRY, limitMoved, switchedTo, WAKE } from '../lib/agent/go-on.mjs';
+import { goOnText, isGoOn, LIMIT_BACK, LIMIT_TRY, limitMoved, switchedTo, WAKE } from '../lib/agent/go-on.mjs';
+import { RESTARTED } from '../lib/start-plan.mjs';
 import { createSession } from '../lib/agent/session.mjs';
 import { turnReply } from '../lib/agent/turn-reply.mjs';
 
@@ -141,7 +142,8 @@ test('换 Agent 后待命的那段，重启留下的话照样送', async t => {
 
 test('额度恢复、换了模型、后台的活停了：平台替它说的都不把跳数归零；用户自己说的从头数', () => {
   for (const x of [LIMIT_BACK, LIMIT_TRY, WAKE, switchedTo('某模型 · 高'), limitMoved('甲 大号', '乙 小号'), limitMoved('', '乙 小号'), resumeText([{ kind: 'job', name: 'x', task: 'y' }]), '接着做。']) assert.ok(isGoOn(x), x);
-  for (const x of ['每天看一遍', '接着做。再加一条', '【跨对话消息 #1 来自「甲」（id: a）】（第 3 跳）\n干活']) assert.ok(!isGoOn(x), x);
+  for (const x of [...[LIMIT_BACK, LIMIT_TRY, WAKE, RESTARTED, '接着做。'].map(x => goOnText(x, true)), switchedTo('Some 5.5 (high effort)', true), limitMoved('A Big', 'B 1.5', true), limitMoved('', 'B', true), resumeText([{ kind: 'job', name: '后台命令', task: 'y' }, { kind: 'wake', task: '09:30' }], true)]) { assert.ok(isGoOn(x), x); assert.doesNotMatch(x, /[一-鿿]/); }
+  for (const x of ['每天看一遍', 'Continue the work that was interrupted. And more', 'Switched to dark mode',  '接着做。再加一条', '【跨对话消息 #1 来自「甲」（id: a）】（第 3 跳）\n干活']) assert.ok(!isGoOn(x), x);
 });
 
 test('同一毫秒说的几句，时刻不重样：重启后靠它认是哪一句', async t => {

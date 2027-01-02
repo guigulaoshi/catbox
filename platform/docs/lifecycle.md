@@ -8,7 +8,7 @@
 - **打开**：先收一遍再全新起两个（`bin/start.mjs boot`，窗口停在「正在启动」），所以出了问题退出重开就好。菜单「显示 › 重启服务（等对话空下来）」不退出也能换新代码，输出记在外壳数据目录的 `restart.log`。
 - **接上被打断的**：
   - 停时正在干活的对话记进对话服务运行目录的 `interrupted.json`，下次起来报给主服务（`POST /api/chat/resume`），挨个在后台打开并提示被打断过：手头没做完的先发「接着做。」，用户排着的几句跟着一起，平台代发的随后一条一轮；这次停服务是它自己发起的（`runtime/run/restart-by.json`）改发「已经重启好了，不要再重启」。一天以上的不接。
-  - 这一轮已说完、只在后台等着的由主服务接（`core/bg-resume.mjs`）：每 30 秒把各对话在等什么连同当时的对话服务（`term.json` 的 `boot`）记进 `runtime/bg-waiting.json`，发现对话服务换了，就发一句写明停了什么、让它查做到哪接着做完。只重启主服务不发，发不出去下一圈再发，一天以上的不接。
+  - 这一轮已说完、只在后台等着的由主服务接（`core/bg-resume.mjs`）：每 30 秒把各对话在等什么连同当时的对话服务（`term.json` 的 `boot`）记进 `runtime/bg-waiting.json`，起停脚本停对话服务之前再叫它当场记一次（`POST /api/chat/waiting/keep`），刚做完的不再当成没做完；后台命令自己又起的 Agent 进程跟着那条命令算，不另列。发现对话服务换了，就发一句写明停了什么、让它查做到哪接着做完。只重启主服务不发，发不出去下一圈再发，一天以上的不接。
   - `pendingWakes` 兜底：Antigravity（`agy acp`）后台任务或子 Agent 写入完成通知、满 15 秒仍空闲没续跑的，发一句唤醒，按时间戳去重。
 - **崩溃自愈与熔断**（`core/crash-guard.mjs`、`app/crash-watch.mjs`、`bin/app-watchdog.mjs`）：看门狗守着外壳主进程，用户主动退出（写了 `clean-exit.json`）它也安静退出，崩溃或被强杀就重新拉起。主服务、对话服务、渲染进程和按需服务异常退出自动拉起，10 分钟内最多 3 次；外壳管的那几样第 4 次起停手，真的又起来过才从头数。打开应用时本机服务 30 秒里叫三次没起来，停在 `app/start-fail.html`：写明报错和日志在哪，重试、找日志、复制报错由用户点。异常经 `POST /api/system/crash` + `alerts` 告诉用户（带日志路径，模板服务记进对应对话，别的记进猫窝），同类 30 分钟内去重，停手时必报。
 - **更新猫窝自己**（`core/self-update.mjs`、`bin/self-update.mjs`）：每 6 小时用 `git ls-remote` 比对公开仓库的版本标签（认指向公开仓库的远端，不认名字；没有的是开发版，不查也不更新），「设置 › 通用 › 版本」只读缓存。
@@ -23,5 +23,14 @@
 
 - **坏了怎么跟用户说**：主服务答不上时对话服务回 503 带 `main`，对话页说「对话还在，只是暂时打不开」、自己接着试，只有真没有这一段（404）才说「不在了」。猫窝里可能叫不动 Agent 的地方（对话打不开、更新没做完、外壳起不来服务）都给「让 AI 来修」：复制 `lib/rescue.mjs` 拼的一段话，用户贴给命令行 Agent，它照 `INSTALL.md`「出了问题」查。
 - **更新后自检**（`bin/self-update.mjs` 的 `sick`、`rollback`）：重启后看主服务、对话服务、「猫窝」这段打不打得开，Agent 换的先叫它修，修不好（脚本换的直接）把各仓库退回更新前再重启，报给用户；更新后又有人提交过或改过的不退。外壳没打成不算更新没成（阶段记 `app`），服务照常用新的，再点「重试」只重打外壳。
+
+## 合回后让正式版生效
+
+网页一合回就是新的，服务不重启就是新网页配旧服务；`worktree-done.mjs` 最后会写明要跑哪条。
+
+- `web/`、`tabs/` 前端：外壳右上角刷新钮亮起，点了换新。`lib/agent/chat.*`、`lib/term/` 前端：开着的对话页空下来（没在打字、没有正在发的、没在录音）自动换成新的，藏着的切过去时换。都不用重启。要不要重启照 `lib/restart-scope.mjs` 判断（只看两个服务加载着的文件），「设置 › 通用 › 版本」、合代码时的提醒、`start.mjs fresh` 都用它。
+- `server.mjs`、`core/`、`lib/`：`scripts/start.sh main`（不断对话）。
+- `lib/agent/`、`lib/term/` 服务端、`chat-server.mjs` 和它直接间接引到的文件：`scripts/start.sh all --wait`（会收掉在线对话，等它们空下来；在对话里怎么选、怎么跑照 `skills/catbox-restart`；公开版没有该技能时直接跑 `scripts/start.sh all --wait` 或 `node bin/start.mjs all --wait`）。
+- `app/`、标志：`node scripts/build-app.mjs`，打包完请用户自己退出再打开（退出会停掉全部服务、断开所有对话；命令行里不在对话中时可用 `scripts/reopen-app.sh`，旧的没退出就报错）。Windows 外壳开着时文件被占、换不了（退出码 3），退出外壳再打。
 
 相关测试：`bg-resume`、`crash-guard`、`app-shell`、`self-update`、`upgrade`、`rescue`、`quit-all`、`system-proxy`。

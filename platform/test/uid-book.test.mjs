@@ -148,3 +148,11 @@ test('没带 uid 的老记录：有一条问不到不耽误别的；认不出是
   assert.equal(f.get('modes', await f.who('ok')).mode, 'term'); assert.deepEqual(await read(path.join(dir, 'agent-modes.json')), { usb: 'term', bad: 'term', [U(1)]: { mode: 'term', uid: U(1) } }); assert.deepEqual(await read(path.join(dir, 'limits.json')), { [U(1)]: { at: 5, uid: U(1) } });
   Object.assign(uids, { usb: U(2), bad: U(3) }); for (const id of ['usb', 'bad']) assert.equal(f.get('modes', await f.who(id)).mode, 'term', `${id} 后来认出来了`);
 });
+
+test('对话已经删了，别的设备晚到的「看过了」不再把它写回已读表', async t => {
+  const w = await world(t), s = await w.start(); await s.box.settlePrivate();
+  const { id } = await s.post('/api/tree/add', { name: '小' }), file = path.join(w.home, 'seen.json'), { uid } = await s.box.tree.find(id);
+  assert.equal((await s.post('/api/chat/seen', { id, at: 9 })).status, 200); assert.equal((await read(file))[uid], 9);
+  for (const gone of ['meiyou', '../x']) await s.post('/api/chat/seen', { id: gone, at: 10 });
+  assert.deepEqual(await read(file), { [uid]: 9 });
+});

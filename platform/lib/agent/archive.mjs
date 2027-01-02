@@ -8,10 +8,10 @@ import { renameRetry } from './jsonfile.mjs';
 import { createHash } from 'node:crypto';
 import { appendFile, copyFile, lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { PASTED } from './upload-names.mjs';
 
 export const monthOf = at => { const d = new Date(Number(at) || Date.now()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 export const safeId = id => String(id || 'misc').replace(/[\\/]+/g, '__').replace(/[\x00-\x1f]/g, '').replace(/^\.+/, '_') || 'misc';
-const PASTED = /（贴了(?:一张图|一个 PDF|一个文件)：([^）\n]+)）/g;
 const FILE_MAX = 50 * 1048576;
 // 与 core/files.mjs 的 SECRET / KEY_FILE 保持一致：归档对话内文件时排除 .local/ 及常见密钥、凭证、数据库文件
 const SECRET_FILE = /(^|\/)(\.local|\.ssh|\.gnupg)(\/|$)|(^|\/)\.env(\.|$)|(^|\/)id_(?:rsa|ed25519|ecdsa|dsa|xmss)$|\.(keystore|jks|pem|key|p12|pass|(sqlite3?|db)(-wal|-shm|-journal)?)$|(^|\/)(?:.*(?:secret|credential|oauth).*|(?:.*-)?tokens?\.json|(?:key|keys|cookies|auth|devices|bili-live-open|youtube-client|client_secret[^/]*)\.json|(?:tablet|phone)-key)$/i;
@@ -20,7 +20,7 @@ const hashOf = o => createHash('sha1').update(JSON.stringify(o)).digest('base64u
 function slim(item) {
   const { k, at } = item;
   const out = { k, ...(at ? { at: Number(at) } : {}) };
-  for (const key of ['text', 'pics', 'n', 'done', 'title', 'kind', 'plan', 'page', 'broke', 'unsent']) if (item[key] !== undefined && item[key] !== '') out[key] = item[key];
+  for (const key of ['text', 'pics', 'n', 'done', 'title', 'kind', 'plan', 'page', 'broke', 'unsent', 'names']) if (item[key] !== undefined && item[key] !== '') out[key] = item[key];
   if (Array.isArray(item.list)) out.list = item.list.slice(-30).map(x => String(x).slice(0, 300));
   if (Array.isArray(item.questions)) out.questions = item.questions.map(q => ({ q: String(q.q || ''), options: (q.options || []).map(o => (typeof o === 'string' ? o : String(o.label || ''))) }));
   return out;
@@ -161,6 +161,22 @@ export function createArchive({ dir, uploadsDir = '' }) {
     }
     return out.slice(-limit);
   }
+  // 换到这家 Agent 新开的那一段（native）是不是一句都没说过：最后说话的是别家，档案里又没有记在这一段名下的话。拿不准的（没记是哪段、同一家的没编号）都不算
+  async function unsaid(id, { agent = '', native = '', home = '' } = {}) {
+    if (home) place(id, home);
+    if (!agent || !native) return false;
+    let last = null;
+    for (const m of (await readdir(projectDir(id))).filter(n => /^\d{4}-\d{2}$/.test(n))) {
+      const text = await readFile(path.join(monthDir(id, m), 'talk.jsonl'), 'utf8').catch(e => { if (e.code === 'ENOENT') return ''; throw e; });
+      for (const line of text.split('\n').filter(Boolean)) {
+        let it; try { it = JSON.parse(line); } catch { return false; }
+        if (it.k !== 'me' && it.k !== 'ai') continue;
+        if (!it.agent || !it.seg || it.seg === `${agent}:${native}` || it.seg === `${agent}:`) return false;
+        if (!last || (Number(it.at) || 0) >= last.at) last = { at: Number(it.at) || 0, agent: it.agent };
+      }
+    }
+    return !!last && last.agent !== agent;
+  }
   // 搜说过的话（自己说的和 Agent 回的）：从最近的月份往前，对上 limit 句就停；回 { k, at, pre, hit, post }，hit 是对上的那几个字、前后各带一截
   async function search(id, q, { since = 0, limit = 5, home = '' } = {}) {
     if (home) place(id, home);
@@ -186,5 +202,5 @@ export function createArchive({ dir, uploadsDir = '' }) {
     }
     return out;
   }
-  return { append, recent, search, monthOf };
+  return { append, recent, search, unsaid, monthOf };
 }

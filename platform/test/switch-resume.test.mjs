@@ -172,6 +172,12 @@ test('额度/流量用完停止后手动换模型：同 Agent 与跨 Agent 均�
     assert.equal(sent.length, 2);
     assert.match(sent[1], /已换成 Codex GPT-5\.4.*接着刚才没做完的事继续做/);
     assert.deepEqual(cleared, ['v', 'v']);
+
+    // 4. 英文界面：替它说的是英文
+    curLimit = { at: Date.now(), resetAt: Date.now() + 60000 };
+    const en = createSwitch({ agents, chat, store, dir: top, wait: 0, holdMs: 20, limits, lang: async () => 'en' });
+    await en.choose('v', { agent: 'claude', model: 'sonnet', effort: 'high' });
+    assert.match(sent[2], /^Switched to Claude Sonnet.* \(high effort\)\. Continue the unfinished work\.$/);
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
@@ -457,6 +463,9 @@ test('Windows 下 MCP 进程匹配支持 npx.cmd -y / npm.cmd exec 及大小写�
       ],
     }));
     assert.deepEqual(pagesOf(top), ['正常页']);
+    const file = path.join(top, '.catbox', 'chat.json');
+    await writeFile(file, `\uFEFF${await readFile(file, 'utf8')}`);
+    assert.deepEqual(pagesOf(top), ['正常页'], '开头带 BOM 的照认');
   } finally {
     await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
@@ -703,7 +712,7 @@ test('等这一轮结束再换的：真动手换的那一会儿也要等，不�
   assert.deepEqual([r.agent, through], ['claude', false], '正在换：后面的话先等着');
   r.gate.resolve(); await later; assert.equal(r.agent, 'codex');
   r.held = true; await r.pick(sw, 'antigravity'); await sw.settled('v'); r.fail = '写不进去'; r.held = false;
-  await until(() => r.notes.length === 1, '说了一声'); assert.match(r.notes[0], /^没换成 antigravity antigravity-m.*写不进去/);
+  await until(() => r.notes.length === 2, '说了一声'); assert.equal(r.notes[0], '换成 codex codex-m，强度高', '换成的那次也留一句'); assert.match(r.notes[1], /^没换成 antigravity antigravity-m.*写不进去/);
   await sw.settled('v'); assert.equal(r.agent, 'codex'); assert.equal(await r.shown(sw), 'codex');
 });
 
@@ -713,10 +722,10 @@ test('轮到换的时候卡住，用户改选了别的并换好：前一趟迟�
   let opening = false; const stuck = Promise.withResolvers(); r.ensure = () => { opening = true; return stuck.promise; }; r.held = false;
   await until(() => opening, '正换到 codex、卡在打开那一步');
   r.ensure = async () => ({ ok: true, lazy: true });
-  await r.pick(sw, 'antigravity'); await until(() => r.agent === 'antigravity', '改选的换好了');
+  await r.pick(sw, 'antigravity'); await until(() => r.agent === 'antigravity' && r.notes.length >= 1, '改选的换好了并留了通知');
   stuck.reject(new Error('连接断了'));
   for (let i = 0; i < 20; i++) await new Promise(ok => setImmediate(ok));
-  assert.deepEqual(r.notes, []); assert.equal(r.agent, 'antigravity');
+  assert.deepEqual(r.notes, ['换成 antigravity antigravity-m，强度高']); assert.equal(r.agent, 'antigravity');
 });
 
 test('对话页的请求经过平台：刚说好换 Agent 的，发话和打开等换好再转过去，别的照走', async t => {

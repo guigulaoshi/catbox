@@ -1,20 +1,21 @@
 #!/usr/bin/env node
 // 自动测试（提交、推送两类的单测和无头界面测试），分法和排法见 core/test-plan.mjs：
-//   node bin/test.mjs              提交档：test/*.test.mjs 按上次耗时从长到短一起跑（计时；共用一个无头浏览器），
-//                                  再跑这次改动碰到的推送档测试（*.push.test.mjs，不计时）；结果记进数据目录的 dev-tests.json
+//   node bin/test.mjs              提交档。工作树里只跑这次改动碰到的（pickCommitTests、pickPushTests），别处整档跑 test/*.test.mjs；共用一个无头浏览器，结果记进数据目录的 dev-tests.json
+//   node bin/test.mjs --all        提交档整档跑，工作树里也是
+//   node bin/test.mjs --map        提交档整档跑，顺带记各碰过哪些文件的哪几行（推送前的那次用它）
 //   node bin/test.mjs --push       推送档：全部 *.push.test.mjs 各开一个进程跑（各记各碰过哪些源文件的哪几行，test-touch.json）
 //   node bin/test.mjs --template <名> [--push]   模板自己的测试（template.json 的 test：command 是提交档，push 是推送档），记进 dev-tests/<名>.json
 //   node bin/test.mjs --template <名> <文件…>   只跑模板的这几份（绝对路径），环境跟整档跑时一样，不记
 //   node bin/test.mjs test/x.test.mjs …   只跑这几个，不记
 // 核心那批最近三次的中位数超过 130 秒就打一行提醒：照规范现在就优化到 120 秒以下。
 import '../lib/help.mjs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { codeStamp, parseTestOutput, recordTestRun, testHome } from '../core/dev.mjs';
-import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, affectedPushTests, calmMedian, changedLines, inWorktree, listTests, orderByDuration, patchStamp, readDurations, readTouch, removedUiTexts, saveDurations, savePendingRun, saveTouch, setLive, staleTextTests, templateTests, touchedFiles } from '../core/test-plan.mjs';
+import { COMMIT_GOAL_MS, COMMIT_LIMIT_MS, calmMedian, changedLines, diffSince, inWorktree, listedFiles, listTests, orderByDuration, patchStamp, pickCommitTests, pickPushTests, readDurations, readTouch, removedUiTexts, saveDurations, savePendingRun, saveTouch, setLive, staleTextTests, templateTests, touchedFiles } from '../core/test-plan.mjs';
 import { endTree, spawnShell } from '../lib/os.mjs';
 import { SNAPSHOT_ENV } from '../lib/push-snapshot.mjs';
 
@@ -25,7 +26,7 @@ const home = testHome(plat);
 // 推送前另检出的那份测的就是 main 上的提交：直接入主记录，不当工作树暂存
 const wt = inWorktree(plat) && !process.env[SNAPSHOT_ENV];
 const argv = process.argv.slice(2);
-const pushMode = argv.includes('--push');
+const pushMode = argv.includes('--push'), mapMode = argv.includes('--map');
 const tplAt = argv.indexOf('--template'), tplName = tplAt >= 0 ? argv[tplAt + 1] : '';
 const picked = argv.filter((a, i) => !a.startsWith('--') && (tplAt < 0 || i !== tplAt + 1));
 const showLive = !process.env.CATBOX_TEST_NO_RECORD;
@@ -114,15 +115,16 @@ function parseMany(rs) {
   const crashed = rs.filter((r, i) => r.code !== 0 && !ps[i].fail).map(r => r.file);   // 退出码不是 0 却没有没过的用例：整个文件崩了
   return { pass: ps.reduce((n, p) => n + p.pass, 0), fail: ps.reduce((n, p) => n + p.fail, 0) + crashed.length, cases: [...cases, ...crashed.map(f => ({ ok: false, name: f ? `${f} 整个文件没跑完` : "测试进程没正常退出", ms: 0, platform: 'mac' }))], tiers };
 }
+const headNow = () => { try { return execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
 const msOf = rs => Object.assign({}, ...rs.map(r => r.durations));
 
-// 推送档：每个文件一个进程（各记各碰过的文件）
-async function runPush(files) {
+// 每个文件一个进程，各记各碰过的文件
+async function runMapped(files) {
   const touchImport = pathToFileURL(path.join(plat, 'test', '_touch.mjs')).href;
   const lanes = testConcurrency;
   const tag = f => f.replace(/\W+/g, '_');
-  const rs = await runFiles(orderByDuration(files, readDurations(home)), lanes, f => ({ NODE_V8_COVERAGE: path.join(scratch, `cov-${tag(f)}`), CATBOX_TOUCH_LOG: path.join(scratch, `read-${tag(f)}.log`), NODE_OPTIONS: `${baseEnv.NODE_OPTIONS} --import="${touchImport}"` }));
-  return rs.map(r => ({ ...r, touched: touchedFiles(path.join(scratch, `cov-${tag(r.file)}`), path.join(scratch, `read-${tag(r.file)}.log`), root) }));
+  const rs = await runFiles(orderByDuration(files, readDurations(home)), lanes, f => ({ NODE_V8_COVERAGE: path.join(scratch, `cov-${tag(f)}`), CATBOX_TOUCH_LOG: path.join(scratch, `read-${tag(f)}.log`), CATBOX_TOUCH_ROOT: root + path.sep, NODE_OPTIONS: `${baseEnv.NODE_OPTIONS} --import="${touchImport}"` }));
+  return rs.map(r => ({ ...r, touched: { ...touchedFiles(path.join(scratch, `cov-${tag(r.file)}`), path.join(scratch, `read-${tag(r.file)}.log`), root), '@head': headNow() } }));
 }
 
 // 模板自己的测试：在模板目录跑它写的命令，输出照样打出来，记进 dev-tests/<名>.json
@@ -164,7 +166,7 @@ try {
       exitCode = ok ? 0 : 1;
       if (record) {
         const entry = { at: started, ...before, ok, pass: has ? parsed.pass : (ok ? 1 : 0), fail: has ? parsed.fail : (ok ? 0 : 1), durationMs: r.ms, tiers: parsed.tiers, cases: parsed.cases, ...(pushMode ? { tier: 'push' } : {}), platform: process.platform };
-        if (wt) { if (ok) savePendingRun(home, t.file, entry); }
+        if (wt) savePendingRun(home, t.file, entry);
         else {
           mkdirSync(path.join(home, 'dev-tests'), { recursive: true });
           await recordTestRun(path.join(home, t.file), entry);
@@ -176,7 +178,7 @@ try {
     if (showLive) { liveKey = `run:${process.pid}`; setLive(home, liveKey, picked.map(f => path.basename(f))); }
     exitCode = (await nodeTest(picked)).code;
   } else if (pushMode) {
-    const rs = await runPush(push);
+    const rs = await runMapped(push);
     exitCode = rs.some(r => r.code !== 0) ? 1 : 0;
     if (record) {
       saveDurations(home, msOf(rs), [...commit, ...push]);
@@ -186,20 +188,27 @@ try {
     console.log(`\n推送档自动测试：${rs.length} 个文件，过了 ${pass}，没过 ${failed.length}${failed.length ? `：\n  ${failed.join('\n  ')}` : ''}`);
   } else {
     const before = testedCode(plat);
-    // 1. 核心那批：计时。一次 node --test 一起跑，上次慢的排前面先开跑
-    if (record) { liveKey = 'commit'; setLive(home, liveKey, '核心那批'); }
-    const core = await nodeTest(orderByDuration(commit, readDurations(home)));
-    const coreRs = [{ file: '', ...core }], coreParsed = parseMany(coreRs);
-    // 2. 这次改动碰到的推送档测试 + 改了界面文字时还认旧文字的推送档测试：不计时
-    const byTouch = affectedPushTests(push, changedLines(plat), readTouch(home), path.relative(root, plat).split(path.sep).join('/'));
-    const byText = staleTextTests(push.filter(f => !byTouch.includes(f)), f => { try { return readFileSync(path.join(plat, 'test', f), 'utf8'); } catch { return ''; } }, removedUiTexts(plat));
-    const extraFiles = [...byTouch, ...byText];
+    const durations = readDurations(home), read = f => { try { return readFileSync(path.join(plat, 'test', f), 'utf8'); } catch { return ''; } };
+    // 工作树里只跑受影响的：整档由每晚推送前那次兜底。别处（推送前、公开版自己跑、CI）整档
+    const some = wt && !argv.includes('--all') && !mapMode, changed = some || wt ? changedLines(plat) : {}, touch = readTouch(home), since = h => diffSince(root, h, Object.keys(changed)), rel = path.relative(root, plat).split(path.sep).join('/');
+    const pick = some ? pickCommitTests({ files: commit, changed, listed: listedFiles(plat), touch, since, rel, text: read }) : { files: commit, full: '' };
+    if (some) console.log(pick.full ? `整档跑：${pick.full}` : `只跑受影响的：提交档 ${pick.files.length} / ${commit.length} 份`);
+    // 1. 提交档：计时。一次 node --test 一起跑，上次慢的排前面先开跑；要记对照表的各开一个进程
+    if (record) { liveKey = 'commit'; setLive(home, liveKey, pick.files.length < commit.length ? `受影响的 ${pick.files.length} 份` : '核心那批'); }
+    const t0 = Date.now(), mapped = mapMode ? await runMapped(pick.files) : null;
+    const coreRs = mapped || [{ file: '', ...(await nodeTest(orderByDuration(pick.files, durations))) }], core = { ms: Date.now() - t0 }, coreParsed = parseMany(coreRs);
+    if (mapped && record) saveTouch(home, Object.fromEntries(mapped.filter(r => r.code === 0).map(r => [r.file, r.touched])));
+    // 2. 受影响的推送档 + 改了界面文字时还认旧文字的：不计时。整档跑的那次后面紧跟着全部推送档，不在这里跑
+    const near = wt && !mapMode ? pickPushTests({ files: push, changed, touch, since, durations, rel, text: read }) : { run: [], later: [] };
+    const byText = wt && !mapMode ? staleTextTests(push.filter(f => !near.run.includes(f)), read, removedUiTexts(plat)) : [];
+    const extraFiles = [...near.run, ...byText], later = near.later.filter(f => !byText.includes(f));
+    if (later.length) console.log(`\n牵连得到、但不专管这处的推送档 ${later.length} 份留给夜里的全量：${later.map(f => f.replace('.push.test.mjs', '')).join('、')}`);
     let extraRs = null;
-    if (extraFiles.length) {
-      if (byTouch.length) console.log(`\n=== 这次改动碰到的推送档测试（不计时）：${byTouch.join('、')} ===`);
+    if (extraFiles.length && coreParsed.fail === 0) {
+      if (near.run.length) console.log(`\n=== 这次改动碰到的推送档测试（不计时）：${near.run.join('、')} ===`);
       if (byText.length) console.log(`\n=== 改了界面文字，顺带跑还认旧文字的推送档测试（不计时）：${byText.join('、')} ===`);
       if (liveKey) setLive(home, liveKey, extraFiles.length === 1 ? `test/${extraFiles[0]}` : `关联推送档（${extraFiles.length} 个文件）`);
-      const ex = await nodeTest(orderByDuration(extraFiles, readDurations(home)));
+      const ex = await nodeTest(orderByDuration(extraFiles, durations));
       extraRs = [{ file: '', ...ex }]; extraRs.ms = ex.ms;
     }
     const extraParsed = extraRs ? parseMany(extraRs) : null;
@@ -209,7 +218,7 @@ try {
     const failedNames = [...coreParsed.cases, ...(extraParsed?.cases || [])].filter(c => !c.ok).map(c => c.name);
     console.log(`\n提交档：过了 ${coreParsed.pass + (extraParsed?.pass || 0)}，没过 ${failedNames.length}${failedNames.length ? `：\n  ${failedNames.join('\n  ')}` : ''}`);
     if (record) {
-      saveDurations(home, { ...msOf(coreRs), ...(extraRs ? msOf(extraRs) : {}) }, [...commit, ...push]);
+      if (!mapMode) saveDurations(home, { ...msOf(coreRs), ...(extraRs ? msOf(extraRs) : {}) }, [...commit, ...push]);
       const entry = {
         at: started,
         ...before,
@@ -217,6 +226,7 @@ try {
         pass: coreParsed.pass + (extraParsed?.pass || 0),
         fail: coreParsed.fail + (extraParsed?.fail || 0),
         durationMs: core.ms,
+        ...(pick.files.length < commit.length ? { picked: pick.files.length, of: commit.length } : {}),   // 只跑了一部分：推送前不能当整档过了
         load: loadAtStart,
         tiers: coreParsed.tiers,
         cases: [...coreParsed.cases, ...(extraParsed?.cases || []).map(c => ({ ...c, push: true }))],
@@ -224,13 +234,13 @@ try {
       };
       let runs = [];
       if (wt) {
-        if (ok) savePendingRun(home, 'dev-tests.json', entry);
+        savePendingRun(home, 'dev-tests.json', entry);
         try { runs = [entry, ...(JSON.parse(readFileSync(path.join(home, 'dev-tests.json'), 'utf8')).runs || [])]; } catch { runs = [entry]; }
       } else {
         runs = await recordTestRun(path.join(home, 'dev-tests.json'), entry).catch(() => []);
       }
       const median = calmMedian(runs);
-      console.log(`\n提交档核心那批用了 ${Math.round(core.ms / 1000)} 秒${extra ? `，另跑推送档 ${extraFiles.length} 个文件用了 ${Math.round(extra.ms / 1000)} 秒（不计时）` : ''}`);
+      console.log(`\n提交档${entry.picked ? `受影响的 ${entry.picked} 份` : '核心那批'}用了 ${Math.round(core.ms / 1000)} 秒${extra ? `，另跑推送档 ${extraFiles.length} 个文件用了 ${Math.round(extra.ms / 1000)} 秒（不计时）` : ''}`);
       if (median == null) console.log(`（开跑时负载 ${loadAtStart}，机器忙，这次不算超没超时）`);
       else if (median > COMMIT_LIMIT_MS) console.log(`⚠️ 提交档核心那批最近几次中位数 ${Math.round(median / 1000)} 秒，超过 ${COMMIT_LIMIT_MS / 1000} 秒：照规范现在就优化到 ${COMMIT_GOAL_MS / 1000} 秒以下（把慢的改快，或把不重要的挪进 *.push.test.mjs，降档写进提交说明）`);
     }

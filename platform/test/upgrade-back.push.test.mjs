@@ -91,7 +91,7 @@ test('设置 › 通用：写明由谁来更新；更新时看得到做到哪和
     for (const [lang, re] of [['zh', /更新由它来做：Claude。先查清.*不停下来问权限/], ['en', /Updated by Claude\. It checks/]]) { await open(lang); await ver.getByText('Claude').waitFor(); assert.match(await ver.textContent(), re); await fits(); }
     await mkdir(w.up, { recursive: true }); await writeFile(path.join(w.up, 'plan.md'), '# 方案\n1. 换代码'); await writeFile(path.join(w.up, 'progress.txt'), '查现状\n正在合代码\n');
     await setState(w.home, { phase: 'agent', hands: [{ id: 'claude' }], hand: { id: 'claude' }, pid: process.pid, pidAt: Date.now() }); v = await (await fetch(`${base}/api/update`)).json(); assert.deepEqual([v.running, v.upgrade.step, v.error], [true, '正在合代码', '']);
-    await open('zh'); await ver.getByText('正在合代码').waitFor(); assert.equal(await ver.getByRole('button').count(), 0); await ver.getByText('看升级方案').click(); await ver.getByText('1. 换代码').waitFor(); await fits();
+    await open('zh'); await ver.getByText('正在合代码').waitFor(); assert.equal(await ver.getByRole('button').count(), 0); await ver.getByText('看升级方案').click(); await ver.locator('.selfplan ol li', { hasText: '换代码' }).waitFor(); await fits();
     v = { ...v, running: false, ask: true, error: '留你的还是用新版的？', upgrade: { ...v.upgrade, active: false, phase: 'ask' } }; await open('zh'); await ver.getByText('要你定一件事').waitFor(); assert.match(await ver.textContent(), /留你的还是用新版的/); assert.equal(await ver.getByText('更新失败').count(), 0);
   } finally { await page.close(); box.tokens.close(); box.server.closeAllConnections?.(); box.server.close(); }
 });

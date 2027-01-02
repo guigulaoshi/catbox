@@ -5,6 +5,7 @@
 // 用法：node bin/down.mjs（bin/start.mjs down 调它；boot 先调它再起）
 //       node bin/down.mjs --own（start.mjs stop / restart 调它）：只收这一套自己的（两个服务、按需服务、临时进程），不碰试用版和没人认领的
 import '../lib/help.mjs';
+import { onlyArgs } from '../lib/args.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cwdMap, portPids } from '../lib/os.mjs';
@@ -14,6 +15,7 @@ import { ownPids } from '../lib/own-port.mjs';
 import net from 'node:net';
 import { homeDir, defaultHome } from '../lib/home.mjs';
 
+onlyArgs('node platform/bin/down.mjs [--own]', { flags: ['--own'] });   // 写错的停下：没写 --own 是把整套连同试用版一起收
 const here = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.dirname(here);
 const home = homeDir(here);

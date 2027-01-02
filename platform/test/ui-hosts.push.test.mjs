@@ -74,7 +74,7 @@ test('换电脑：安卓 App 里顶栏左边显示电脑名，刷新钮在顶栏
     await page.waitForFunction(() => document.getElementById('mtop-full').getBoundingClientRect().width > 0, null, { timeout: 5000 });
     const full = await page.evaluate(() => { const f = document.getElementById('mtop-full').getBoundingClientRect(), r = document.getElementById('mtop-refresh').getBoundingClientRect(), h = document.getElementById('hostbtn').getBoundingClientRect(); return JSON.stringify({ f: [f.left, f.right], r: [r.left, r.right], h: [h.left, h.right], w: innerWidth }); });
     const { f, r, h } = JSON.parse(full);
-    assert.ok(f[1] <= r[0] && f[0] > h[1], `「页面」栏的全屏钮在刷新左边，不跟电脑名抢左边：${full}`);
+    assert.ok(f[0] >= h[1] && f[0] - h[1] < 12 && r[0] - f[1] > 100, `「页面」栏的全屏钮挨着左边的电脑钮，离刷新远远的：${full}`);
     const open = async () => { await page.click('#hostbtn'); await page.waitForSelector('#hostmenu:not([hidden])'); };
     await open();
     const rows = await page.evaluate(() => [...document.querySelectorAll('#hostmenu .go')].map(b => `${b.textContent}${b.getAttribute('aria-checked') === 'true' ? '✓' : ''}`));
@@ -154,7 +154,7 @@ test('换电脑：新版安卓 App 的敏感方法要带钥匙；钥匙没到前
     await page.goto(`http://127.0.0.1:${box.server.address().port}/`);
     await page.waitForFunction(() => document.getElementById('hostbtn'));
     await (await tree).finished();
-    await page.waitForSelector('#tree .node, #tree .addroot', { state: 'attached' });   // 没有对话时左栏画的是「新对话」钮
+    await page.waitForSelector('#tree .node, .addroot:not([data-wait])', { state: 'attached' });   // 没有对话时左栏画的是「新对话」钮
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.equal(await page.evaluate(() => document.getElementById('hostbtn').hidden), true, '钥匙没到：不显示');
     assert.deepEqual(await page.evaluate(() => window.__calls), [], '钥匙没到：一个敏感方法都不调');

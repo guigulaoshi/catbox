@@ -30,6 +30,43 @@ test('声明 mobile: false 的页签：电脑上有，手机上不列', ui, asyn
   } finally { await desk.close(); await phone.context().close(); await s.close(); }
 });
 
+test('模板自己的「设置」：手机和电脑上都在「系统」里，写了 mobile: false 也列；页面能叫外壳打开平台的「设置 › 连接」', ui, async () => {
+  const s = await shellBox([{ id: 'catbox', name: '猫窝', tabs: [{ name: '设置', url: '/raw/catbox/tabs/settings/index.html' }] }, { id: 'r', name: '示例', tabs: [{ name: '甲页', file: 'a.html' }, { name: '设置', file: 'set.html', mobile: false }] }]);
+  const desk = await browser.newPage({ viewport: { width: 1280, height: 820 } }), phone = await phonePage(browser);
+  try {
+    await writeFile(path.join(s.top, 'r', 'set.html'), `<button id="go" onclick="parent.postMessage({ catbox: 'open-settings', tab: 'conn' }, '*')">去连接</button>`);
+    for (const page of [desk, phone]) {
+      await open(page, s.base, 'r');
+      await page.waitForFunction(() => [...document.querySelectorAll('#tabs button')].some(b => b.textContent.trim() === '系统'));
+      assert.equal((await names(page)).includes('设置'), false, '不单列一个页签');
+      await page.evaluate(() => window.catboxGo('r', 'general'));
+      await page.waitForFunction(() => document.querySelector('.setnav [data-skey="general"]')?.getAttribute('aria-current') === 'page');
+      const frame = await until(() => page.frames().find(f => f.url().includes('/set.html')));
+      await frame.waitForSelector('#go');
+      await frame.evaluate(() => document.getElementById('go').click());
+      const plat = await until(() => page.frames().find(f => f.url().includes('/tabs/settings/')));
+      await plat.waitForSelector('[data-tab="conn"][aria-selected="true"]');
+    }
+  } finally { await desk.close(); await phone.context().close(); await s.close(); }
+});
+
+test('右栏页面能叫外壳在它那段对话下面新建：弹出新建框，上级选好；页面里再嵌的框发来的不理', ui, async () => {
+  const s = await shellBox([{ id: 'r', name: '示例', tabs: [{ name: '甲页', file: 'a.html' }] }]);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  try {
+    await page.addInitScript(() => { if (window.top === window) addEventListener('message', e => { if (e.data?.nested) window.__nested = true; }); });
+    await writeFile(path.join(s.top, 'r', 'a.html'), `<button id="go" onclick="parent.postMessage({ catbox: 'new-chat', template: '', child: true }, '*')">新建</button><iframe srcdoc="<script>top.postMessage({ catbox: 'new-chat', template: '', nested: true }, '*')</script>"></iframe>`);
+    await open(page, s.base, 'r');
+    const frame = await until(() => page.frames().find(f => f.url().includes('/a.html')));
+    await frame.waitForSelector('#go');
+    await page.waitForFunction(() => window.__nested);   // 里层那条外壳已经收到了
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+    await frame.evaluate(() => document.getElementById('go').click());
+    await page.locator('dialog[open]').waitFor();
+    assert.match(await page.locator('dialog[open]').evaluate(d => d.innerText + [...d.querySelectorAll('select')].map(x => x.selectedOptions[0]?.textContent).join()), /示例/);
+  } finally { await page.close(); await s.close(); }
+});
+
 test('手机：页签在底部、带图标；框里穿上来的左右滑动翻栏，顶上三个钮跟着走', ui, async () => {
   const s = await shellBox([{ id: 'r', name: '示例', tabs: [{ name: '甲页', file: 'a.html' }] }]);
   const page = await phonePage(browser);

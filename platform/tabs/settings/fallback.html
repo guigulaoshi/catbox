@@ -4,26 +4,19 @@
 <meta charset="utf-8">
 <script src="/i18n.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>选备用模型</title>
+<title>添加备用模型</title>
 <link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="/raw/catbox/lib/agent/model-picker.css">
 <link rel="stylesheet" href="/loading.css">
 <link rel="stylesheet" href="/theme.css" id="theme">
 <style>
-  /* 选备用模型（设置 › Agent › 额度用完时 › 换备用模型，外壳弹窗里打开）：用的就是对话框选模型那张卡（model-picker.js）——
-     Agent / 模型 / 思考强度三栏、各家额度圆环、底下额度条；只是能勾好几个：点模型勾上（再点一下去掉），勾上的按先后编号，
-     强度跟着点中的那个走；底下一行是顺序（点掉就去掉）。额度用完时照这个顺序找有额度的 */
+  /* 添加备用模型（设置 › Agent › 额度用完时 › 换备用模型，外壳弹窗里打开）：用的就是对话框选模型那张卡（model-picker.js），
+     选一个模型和强度，确认后加在列表最后；已经在列表里的右边有它的先后，再选它是改强度 */
   :root { --honey-ink: #2b1f00; }
   body { padding: 0; }
   .fb { display: flex; flex-direction: column; gap: 10px; min-height: 100dvh; padding: 12px; }
   .fb .mp-list { height: var(--mp-list-h, 220px); }
   @media (max-width: 560px) { .fb .mp-list { height: auto; } .fb .mp-col:nth-child(2) .mp-list { height: auto; max-height: 36vh; } }
-  .mp-order { display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
-  .mp-order-label { flex: none; font: 600 11.5px/1.2 -apple-system, "PingFang SC", sans-serif; color: var(--mute); white-space: nowrap; }
-  .mp-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
-  .mp-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px 4px 5px; border: 1px solid color-mix(in oklab, var(--honey) 55%, transparent); border-radius: 7px; background: color-mix(in oklab, var(--honey) 12%, transparent); color: var(--ink); font-size: 12.5px; white-space: nowrap; }
-  .mp-chip .x { color: var(--mute); }
-  .mp-chip:hover .x { color: var(--ink); }
   .fb .mp-foot { margin-top: auto; }
   .tip { position: fixed; z-index: 50; padding: 5px 9px; border-radius: 7px; background: var(--ink); color: var(--paper); font: 12.5px/1.45 -apple-system, "PingFang SC", sans-serif; white-space: pre; pointer-events: none; }
   .tip[hidden] { display: none; }
@@ -32,7 +25,6 @@
 <body>
 <div class="fb">
   <div id="card"><div class="cb-loading cb-page"></div></div>
-  <div class="mp-card"><div class="mp-order"><span class="mp-order-label">顺序</span><div id="order" class="mp-chips" translate="no"></div></div></div>
   <div class="mp-foot"><div class="mp-acts"><button id="cancel" type="button" class="mp-btn">取消</button><button id="ok" type="button" class="mp-btn main">确认</button></div></div>
 </div>
 <div id="tip" class="tip" hidden></div>
@@ -49,7 +41,7 @@ const post = async (u, got) => {
   return j;
 };
 if ('BroadcastChannel' in window) new BroadcastChannel('catbox-theme').onmessage = () => { const t = $('theme'); if (t) t.href = `/theme.css?t=${Date.now()}`; };
-const { card, EFFORT, levelOf } = window.catboxPicker;
+const { card, levelOf } = window.catboxPicker;
 const close = () => window.parent.postMessage({ catbox: 'popup-close' }, '*');
 $('cancel').onclick = close;
 $('ok').disabled = true;
@@ -70,43 +62,26 @@ $('ok').disabled = false;
 // 备用的写法：'Agent:模型|强度'（没强度就不带 |）
 const split = k => { const i = k.lastIndexOf('|'); return i > 0 ? [k.slice(0, i), k.slice(i + 1)] : [k, '']; };
 const all = Array.isArray(am.models) ? am.models : [];
-const had = (ag.onLimit?.fallbacks || []).map(split).filter(([base]) => all.some(m => `${m.agent}:${m.model}` === base));
-const models = all.filter(m => m.enabled !== false || had.some(([b]) => b === `${m.agent}:${m.model}`));
-const picked = had.map(([base, effort]) => ({ base, effort }));
-const first = models.find(m => `${m.agent}:${m.model}` === picked[0]?.base) || models[0];
-const draft = { agent: first?.agent || '', model: first?.model || '', effort: picked[0]?.effort || levelOf(first, '') };
+const baseOf = m => `${m.agent}:${m.model}`;
+const listed = (ag.onLimit?.fallbacks || []).map(split), at = base => listed.findIndex(([b]) => b === base);
+const models = all.filter(m => m.enabled !== false || at(baseOf(m)) >= 0);
+// 先点着头一个还没在列表里的
+const first = models.find(m => at(baseOf(m)) < 0) || models[0];
+const effortOf = m => listed[at(baseOf(m))]?.[1] || levelOf(m, '');
+const draft = { agent: first?.agent || '', model: first?.model || '', effort: first ? effortOf(first) : '' };
 // 各家额度：外壳存的那份先画，再一家家拉新的
 let book = {}, loaded = false;
 try { book = JSON.parse(localStorage.getItem('catbox.usageCache') || '{}') || {}; } catch { book = {}; }
 const usage = a => book[a] || null;
-const baseOf = m => `${m.agent}:${m.model}`;
-const at = base => picked.findIndex(p => p.base === base);
 function draw() {
   const box = card({
     models, draft, usage, loaded,
     badge: (a, m) => { const i = at(`${a}:${m}`); return i >= 0 ? i + 1 : 0; },
-    // 点模型：没勾的勾上并点中；勾了但没点中的先点中；点中的再点一下去掉
-    pickModel: m => {
-      const i = at(baseOf(m)), focused = draft.agent === m.agent && draft.model === m.model;
-      if (i >= 0 && focused) { picked.splice(i, 1); return; }
-      draft.agent = m.agent; draft.model = m.model;
-      if (i >= 0) { draft.effort = picked[i].effort; return; }
-      draft.effort = levelOf(m, draft.effort);
-      picked.push({ base: baseOf(m), effort: draft.effort });
-    },
-    pickEffort: ef => { const i = at(`${draft.agent}:${draft.model}`); if (i >= 0) picked[i].effort = ef; },
+    pickModel: m => { if (draft.model !== m.model) { draft.model = m.model; draft.effort = effortOf(m); } },
     onChange: draw,
   });
   document.documentElement.style.setProperty('--mp-list-h', `${Math.min(260, box.rows * 35 + 8)}px`);
   $('card').replaceChildren(box);
-  $('order').replaceChildren(...picked.map((p, i) => {
-    const m = models.find(x => baseOf(x) === p.base);
-    const c = el('button', 'mp-chip'); c.type = 'button';
-    const efLabel = p.effort ? T(EFFORT[p.effort] || p.effort) : '';
-    c.append(el('span', 'mp-no', String(i + 1)), el('span', '', `${m ? `${T(m.group)} · ${T(m.name)}` : p.base}${efLabel ? ` · ${efLabel}` : ''}`), el('span', 'x', '×'));
-    c.onclick = () => { picked.splice(i, 1); draw(); };
-    return c;
-  }));
 }
 draw();
 // 额度圆环上停一下看还剩多少
@@ -124,9 +99,12 @@ document.addEventListener('pointerout', e => { if (e.target.closest?.('[data-tip
 $('ok').onclick = async () => {
   const okBtn = $('ok');
   okBtn.disabled = true;
-  const fallbacks = picked.map(p => (p.effort ? `${p.base}|${p.effort}` : p.base));
   try {
-    const saved = await post('/api/agents', { onLimit: { mode: 'switch', fallbacks } });
+    // 列表照这会儿存着的来，开着弹窗时别处挪过、删过的不盖掉
+    const now = await read('/api/agents');
+    if (!now) throw new Error('没连上，稍后再试');
+    const base = `${draft.agent}:${draft.model}`, row = draft.effort ? `${base}|${draft.effort}` : base, list = now.onLimit?.fallbacks || [], i = list.findIndex(x => split(x)[0] === base);
+    const saved = await post('/api/agents', { onLimit: { mode: 'switch', fallbacks: i < 0 ? [...list, row] : list.with(i, row) } });
     if (saved?.onLimit) new BroadcastChannel('catbox-fallbacks').postMessage({ onLimit: saved.onLimit });
     close();
   } catch (e) {

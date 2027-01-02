@@ -20,7 +20,7 @@ import { allowPermission, frameNav } from './nav-guard.mjs';
 import { createLang } from './lang.mjs';
 import { attachContextMenu } from './context-menu.mjs';
 import { checkAndMarkRunning, createWindowBreaker, isPlannedRestart, markCleanExit, startLogs, tailFile } from './crash-watch.mjs';
-import { appToken, makeTray, menuHead, nodeBin, nodeEnv, openExternal as openOut, packed, permissionMenu, resolveRepoDir, retitle, runStart, shellStartsServices, userAgent, windowStyle } from './os-shell.mjs';
+import { appToken, makeTray, menuHead, nodeBin, nodeEnv, openExternal as openOut, packed, permissionMenu, resolveRepoDir, retitle, runStart, shellStartsServices, userAgent, windowMenu, windowStyle } from './os-shell.mjs';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -431,7 +431,7 @@ function setMenu() {
       { label: t('管理与连接远端电脑…', 'Manage and Connect Computers…'), click: () => onPage(w => { void w.executeJavaScript('window.catboxOpenConn?.()').catch(() => {}); }) },
     ],
   }];
-  Menu.setApplicationMenu(Menu.buildFromTemplate([...menuHead(() => app.quit(), t), { role: 'editMenu' }, { label: t('显示', 'View'), submenu: [{ label: t('刷新', 'Reload'), accelerator: 'CmdOrCtrl+R', click: () => onPage(w => w.reload()) }, { role: 'togglefullscreen', label: t('全屏', 'Toggle Full Screen') }, { type: 'separator' }, { label: t('实际大小', 'Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => onPage(w => w.setZoomLevel(0)) }, { label: t('放大', 'Zoom In'), accelerator: 'CmdOrCtrl+Plus', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() + 0.5)) }, { label: t('缩小', 'Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() - 0.5)) }, { type: 'separator' }, ...permMenu, ...(!isRemoteMode() ? [{ label: t('重启服务（等对话空下来）', 'Restart Services (when chats are idle)'), click: () => restartServices('all') }] : []), { label: t('开发者工具', 'Developer Tools'), accelerator: 'Alt+CmdOrCtrl+I', click: () => onPage(w => w.toggleDevTools()) }] }, ...hostMenu, ...menus, { role: 'windowMenu' }]));
+  Menu.setApplicationMenu(Menu.buildFromTemplate([...menuHead(() => app.quit(), t), { role: 'editMenu' }, { label: t('显示', 'View'), submenu: [{ label: t('刷新', 'Reload'), accelerator: 'CmdOrCtrl+R', click: () => onPage(w => w.reload()) }, { role: 'togglefullscreen', label: t('全屏', 'Toggle Full Screen') }, { type: 'separator' }, { label: t('实际大小', 'Actual Size'), accelerator: 'CmdOrCtrl+0', click: () => onPage(w => w.setZoomLevel(0)) }, { label: t('放大', 'Zoom In'), accelerator: 'CmdOrCtrl+Plus', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() + 0.5)) }, { label: t('缩小', 'Zoom Out'), accelerator: 'CmdOrCtrl+-', click: () => onPage(w => w.setZoomLevel(w.getZoomLevel() - 0.5)) }, { type: 'separator' }, ...permMenu, ...(!isRemoteMode() ? [{ label: t('重启服务（等对话空下来）', 'Restart Services (when chats are idle)'), click: () => restartServices('all') }] : []), { label: t('开发者工具', 'Developer Tools'), accelerator: 'Alt+CmdOrCtrl+I', click: () => onPage(w => w.toggleDevTools()) }] }, ...hostMenu, ...menus, windowMenu({ getWin: () => win, screen, t })]));
 }
 function makeCtx(node) {
   const dataDir = path.join(app.getPath('userData'), 'chats', node.id);

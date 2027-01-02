@@ -22,3 +22,5 @@ textarea { flex: 1; min-height: 180px; resize: none; font: 12.5px/1.55 ui-monosp
 .btn:active { opacity: .55; }
 .btn[aria-disabled="true"] { opacity: .45; cursor: default; }
 .failed { flex: 1; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--mute); }
+/* 触屏：输入框不小于 16px，不然 iPhone 一点就放大整页 */
+@media (pointer: coarse) { input, textarea { font-size: 16px; } }

@@ -6,6 +6,7 @@
 //   --no-test   不跑提交档测试（只改了文档、说明这类不影响程序的）
 // 合不上（main 上有新提交）时自动无冲突 rebase main 后直接合回，不再重跑已跑过的提交档；有冲突则中止 rebase 停下。
 import '../lib/help.mjs';
+import { onlyArgs } from '../lib/args.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -19,6 +20,7 @@ import { restartScope } from '../lib/restart-scope.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const main = (() => { try { return realpathSync.native(path.resolve(root, execFileSync('git', ['-C', root, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim(), '..')); } catch { return root; } })();
+onlyArgs('worktree-done.mjs <名> [--no-merge] [--no-test]', { flags: ['--no-merge', '--no-test'], words: 1 });   // --no-merge 写错一个字就会合回 main
 const [name, ...flags] = process.argv.slice(2);
 if (!name || name.startsWith('-') || /[\\/]|^\.\.?$/.test(name) || name.includes('..')) { console.error('用法：worktree-done.mjs <名> [--no-merge] [--no-test]'); process.exit(2); }
 const wt = path.join(main, '.worktrees', name);
@@ -55,6 +57,51 @@ if (merge) {
     const wplat = path.join(wt, 'platform'), home = testHome(wplat);
     testHomeDir = home;
     const lastRuns = file => { try { return JSON.parse(readFileSync(path.join(home, file), 'utf8')).runs || []; } catch { return []; } };
+    // 新写或改过的测试，最先并发多跑几遍（模拟机器忙，抓先后和偶发问题）：要挂就在头十几秒挂，不等别的跑完
+    const changedTests = changedTestFiles(wt, touched);
+    const flakeRuns = process.env.CATBOX_FLAKE_RUNS != null ? Math.max(0, Number(process.env.CATBOX_FLAKE_RUNS) || 0) : (changedTests.length > 12 ? 2 : 3);
+    if (changedTests.length && flakeRuns >= 2) {
+      console.log(`新写或改过的测试（${changedTests.length} 个），合回前并发跑 ${flakeRuns} 遍查不稳：${changedTests.map(x => path.basename(x.file)).join('、')}`);
+      const tasks = [];
+      for (const item of changedTests) {
+        const args = item.area === 'template'
+          ? ['bin/test.mjs', '--template', item.template, path.join(wt, item.file)]
+          : ['bin/test.mjs', path.join(wt, item.file)];
+        for (let i = 1; i <= flakeRuns; i++) tasks.push({ item, round: i, args });
+      }
+      const lanes = Math.max(2, Math.min(6, availableParallelism(), tasks.length));
+      const queue = [...tasks], failed = [];
+      const anyBrowser = changedTests.some(item => item.area !== 'template' && /_browser|playwright/i.test(readFileSync(path.join(wt, item.file), 'utf8')));
+      const shared = anyBrowser ? await (await import(pathToFileURL(path.join(wplat, 'test', '_browser.mjs')).href)).launchSharedBrowser() : null;
+      const runEnv = { ...process.env, CATBOX_TEST_NO_RECORD: '1', ...(shared ? { CATBOX_PW_WS: shared.wsEndpoint() } : {}) };
+      try {
+        await Promise.all(Array.from({ length: lanes }, async () => {
+          for (let job; (job = queue.shift());) {
+            if (failed.length) break;
+            const r = await new Promise(resolve => {
+              const chunks = [];
+              const child = spawn(process.execPath, job.args, { cwd: wplat, env: runEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+              const push = d => chunks.push(d);
+              child.stdout.on('data', push); child.stderr.on('data', push);
+              child.on('error', e => resolve({ code: 1, text: e.message }));
+              child.on('close', code => resolve({ code: code ?? 1, text: Buffer.concat(chunks).toString('utf8') }));
+            });
+            if (r.code !== 0) failed.push({ ...job, text: r.text });
+          }
+        }));
+      } finally {
+        await shared?.close().catch(() => {});
+      }
+      if (failed.length) {
+        const f = failed[0];
+        console.error(`✖ ${f.item.file} 并发验证第 ${f.round}/${flakeRuns} 遍没过（可能是先后或偶发问题）：`);
+        process.stderr.write(f.text.slice(-4000));
+        console.error('\n先修好再合回（什么都没合、没删）');
+        process.exit(1);
+      }
+      console.log(`✔ ${changedTests.length} 个改过的测试并发跑 ${flakeRuns} 遍全过`);
+      checkWorktree(testedHead);
+    }
     const areas = [];
     if (platformTouched(touched)) areas.push({ label: '平台', dir: wplat, file: 'dev-tests.json', args: ['bin/test.mjs'] });
     // 模板自己没改、它引到的别处改了，也跑
@@ -123,51 +170,6 @@ if (merge) {
       console.log(`模板「${t.name}」${byText.length ? '改动了界面文字或推送档测试' : '改动了推送档测试'}，合回前先跑：${extra.map(f => path.basename(f)).join('、')}`);
       const r = spawnSync(process.execPath, ['bin/test.mjs', '--template', t.template, ...extra.map(f => path.join(wt, f))], { cwd: wplat, stdio: 'inherit' });   // 环境跟推送档一样，不会合回时过、推送时挂
       if (r.status !== 0) { console.error(`模板「${t.name}」的推送档测试没过：先修好再合回（什么都没合、没删）`); process.exit(1); }
-    }
-    // 新写或改过的测试，合回前并发多跑几遍（模拟机器忙，提前抓出先后和偶发问题）
-    const changedTests = changedTestFiles(wt, touched);
-    const flakeRuns = process.env.CATBOX_FLAKE_RUNS != null ? Math.max(0, Number(process.env.CATBOX_FLAKE_RUNS) || 0) : (changedTests.length > 12 ? 2 : 3);
-    if (changedTests.length && flakeRuns >= 2) {
-      console.log(`新写或改过的测试（${changedTests.length} 个），合回前并发跑 ${flakeRuns} 遍查不稳：${changedTests.map(x => path.basename(x.file)).join('、')}`);
-      const tasks = [];
-      for (const item of changedTests) {
-        const args = item.area === 'template'
-          ? ['bin/test.mjs', '--template', item.template, path.join(wt, item.file)]
-          : ['bin/test.mjs', path.join(wt, item.file)];
-        for (let i = 1; i <= flakeRuns; i++) tasks.push({ item, round: i, args });
-      }
-      const lanes = Math.max(2, Math.min(6, availableParallelism(), tasks.length));
-      const queue = [...tasks], failed = [];
-      const anyBrowser = changedTests.some(item => item.area !== 'template' && /_browser|playwright/i.test(readFileSync(path.join(wt, item.file), 'utf8')));
-      const shared = anyBrowser ? await (await import(pathToFileURL(path.join(wplat, 'test', '_browser.mjs')).href)).launchSharedBrowser() : null;
-      const runEnv = { ...process.env, CATBOX_TEST_NO_RECORD: '1', ...(shared ? { CATBOX_PW_WS: shared.wsEndpoint() } : {}) };
-      try {
-        await Promise.all(Array.from({ length: lanes }, async () => {
-          for (let job; (job = queue.shift());) {
-            if (failed.length) break;
-            const r = await new Promise(resolve => {
-              const chunks = [];
-              const child = spawn(process.execPath, job.args, { cwd: wplat, env: runEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-              const push = d => chunks.push(d);
-              child.stdout.on('data', push); child.stderr.on('data', push);
-              child.on('error', e => resolve({ code: 1, text: e.message }));
-              child.on('close', code => resolve({ code: code ?? 1, text: Buffer.concat(chunks).toString('utf8') }));
-            });
-            if (r.code !== 0) failed.push({ ...job, text: r.text });
-          }
-        }));
-      } finally {
-        await shared?.close().catch(() => {});
-      }
-      if (failed.length) {
-        const f = failed[0];
-        console.error(`✖ ${f.item.file} 并发验证第 ${f.round}/${flakeRuns} 遍没过（可能是先后或偶发问题）：`);
-        process.stderr.write(f.text.slice(-4000));
-        console.error('\n先修好再合回（什么都没合、没删）');
-        process.exit(1);
-      }
-      console.log(`✔ ${changedTests.length} 个改过的测试并发跑 ${flakeRuns} 遍全过`);
-      checkWorktree(testedHead);
     }
   }
   // 别的 git 命令正占着仓库（index.lock）：等它放开再合，最多半分钟；不替它删锁

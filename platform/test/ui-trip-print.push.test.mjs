@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, cp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, cp, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,11 @@ test('旅行页「打印全部」：每一天、全部预订和凭证、清单�
   if (!browser) return t.skip('没装 Playwright');
   const top = await mkdtemp(path.join(tmpdir(), 'trip-print-')), dir = path.join(top, '行程');
   await cp(path.join(tpl, 'example'), dir, { recursive: true });
+  // 地址长到一行放不下、还带电话的地点
+  const src = path.join(dir, 'trip.json'), made = JSON.parse(await readFile(src, 'utf8')), long = Object.keys(made.places)[0];
+  made.bookings[0].places = [long];
+  Object.assign(made.places[long], { address: '123 Example Avenue North, Building Seven, Example Ward, Example City 600-0000, Japan', phone: '+81 75-000-0000' });
+  await writeFile(src, JSON.stringify(made));
   execFileSync(process.execPath, [path.join(tpl, 'scripts', 'build.mjs'), dir], { stdio: 'pipe' });
   const trip = JSON.parse(await readFile(path.join(dir, 'trip.json'), 'utf8'));
   const out = path.join(dir, '.catbox', 'tabs', 'itinerary');
@@ -64,6 +69,15 @@ test('旅行页「打印全部」：每一天、全部预订和凭证、清单�
     await page.click('.print-menu button:nth-child(1)');
     await page.waitForFunction(() => window.__printed.length === 2);
     assert.equal(await page.evaluate(() => window.__printed[1]), 'page');
+
+    // 「预订」页：地址折成几行，定位图标也跟第一行字并排，不单独占一行
+    await page.click('.tab-nav button:nth-child(2)');
+    await page.waitForSelector('.booking-matrix');
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.emulateMedia({ media: 'print' });
+    const pins = await page.$$eval('.place-line', l => l.filter(e => e.getClientRects().length).map(e => { const i = e.querySelector('svg').getBoundingClientRect(), a = [...e.querySelector('a').getClientRects()], mid = (i.top + i.bottom) / 2; return { lines: a.length, beside: mid > a[0].top && mid < a[0].bottom && i.right <= a[0].left }; }));
+    assert.ok(pins.some(x => x.lines > 1), '有折行的地址');
+    assert.deepEqual(pins.filter(x => !x.beside), []);
   } finally {
     await ctx.close(); await browser.close(); srv.close();
     await rm(top, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 // 外网口（手机、平板、别的电脑）省流量：文字类的回应压缩着发，没变的静态文件只回一句「没变」。网慢时（移动网络、机上 WiFi）打开页面差很多。
 import { createHash } from 'node:crypto';
 import { createGzip } from 'node:zlib';
+import { cutResponse } from './proxy-relay.mjs';
 
 const TEXT = /^(?:text\/(?:html|css|javascript)|application\/(?:json|javascript|manifest\+json)|image\/svg\+xml)\b/i;
 const MIN = 1024;   // 太小的压了也省不下什么
@@ -24,7 +25,7 @@ export function gzipResponse(req, res) {
       gz = createGzip();
       gz.on('data', c => { if (!write(c)) gz.pause(); });
       gz.on('end', () => end());
-      gz.on('error', () => res.destroy());
+      gz.on('error', () => cutResponse(res));
       gz.on('drain', () => res.emit('drain'));
       res.on('drain', () => { if (gz.isPaused()) gz.resume(); });
       res.once('close', () => gz.destroy());

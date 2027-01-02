@@ -14,7 +14,7 @@ import { isUid } from './uid-book.mjs';
 const ID_RE = /^[\w-]{6,120}$/;
 const CODEX_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const SCHEMA_VER = 4;
-const CHUNK_BYTES = 8 * 1024 * 1024;
+const CHUNK_BYTES = 256 * 1024, BUSY_MS = 10;   // 一块读多少；连着算多久就让一下别的请求（头一次装好要把电脑上攒的日志全扫一遍）
 const emptyStats = () => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, net: 0, turns: 0 });
 const addInto = (dst, src) => {
   dst.input += Number(src.input || 0);
@@ -34,12 +34,13 @@ const localDay = (at = Date.now()) => {
 const claudeSlug = p => path.resolve(String(p || '')).replace(/[^a-zA-Z0-9-]/g, '-').toLowerCase();
 const codebuddySlug = p => path.resolve(String(p || '')).replace(/^[\\/]+/, '').replace(/[\\/:]+/g, '-').toLowerCase();
 
+const breathe = () => new Promise(r => setImmediate(r));
 // 按块从指定字节偏移读到最后一个完整换行符，大文件也不占峰值内存
 async function forEachDeltaLine(file, offset, size, onLine) {
   if (size <= offset) return offset;
   const fh = await open(file, 'r');
-  let pos = offset;
-  let carry = Buffer.alloc(0);
+  let pos = offset, since = performance.now();
+  let carry = [], held = 0;   // 还没见到换行的几截：攒着，见到了才拼，一行很长也不反复拷
   try {
     while (pos < size) {
       const toRead = Math.min(CHUNK_BYTES, size - pos);
@@ -47,19 +48,19 @@ async function forEachDeltaLine(file, offset, size, onLine) {
       const { bytesRead } = await fh.read(buf, 0, toRead, pos);
       if (!bytesRead) break;
       pos += bytesRead;
-      const chunk = carry.length ? Buffer.concat([carry, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead);
-      const lastNl = chunk.lastIndexOf(0x0a);
-      if (lastNl < 0) {
-        carry = Buffer.from(chunk);
-        continue;
-      }
-      const text = chunk.subarray(0, lastNl).toString('utf8');
+      since = performance.now();
+      const got = buf.subarray(0, bytesRead), lastNl = got.lastIndexOf(0x0a);
+      if (lastNl < 0) { carry.push(got); held += got.length; continue; }
+      const text = Buffer.concat([...carry, got.subarray(0, lastNl)]).toString('utf8');
       for (const line of text.split('\n')) {
-        if (line) onLine(line);
+        if (!line) continue;
+        onLine(line);
+        if (performance.now() - since >= BUSY_MS) { await breathe(); since = performance.now(); }
       }
-      carry = Buffer.from(chunk.subarray(lastNl + 1));
+      const rest = Buffer.from(got.subarray(lastNl + 1));
+      carry = rest.length ? [rest] : []; held = rest.length;
     }
-    return pos - carry.length;
+    return pos - held;
   } finally {
     await fh.close();
   }
@@ -423,8 +424,10 @@ export function createTokens({
             cache_write_tokens = MAX(cache_write_tokens, excluded.cache_write_tokens),
             output_tokens = MAX(output_tokens, excluded.output_tokens)
         `);
+        let since = performance.now();
         for (const [mid, v] of msgs) {
           upMsg.run(mid, key, talkId, v.day, v.inp, v.cr, v.cw, v.out);
+          if (performance.now() - since >= BUSY_MS) { await breathe(); since = performance.now(); }
         }
       }
       if (msgs.size || reset) {

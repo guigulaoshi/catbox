@@ -253,7 +253,7 @@ public final class Notify extends Service {
     for (StatusBarNotification n : nm.getActiveNotifications()) if (n.getId() == ID_EVENT && !chats.contains(n.getTag())) nm.cancel(n.getTag(), ID_EVENT);
     prefs(c).edit().putStringSet("notify_known", keys(d)).putString("notify_known_host", prefs(c).getString("current", "")).apply();
   }
-  private static void clearEvents(Context c) {
+  static void clearEvents(Context c) {
     NotificationManager nm = c.getSystemService(NotificationManager.class);
     for (StatusBarNotification n : nm.getActiveNotifications()) if (n.getId() == ID_EVENT) nm.cancel(n.getTag(), ID_EVENT);
     prefs(c).edit().remove("notify_known").apply();
@@ -301,7 +301,7 @@ public final class Notify extends Service {
           JSONObject d = settle(this, ask(this, "", 0, null), null);
           events(this, d);
           if (d.optInt("busy") > 0) next = BUSY_MS;
-        } catch (InterruptedException e) { return; } catch (Exception ignored) { /* 连不上电脑：下次再问 */ }
+        } catch (InterruptedException e) { return; } catch (Refused e) { if (e.code == 403) clearEvents(this); } catch (Exception ignored) { /* 连不上电脑：下次再问 */ }
         jobFinished(params, false);
         if (!OFF.equals(mode(this))) schedule(this, next);   // 要在 jobFinished 之后：同一个编号重排会把正在跑的这次掐掉
       });
@@ -376,7 +376,7 @@ public final class Notify extends Service {
         fails++;
         int code = e instanceof Refused ? ((Refused) e).code : 0;
         // 主服务重启、切网时断一下很快就好，连着几次都不通才说
-        if (code == 403) show(Saver.t("猫窝", "CatBox"), Saver.t("配对已过期，打开重新配对", "Pairing expired. Open to pair again"), null);
+        if (code == 403) { clearEvents(this); show(Saver.t("猫窝", "CatBox"), Saver.t("配对已过期，打开重新配对", "Pairing expired. Open to pair again"), null); }
         else if (code == 404) show(Saver.t("猫窝", "CatBox"), Saver.t("电脑上的猫窝要更新后才能显示", "Update CatBox on your computer to see its status"), null);
         else if (fails >= 3) show(Saver.t("猫窝", "CatBox"), Saver.t("连不上电脑", "Can't reach your computer"), null);
         rest(code == 403 || code == 404 ? 5 * 60000 : Math.min(60000, 3000L << Math.min(fails, 5)));

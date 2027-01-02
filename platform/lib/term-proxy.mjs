@@ -2,7 +2,7 @@
 // 改东西的请求只认同一个来源发的；对话服务“只许本机页面嵌”放宽成同一个来源（页面和对话都在这个入口下面）。
 import http from 'node:http';
 import { selfFramed } from './csp.mjs';
-import { relayBody, relayRequest } from './proxy-relay.mjs';
+import { proxyReqHeaders, relayBody, relayRequest } from './proxy-relay.mjs';
 
 // 整页打开对话页（浏览器要 HTML）时对话服务不在：给一张自己重试的等待页，通了换回真页面；接口请求照旧回 JSON（对话页靠 proxy: true 认出是暂时的）
 const WAIT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -25,7 +25,7 @@ export const SWITCH_MS = 10000;
 const SWITCH_FIRST = new Set(['/api/open', '/api/agent/send']);
 export function createTermProxy({ termInfo, settled = null }) {
   const proxyErr = (res, status, msg, req) => {
-    if (res.headersSent) return res.end();
+    if (res.headersSent) return;   // 已经在转上游的回话：断没断由 relayBody 收尾，这里补一个正常结尾会把半截当成发完了
     if (req && wantsPage(req)) {
       const page = Buffer.from(WAIT_PAGE);
       res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
@@ -42,7 +42,7 @@ export function createTermProxy({ termInfo, settled = null }) {
       try {
         const o = new URL(origin);
         const wantProto = req.socket?.encrypted ? 'https:' : 'http:';
-        ok = o.protocol === wantProto && o.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+        ok = o.protocol === wantProto && o.host.toLowerCase() === String(req.headers.host || req.headers[':authority'] || '').toLowerCase();
       } catch { ok = false; }
       if (!ok) { res.writeHead(403); return res.end(); }
     }
@@ -66,7 +66,7 @@ export function createTermProxy({ termInfo, settled = null }) {
     const t = await termInfo();
     if (res.destroyed) return;   // 等的时候对方走了
     if (!t) return proxyErr(res, 503, '对话服务正在重启', req);
-    const headers = { ...req.headers, host: `127.0.0.1:${t.port}`, authorization: `Bearer ${t.token}` };
+    const headers = { ...proxyReqHeaders(req.headers), host: `127.0.0.1:${t.port}`, authorization: `Bearer ${t.token}` };
     delete headers.cookie; delete headers.origin; delete headers.referer;
     const up = http.request({ host: '127.0.0.1', port: t.port, path: sub + url.search, method: req.method, headers }, r => {
       // 口令不认（运行目录记着的端口上已经不是这一套的对话服务）：当成对话服务暂时不在，不把它的报错原样交给页面

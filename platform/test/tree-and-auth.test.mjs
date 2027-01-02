@@ -145,10 +145,40 @@ test('设备配对与鉴权（devices.mjs）：一次性码、过期作废、移
   assert.equal(deviceName('Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36'), 'SM-S918B Chrome');
   assert.equal(deviceName('Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/143.0 Mobile Safari/537.36'), '安卓 Chrome', '机型被浏览器藏了');
   const hosts = reachHosts({
+    tun0: [{ family: 'IPv4', internal: false, address: '198.18.0.1' }, { family: 'IPv4', internal: false, address: '198.19.0.5' }],
+    apipa: [{ family: 'IPv4', internal: false, address: '169.254.12.34' }],
+    pub: [{ family: 'IPv4', internal: false, address: '203.0.113.10' }],
     en0: [{ family: 'IPv4', internal: false, address: '192.168.1.8' }],
     utun3: [{ family: 'IPv4', internal: false, address: '100.88.1.2' }],
   }, 'studio.local');
-  assert.deepEqual(hosts, ['100.88.1.2', '192.168.1.8', 'studio.local']);
+  assert.deepEqual(hosts, ['100.88.1.2', '192.168.1.8', '203.0.113.10', 'studio.local']);
+});
+
+test('selfTls：不依赖外部 openssl 命令与 openssl.cnf，空 PATH 与中文路径下也能生成有效 X.509 证书', async t => {
+  const { selfTls } = await import('../lib/tls.mjs');
+  const { X509Certificate, createPrivateKey } = await import('node:crypto');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-self-tls-'));
+  t.after(() => rm(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const oldPath = process.env.PATH;
+  process.env.PATH = '';
+  try {
+    const dir = path.join(top, '新 用户', 'tls');
+    const tls = await selfTls(dir, 'catbox');
+    const x = new X509Certificate(tls.cert);
+    assert.equal(x.subject, 'CN=catbox');
+    assert.equal(x.issuer, 'CN=catbox');
+    assert.equal(x.ca, true);
+    assert.equal(x.verify(x.publicKey), true, '自签名验签通过');
+    assert.equal(x.checkPrivateKey(createPrivateKey(tls.key)), true, '证书与私钥匹配');
+    assert.match(String(x.subjectAltName || ''), /DNS:localhost/);
+    assert.ok(Date.parse(x.validTo) - Date.now() > 3000 * 86400e3);
+    // 二次调用直接复用已落盘的同一份证书
+    const again = await selfTls(dir, 'catbox');
+    assert.deepEqual(again.cert, tls.cert);
+    assert.deepEqual(again.key, tls.key);
+  } finally {
+    process.env.PATH = oldPath;
+  }
 });
 
 test('平台安全边界：本机口防 Host 伪造、POST 强制 X-Catbox、配对接口外网禁止', async () => {

@@ -239,21 +239,51 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     assert.ok(reset.out >= 1 && reset.unsure === 0, JSON.stringify(reset)); assert.notEqual(reset.password, on.password);
     assert.equal((await devices.list()).length, 1, '只剩用配对码连的那台');
     await page.goto(`https://127.0.0.1:${sitePort}/?lang=zh`); await page.waitForSelector('#pw:visible', { timeout: 5000 });
+    // 说清为什么要重新登录；头一次来的不说
+    assert.equal(await page.locator('#why:visible').textContent(), '访问密码换过了，要重新登录。');
+    await page.goto(`https://127.0.0.1:${sitePort}/?lang=en`); await page.waitForSelector('#pw:visible', { timeout: 5000 });
+    assert.match(await page.locator('#why:visible').textContent(), /^The access password was changed\./);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/pair-why.png` });
     // 英文登录页不留中文
     const ctxEn = await browser.newContext({ ignoreHTTPSErrors: true });
     const pageEn = await ctxEn.newPage();
     await pageEn.goto(`https://127.0.0.1:${sitePort}/?lang=en`);
     await pageEn.waitForSelector('#pw:visible', { timeout: 5000 });
     const enBody = await pageEn.textContent('main');
+    assert.equal(await pageEn.locator('#why').isVisible(), false);
     assert.match(enBody, /Connect to CatBox/);
     assert.match(enBody, /Password/);
     assert.doesNotMatch(enBody, /[\u4e00-\u9fff]/, '英文登录页不留中文');
     await ctxEn.close();
     await ctx.close();
 
+    // 锁着时刷新登录页：接着倒数，按钮还是灰的；没锁时不带剩余秒数
+    assert.deepEqual(JSON.parse((await reqHttps(sitePort, '/api/devices/auth-mode')).body), { password: true });
+    const ctxLock = await browser.newContext({ ignoreHTTPSErrors: true }), pageLock = await ctxLock.newPage();
+    for (let i = 0; i < 5; i++) await reqHttps(sitePort, '/api/devices/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: '{"password":"wrong-pass-0000"}' });
+    const mode = JSON.parse((await reqHttps(sitePort, '/api/devices/auth-mode')).body);
+    assert.ok(mode.password && mode.retryAfter > 0 && mode.retryAfter <= 60, JSON.stringify(mode));
+    await pageLock.goto(`https://127.0.0.1:${sitePort}/?lang=zh`); await pageLock.waitForSelector('#pw:visible', { timeout: 5000 });
+    assert.match(await pageLock.textContent('#err'), /密码错太多次，请 \d+ 秒后再试/);
+    await pageLock.fill('#pw', reset.password); assert.equal(await pageLock.locator('#go').isDisabled(), true);
+    await ctxLock.close();
+
     // 4. 本机「设置 › 连接 › 网页版」卡片交互（开启 → 展示地址与密码 → 重置密码 → 英文无残留中文）
     const sp = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+    // 两台同名的：各写地址尾段，分得清该移除哪台
+    for (const from of ['100.64.0.7', '192.168.1.23']) await box.devices.pair(box.devices.newCode(), 'Mac Chrome', { from });
     await sp.goto(`http://127.0.0.1:${uiPort}/raw/catbox/tabs/settings/index.html#conn`);
+    await sp.waitForFunction(() => document.querySelectorAll('#devices .int-row').length === 2);
+    const rows = await sp.locator('#devices .int-val').allTextContents();
+    assert.match(rows[0], /^上次连 .+ · 地址尾段 7$/); assert.match(rows[1], /^上次连 .+ · 地址尾段 23$/);
+    if (process.env.SHOTS) { await sp.locator('#devices').scrollIntoViewIfNeeded(); await sp.screenshot({ path: `${process.env.SHOTS}/devices.png` }); }
+    // 移除点第一下：说一句存着的对话要等它再连上才清得掉；只剩一台、没开网页版的说清 10 分钟
+    await sp.locator('#devices .int-btn.quiet').first().click();
+    assert.equal(await sp.textContent('#devices .dev-note'), '它上面存着的对话，要等它再连上一次才清得掉');
+    await sp.locator('#devices .int-btn.sure').click();
+    await sp.waitForFunction(() => document.querySelectorAll('#devices .int-row').length === 1);
+    await sp.locator('#devices .int-btn.quiet').click();
+    assert.match(await sp.textContent('#devices .dev-note'), /移除后 10 分钟内再连上一次才清得掉/);
     await sp.waitForSelector('#sec-web:not([hidden])', { timeout: 5000 });
     await sp.waitForFunction(() => /未开启/.test(document.getElementById('web-access')?.textContent || ''), null, { timeout: 5000 });
     await sp.click('#web-acts button');
@@ -272,6 +302,7 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     await sp.click('#web-access button:has-text("重置密码")');
     await sp.waitForFunction(() => /2 台用密码登录的设备退出了/.test(document.getElementById('web-access').textContent));
     assert.match(await sp.textContent('#web-access'), /还有 1 台是以前连的，分不清/);
+    assert.match(await sp.textContent('#web-access'), /退出的设备上存着的对话，要等它再连上一次才清得掉/);
     assert.ok(await sp.$$eval('#web-access .web-note', l => l.every(x => x.scrollWidth <= x.clientWidth + 1)));
 
     // 英文设置页检查
@@ -287,7 +318,7 @@ test('网页版端到端：外网拿不到密码、浏览器输密码登录进�
     await sp.waitForFunction(() => /2 devices that signed in/.test(document.getElementById('web-access').textContent));
     assert.doesNotMatch(await sp.textContent('#sec-web'), /[\u4e00-\u9fff]/, '重置后的说明也有英文');
     await sp.setViewportSize({ width: 390, height: 800 });
-    assert.ok(await sp.$$eval('.web-note', l => l.length === 3 && l.every(x => { const r = document.createRange(); r.selectNodeContents(x); const b = r.getBoundingClientRect(), box = x.closest('.int-list').getBoundingClientRect(); return b.left >= box.left && b.right <= box.right; })), '手机上整句看得全');
+    assert.ok(await sp.$$eval('.web-note', l => l.length === 4 && l.every(x => { const r = document.createRange(); r.selectNodeContents(x); const b = r.getBoundingClientRect(), box = x.closest('.int-list').getBoundingClientRect(); return b.left >= box.left && b.right <= box.right; })), '手机上整句看得全');
     await sp.screenshot({ path: process.env.SHOT || path.join(top, 's.png') });
     await sp.close();
   } finally {

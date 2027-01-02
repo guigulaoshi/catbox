@@ -12,8 +12,8 @@
 .cb-loading { display: flex; align-items: center; justify-content: center; min-height: 96px; }
 /* 收起来就真收起来：上面、下面的 display 会盖过 hidden 属性自带的隐藏 */
 .cb-loading[hidden] { display: none !important; }
-/* 用 transform 转（显卡自己转，页面忙的时候也不卡）；不用会动的 svg 当背景：那种每一帧都要整块重画 */
-.cb-loading::before { content: ""; box-sizing: border-box; flex: none; width: 22px; height: 22px; border: 2.4px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite var(--cb-run, running); }
+/* 用 transform 转（显卡自己转，页面忙的时候也不卡）；圆角弧与 loading.svg 几何一致（22px 外径、2.4px 线宽、.24 底环、90° 圆角弧） */
+.cb-loading::before { content: ""; box-sizing: border-box; flex: none; --cb-w: 2.4px; width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle at 50% calc(var(--cb-w) / 2), var(--cb-ring, #f5b92e) calc(var(--cb-w) / 2), transparent calc(var(--cb-w) / 2 + .5px)), radial-gradient(circle at calc(100% - var(--cb-w) / 2) 50%, var(--cb-ring, #f5b92e) calc(var(--cb-w) / 2), transparent calc(var(--cb-w) / 2 + .5px)), conic-gradient(var(--cb-ring, #f5b92e) 0 90deg, var(--cb-track, rgb(245 185 46 / .24)) 90deg 360deg); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--cb-w) - .5px), #000 calc(100% - var(--cb-w))); mask: radial-gradient(farthest-side, transparent calc(100% - var(--cb-w) - .5px), #000 calc(100% - var(--cb-w))); animation: cb-spin .9s linear infinite var(--cb-run, running); }
 @keyframes cb-spin { to { transform: rotate(1turn); } }
 /* 30% 高处：背景图写 center 30% / 26px 时圈的上沿在 0.3 × (高 − 26px) + 2px */
 .cb-loading.cb-page { position: fixed; inset: 0; min-height: 0; pointer-events: none; }
@@ -21,12 +21,12 @@
 :is(.cb-page, .cb-pane).cb-loading::before { position: absolute; top: calc(30% - 5.8px); left: calc(50% - 11px); }
 .cb-loading.cb-cover { position: absolute; inset: 0; z-index: 1; min-height: 0; pointer-events: none; }
 .cb-loading.inline { display: inline-flex; min-height: 0; vertical-align: middle; }
-.cb-loading.inline::before { width: 13px; height: 13px; border-width: 1.7px; }
-button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { content: ""; display: inline-block; box-sizing: border-box; flex: none; width: 13px; height: 13px; margin-left: 6px; vertical-align: -2px; border: 1.7px solid var(--cb-track, rgb(245 185 46 / .24)); border-top-color: var(--cb-ring, #f5b92e); border-radius: 50%; animation: cb-spin .9s linear infinite; }
+.cb-loading.inline::before { --cb-w: 1.7px; width: 13px; height: 13px; }
+button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { content: ""; display: inline-block; box-sizing: border-box; flex: none; --cb-w: 1.7px; width: 13px; height: 13px; margin-left: 6px; vertical-align: -2px; border-radius: 50%; background: radial-gradient(circle at 50% calc(var(--cb-w) / 2), var(--cb-ring, #f5b92e) calc(var(--cb-w) / 2), transparent calc(var(--cb-w) / 2 + .5px)), radial-gradient(circle at calc(100% - var(--cb-w) / 2) 50%, var(--cb-ring, #f5b92e) calc(var(--cb-w) / 2), transparent calc(var(--cb-w) / 2 + .5px)), conic-gradient(var(--cb-ring, #f5b92e) 0 90deg, var(--cb-track, rgb(245 185 46 / .24)) 90deg 360deg); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--cb-w) - .5px), #000 calc(100% - var(--cb-w))); mask: radial-gradient(farthest-side, transparent calc(100% - var(--cb-w) - .5px), #000 calc(100% - var(--cb-w))); animation: cb-spin .9s linear infinite; }
 /* 主要按钮多半是蜂蜜色底，蜂蜜色的圈看不见：跟着字色 */
 :is(.main, .primary, .btn-primary)[aria-busy="true"] { --cb-ring: currentColor; --cb-track: color-mix(in srgb, currentColor 24%, transparent); }
 @media (prefers-reduced-motion: reduce) {
-  .cb-loading::before, button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { animation: none; border-color: var(--cb-track, rgb(245 185 46 / .45)); border-top-color: var(--cb-ring, #f5b92e); }
+  .cb-loading::before, button[aria-busy="true"]:not(:empty, [data-spins], :has(> svg:only-child))::after, input[aria-busy="true"] + span::after { animation: none; --cb-track: rgb(245 185 46 / .45); }
 }
 .cb-fail { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 96px; color: var(--muted, var(--mute, #8a8a8a)); font-size: 13px; }
 .cb-fail button { white-space: nowrap; font: inherit; padding: 3px 12px; border-radius: 6px; border: 1px solid var(--line, #ccc); background: transparent; color: inherit; cursor: pointer; }

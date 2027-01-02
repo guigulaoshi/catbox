@@ -103,6 +103,48 @@ test('Agent 回话里 ```` 套着 ``` 的代码块：里面的原样不动；HTM
   } finally { await page.close(); srv.close(); }
 });
 
+test('表格和正文里的无属性 <br> 与 sup/sub/kbd 正常渲染，带属性标签和反引号里的 <br> 严格转义防 XSS', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
+  const text = '| 离家 | 备注 |\n|---|---|\n| 5.7 mi<br>约 16 分钟 | H<sub>2</sub>O 与 m<sup>2</sup><br/>按 <kbd>⌘K</kbd> |\n| `<br>` | <br onclick="alert(1)"><script>window.__xss=1</script> |\n\n未闭合<s>后续不被划掉';
+  const srv = await chatPageServer(chatStubs([{ k: 'ai', at: Date.now(), text }]));
+  const page = await browser.newPage({ viewport: { width: 800, height: 700 } });
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x`);
+    await page.waitForSelector('.ai table td');
+    const info = await page.evaluate(() => {
+      const tds = [...document.querySelectorAll('.ai table td')];
+      return {
+        c0Text: tds[0].innerText,
+        c0Br: tds[0].querySelectorAll('br').length,
+        c0Size: tds[0].dataset.w,
+        c1Sub: tds[1].querySelector('sub')?.textContent,
+        c1Sup: tds[1].querySelector('sup')?.textContent,
+        c1Kbd: tds[1].querySelector('kbd')?.textContent,
+        c1Br: tds[1].querySelectorAll('br').length,
+        c2Code: tds[2].querySelector('code')?.textContent,
+        c2Br: tds[2].querySelectorAll('br').length,
+        c3Text: tds[3].innerText,
+        c3Br: tds[3].querySelectorAll('br').length,
+        xss: !!window.__xss,
+      };
+    });
+    assert.equal(info.c0Br, 1, '单元格 <br> 渲染为真实换行');
+    assert.doesNotMatch(info.c0Text, /<br>/i, '不露出字面 <br>');
+    assert.equal(info.c0Size, 's', '带 <br> 换行的短列按最长单行算宽');
+    assert.equal(info.c1Sub, '2');
+    assert.equal(info.c1Sup, '2');
+    assert.equal(info.c1Kbd, '⌘K');
+    assert.equal(info.c1Br, 1, '<br/> 同样渲染为换行');
+    assert.equal(info.c2Code, '<br>', '反引号里的 `<br>` 原样显示');
+    assert.equal(info.c2Br, 0);
+    assert.equal(info.c3Br, 0, '带 onclick 属性的 <br> 必须转义不放行');
+    assert.match(info.c3Text, /<br onclick="alert\(1\)">/);
+    assert.equal(info.xss, false, '脚本绝不执行');
+    assert.equal(await page.$$eval('.ai s', els => els.length), 0, '未闭合的 <s> 转回字面不划掉后续内容');
+    assert.match(await page.$eval('.ai .aibody', e => e.innerText), /未闭合<s>后续不被划掉/);
+  } finally { await page.close(); srv.close(); }
+});
+
 test('手机上左右滑着看一张宽表：滚到头也不顺带切栏；表已经在头上再滑、在正文上滑才切', { timeout: 60000, skip: browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）' }, async () => {
   const table = '| ' + Array.from({ length: 5 }, (_, i) => `列${i}内容内容`).join(' | ') + ' |\n|' + '---|'.repeat(5) + '\n| ' + Array.from({ length: 5 }, (_, i) => `数据${i}数据`).join(' | ') + ' |';
   const srv = await chatPageServer(chatStubs([{ k: 'ai', at: Date.now(), text: '一段正文，下面是表：\n\n' + table }]));

@@ -1,7 +1,7 @@
 // 中栏很窄（拖到最窄、平板竖屏的三栏）：输入框底下那颗模型按钮（连额度圈和生图那一截）不撑出去压住话筒和发送
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatPageServer, openBrowser } from './_browser.mjs';
+import { chatPageServer, chatStubs, openBrowser } from './_browser.mjs';
 
 const browser = await openBrowser();
 test.after(() => browser?.close());
@@ -189,4 +189,71 @@ test('换 Agent 的面板：没专门选过生图的，点了别家，生图那�
     await pick('Claude');
     assert.equal(await drawn(), '本地');
   } finally { await page.close(); srv.close(); }
+});
+
+// 点按钮不给焦点的浏览器（Safari）：用脚本点，焦点不会落到按钮上，跟它一样
+const TUNE = { catbox: 'tune', agent: 'claude', model: 'm0', effort: 'high', tunes: {}, models: Array.from({ length: 9 }, (_, i) => ({ agent: 'claude', model: `m${i}`, name: `型号${i}`, group: 'Claude', efforts: ['low', 'high'] })), image: { agent: 'codex', name: 'Codex', options: [{ agent: 'codex', name: 'Codex' }] } };
+async function openPicker(opts) {
+  const srv = await chatPageServer(chatStubs());
+  const ctx = await browser.newContext({ hasTouch: true, isMobile: true, ...opts }), page = await ctx.newPage();
+  const close = async () => { await ctx.close(); srv.close(); };
+  try {
+    await page.goto(`${srv.base}/term/chat?id=x&phone=1&lang=zh`);
+    await page.waitForFunction(() => document.getElementById('cover').hidden);
+    await page.evaluate(d => window.dispatchEvent(new MessageEvent('message', { source: window.parent, data: d })), TUNE);
+    await page.tap('#mmodel');
+    await page.waitForSelector('.menu.mpicker:not([hidden]) .mp-foot .mp-btn', { state: 'attached' });
+  } catch (e) { await close(); throw e; }
+  return { page, close };
+}
+const noBrowser = browser ? false : '这台机器没装 Playwright（装：node platform/bin/tools.mjs install playwright）';
+
+test('手机选模型：滑到底点最后一个，列表停在原处，选中的那项整个露着', { skip: noBrowser }, async () => {
+  const { page, close } = await openPicker({ viewport: { width: 390, height: 844 } });
+  try {
+    const got = await page.evaluate(() => {
+      const list = () => document.querySelectorAll('.mpicker .mp-list')[1];
+      list().scrollTop = list().scrollHeight;
+      const was = list().scrollTop;
+      [...list().querySelectorAll('.mp-opt')].at(-1).click();
+      const on = list().querySelector('[aria-selected="true"]'), a = list().getBoundingClientRect(), b = on.getBoundingClientRect();
+      return { was, now: list().scrollTop, name: on.querySelector('.mp-name').textContent, shown: b.top >= a.top - 1 && b.bottom <= a.bottom + 1 };
+    });
+    assert.ok(got.was > 0, `列表要滚得动才测得到：${JSON.stringify(got)}`);
+    assert.deepEqual([got.name, got.shown], ['型号8', true], JSON.stringify(got));
+    assert.ok(Math.abs(got.now - got.was) <= 1, `不跳：${JSON.stringify(got)}`);
+  } finally { await close(); }
+});
+
+test('手机横屏选模型：「确认」不用滑就露着，滑到底也不盖住最后一行', { skip: noBrowser }, async () => {
+  const { page, close } = await openPicker({ viewport: { width: 756, height: 247 } });
+  try {
+    const look = () => page.evaluate(() => {
+      const pop = document.querySelector('.mpicker'), p = pop.getBoundingClientRect(), b = pop.querySelector('.mp-btn.main').getBoundingClientRect(), body = pop.querySelector('.mp-body').getBoundingClientRect(), foot = pop.querySelector('.mp-foot').getBoundingClientRect();
+      return { rolls: pop.scrollHeight > pop.clientHeight, shown: b.top >= p.top && b.bottom <= Math.min(p.bottom, innerHeight), clear: body.bottom <= foot.top + 1 };
+    });
+    assert.deepEqual(await look().then(({ rolls, shown }) => [rolls, shown]), [true, true]);
+    await page.evaluate(() => { const pop = document.querySelector('.mpicker'); pop.scrollTop = pop.scrollHeight; });
+    assert.deepEqual(await look(), { rolls: true, shown: true, clear: true });
+  } finally { await close(); }
+});
+
+test('触屏上能打字、能选的框不小于 16px（iPhone 一点就放大整页），桌面不变', { skip: noBrowser }, async () => {
+  const srv = await chatPageServer(), BOXES = [['lib/agent/chat.css', 'input', 'qown', '13px'], ['tabs/settings/settings.css', 'select', 'picksel', '13px'], ['tabs/settings/settings.css', 'input', 'host-in', '12.5px'], ['tabs/dev/dev.css', 'input', 'triage-input', '13px']];
+  try {
+    for (const [hasTouch, want] of [[true, () => '16px'], [false, x => x[3]]]) {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch, isMobile: hasTouch }), page = await ctx.newPage();
+      try {
+        await page.goto(`${srv.base}/raw/catbox/tabs/dev/dev.css`);
+        for (const b of BOXES) {
+          const size = await page.evaluate(async ([css, tag, cls]) => {
+            const s = new CSSStyleSheet(); s.replaceSync(await (await fetch(`/raw/catbox/${css}`)).text()); document.adoptedStyleSheets = [s];
+            const e = document.createElement(tag); e.className = cls; document.body.append(e);
+            return getComputedStyle(e).fontSize;
+          }, b);
+          assert.equal(size, want(b), `${b[2]}（${hasTouch ? '触屏' : '鼠标'}）`);
+        }
+      } finally { await ctx.close(); }
+    }
+  } finally { srv.close(); }
 });

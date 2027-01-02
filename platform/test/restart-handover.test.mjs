@@ -102,8 +102,8 @@ test('等着换 Agent 时主服务重启：新的主服务接着等、换过去�
 });
 
 test('额度用完换备用模型：后台还挂着换不过去时不往旧 Agent 发话', async () => {
-  const sent = [], moved = [];
-  const chat = { ensure: async () => ({ ok: true }), term: async (api, o) => { if (api === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'p', phase: 'error', limit: { at: 1 } }] }) }; sent.push(o.body.text); return { ok: true }; } };
+  const sent = [], moved = [], at = Date.now();
+  const chat = { ensure: async () => ({ ok: true }), term: async (api, o) => { if (api === 'sessions') return { ok: true, json: async () => ({ sessions: [{ id: 'p', phase: 'error', limit: { at } }] }) }; sent.push(o.body.text); return { ok: true }; } };
   const switcher = { usage: { forModel: async () => [] }, current: async () => ({ agent: 'claude', model: 'a' }), catalog: async () => [{ agent: 'claude', group: 'Claude', model: 'a', name: 'A' }, { agent: 'codex', group: 'Codex', model: 'b', name: 'B' }], move: async (id, to, o) => { moved.push(o.say); return { held: true }; } };
   const l = createLimits({ chat, switcher, agents: { onLimit: async () => ({ mode: 'switch', fallbacks: ['codex:b'] }) }, store: { setTune: async () => {} }, log: () => {} });
   await l.check(); await l.check(); l.stop();

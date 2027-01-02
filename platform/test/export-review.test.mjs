@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { badFiles, hasRepoChanges, ownRepo, publishFiles, realLeaks, selectTestRepos } from '../core/export-review.mjs';
+import { badFiles, filterByStamp, hasRepoChanges, ownRepo, publishFiles, readExportCache, realLeaks, selectTestRepos, writeExportCache } from '../core/export-review.mjs';
 import { verifyCloneFiles } from '../core/release.mjs';
 import { findManifests, scan } from '../bin/export-oss.mjs';
 
@@ -134,5 +134,27 @@ test('推完克隆文件完整性校验：对照本机 HEAD 检出漏推、多�
     assert.deepEqual(bad.missing, ['LICENSE', 'b.js']);
     assert.deepEqual(bad.extra, ['extra.js']);
     assert.deepEqual(bad.missingKey, ['LICENSE']);
+  } finally { rmSync(top, { recursive: true, force: true }); }
+});
+
+test('导出自测指纹缓存：同指纹仓库直接跳过，改了内容或传 --all-tests 时重测', () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'export-cache-'));
+  try {
+    const file = path.join(top, 'release', 'export-cache.json');
+    assert.deepEqual(readExportCache(file), { tests: {}, windows: {} });
+    writeExportCache(file, { tests: { catbox: 'aaa111', cupcat: 'bbb222' }, windows: { catbox: 'aaa111' } });
+    const loaded = readExportCache(file);
+    assert.equal(loaded.tests.catbox, 'aaa111');
+    assert.equal(loaded.windows.catbox, 'aaa111');
+    // 只改了 cupcat 的指纹：catbox 复用，cupcat 和新仓重测
+    assert.deepEqual(
+      filterByStamp(['catbox', 'cupcat', 'travelcat'], { catbox: 'aaa111', cupcat: 'bbb999', travelcat: 'ccc333' }, loaded.tests),
+      { todo: ['cupcat', 'travelcat'], reused: ['catbox'] },
+    );
+    // --all-tests 强制全测
+    assert.deepEqual(
+      filterByStamp(['catbox', 'cupcat'], { catbox: 'aaa111', cupcat: 'bbb222' }, loaded.tests, { all: true }),
+      { todo: ['catbox', 'cupcat'], reused: [] },
+    );
   } finally { rmSync(top, { recursive: true, force: true }); }
 });

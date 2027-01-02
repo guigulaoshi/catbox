@@ -23,6 +23,7 @@ const MODE_KEY = 'catbox.tokens.mode';
 let mode = (() => { try { const v = localStorage.getItem(MODE_KEY); return ['day', 'week', 'month', 'all'].includes(v) ? v : 'day'; } catch { return 'day'; } })(); // 'day' | 'week' | 'month' | 'all'
 let pickedKey = ''; // 当前选中的天/周/月；mode === 'all' 时忽略
 let lastTok = null, lastNodes = [];
+let sizeWatch = null;   // 盯着柱子图宽窄的那个，重画时换新的
 
 function fmt(n) {
   n = Number(n || 0);
@@ -164,7 +165,7 @@ function render(tok, nodes) {
 
   const head = $('head');
   head.textContent = '';
-  const hb = el('b', '', isAll ? '全部对话' : (curNode?.name || scopeId)); if (!isAll) hb.translate = false; head.append(hb);
+  const hb = el('b', '', isAll ? '这台电脑' : (curNode?.name || scopeId)); if (!isAll) hb.translate = false; head.append(hb);
   const rangeText = mode === 'all' ? '全部' : mode === 'week' ? (pickedKey ? (window.catboxLang === 'en' ? pickedKey : `${pickedKey} 周`) : '—') : (pickedKey || '—');
   const rangeTag = el('span', 'tag', rangeText);
   if (mode !== 'all') rangeTag.translate = false;
@@ -268,6 +269,13 @@ function render(tok, nodes) {
     // 默认滚到最右侧（最新周期）
     chart.dataset.mode = chartMode;
     requestAnimationFrame(() => { chart.scrollLeft = at ?? chart.scrollWidth; });
+    // 停在最右（最新）时，宽窄变了（收起、放出左边两栏，转屏）照样贴着最右；往前翻着看的不动
+    let pinned = at == null;
+    chart.addEventListener('scroll', () => { if (chart.clientWidth === wide) pinned = chart.scrollLeft + chart.clientWidth >= chart.scrollWidth - 4; }, { passive: true });
+    let wide = chart.clientWidth;
+    sizeWatch?.disconnect();
+    sizeWatch = new ResizeObserver(() => { wide = chart.clientWidth; if (pinned) chart.scrollLeft = chart.scrollWidth; });
+    sizeWatch.observe(chart);
   }
   body.append(barSec);
 
@@ -281,7 +289,7 @@ function render(tok, nodes) {
     .map(([ag, v], i) => ({ label: AG_NAME[ag] || ag, value: v.total, color: agentColor(ag, i), noTranslate: true }));
   pies.append(donutChart('Agent 分布', agSlices, stat.total));
 
-  // 饼图 2：项目分布（不显示「其他历史」，仅展示项目树内项目）
+  // 饼图 2：对话分布。看整台电脑时总数算的是这台电脑上全部用量，对话以外的（直接用命令行的、彻底删掉的、藏起的无痕对话）合成一行，加起来对得上总数
   const isRoot = (id, label) => id === 'catbox' || label === '猫窝';
   let projSlices = [];
   if (mode !== 'all' && picked?.byTalk) {
@@ -312,6 +320,10 @@ function render(tok, nodes) {
       .filter(n => !hid.has(n.id) && (n.id === scopeId || n.id.startsWith(`${scopeId}.`)) && (tok.byId?.[n.id]?.own?.total || 0) > 0)
       .map(n => ({ label: n.name, value: tok.byId[n.id].own.total, noTranslate: !isRoot(n.id, n.name) }))
       .sort((a, b) => b.value - a.value);
+  }
+  if (isAll) {
+    const rest = (stat.total || 0) - projSlices.reduce((a, b) => a + b.value, 0);
+    if (rest > 0) projSlices.push({ label: '对话以外', value: rest, color: 'var(--mute)' });
   }
   const projTotal = projSlices.reduce((a, b) => a + b.value, 0);
   if (isAll || projSlices.length > 1) {

@@ -47,7 +47,7 @@ test('左栏：下级对话有模板图标、和一级一样大，分组挂角�
     });
     assert.deepEqual(got.sub, got.top, '下级图标和一级一样大');
     assert.equal(got.gap, got.top[0], '没模板的下级也有图标、一样大');
-    assert.equal(got.gapSrc, '/cat-default.svg', '没模板的下级显示空纸箱');
+    assert.equal(got.gapSrc, '/cat-default-small.png', '没模板的下级显示空纸箱');
     assert.ok(got.aligned, '有图标没图标的名字对齐');
     assert.ok(got.kids.indexOf('tag') > got.kids.indexOf('label'), '分组小字在名字后面');
     assert.ok(got.tagRight < 30, `分组小字靠这一行右边，留出状态点的位置（离右边 ${got.tagRight}px）`);

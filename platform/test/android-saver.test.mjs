@@ -29,8 +29,7 @@ before(async () => {
     const nl = part.indexOf('\n'), f = path.join(dir, 'src', part.slice(0, nl).trim());
     await mkdir(path.dirname(f), { recursive: true }); await writeFile(f, part.slice(nl + 1)); files.push(f);
   }
-  const saver = path.join(dir, 'src/local/catbox/workbench/Saver.java');
-  await cp(path.join(plat, 'android/src/local/catbox/workbench/Saver.java'), saver); files.push(saver);
+  for (const name of ['Saver.java', 'Look.java']) { const f = path.join(dir, 'src/local/catbox/workbench', name); await cp(path.join(plat, 'android/src/local/catbox/workbench', name), f); files.push(f); }
   const c = spawnSync(path.join(jdkBin, exe('javac')), ['-encoding', 'UTF-8', '-nowarn', '-d', path.join(dir, 'out'), ...files], { encoding: 'utf8' });
   assert.equal(c.status, 0, c.stderr);
   srv = http.createServer((q, r) => {

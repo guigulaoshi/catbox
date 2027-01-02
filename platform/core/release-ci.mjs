@@ -35,9 +35,19 @@ async function readRuns(x, gh) {
     jobs: (JSON.parse(await gh(['api', `repos/${x.slug}/actions/runs/${r.id}/jobs?per_page=100`])).jobs || []).map(j => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion || '', steps: (j.steps || []).length })) })));
 }
 
+// 候选提交的内容指纹（文件树 + 线上 main 基准）：只改了别的仓库时，内容和基准都没变的仓库复用本轮已通过的 GitHub CI
+export function ciKey(dir, head) {
+  try {
+    const tree = git(dir, 'rev-parse', `${head}^{tree}`);
+    let base = '';
+    try { base = git(dir, 'rev-parse', '-q', '--verify', 'origin/main'); } catch { /* 首次发布 */ }
+    return `${tree}@${base}`;
+  } catch { return ''; }
+}
+
 // list：[{ name, slug, head, branch }]，几个仓库一起等，有一个没过就停。gh(args) 回输出文字，出错抛。
 // 回 { ok, bad: [{ name, slug, run, id, job }], late }：late 是等到点还没出结果的
-export async function waitCi(list, { gh, log = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now, limitMs = 3 * 36e5, stepMs = 30e3, maxReruns = 3 } = {}) {
+export async function waitCi(list, { gh, log = () => {}, onPass = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)), now = Date.now, limitMs = 3 * 36e5, stepMs = 30e3, maxReruns = 3 } = {}) {
   const start = now(), left = new Map(list.map(x => [x.name, x])), rerun = new Map(), rerunCount = new Map(), said = new Map();
   while (left.size) {
     for (const x of [...left.values()]) {
@@ -47,7 +57,7 @@ export async function waitCi(list, { gh, log = () => {}, sleep = ms => new Promi
       const line = runs.flatMap(r => r.jobs.map(j => `${j.name} ${j.conclusion || j.status}`)).join('，') || '还没开始';
       if (said.get(x.name) !== line) { said.set(x.name, line); log(`${x.name}：${line}`); }
       if (v.state === 'fail') return { ok: false, late: [], bad: v.bad.map(j => ({ name: x.name, slug: x.slug, run: j.run, id: j.id, job: j.name })) };
-      if (v.state === 'pass') { left.delete(x.name); log(`${x.name}：GitHub 上全过`); }
+      if (v.state === 'pass') { left.delete(x.name); onPass(x); log(`${x.name}：GitHub 上全过`); }
       if (v.state === 'again') for (const r of v.again) {
         const key = `${x.name}:${r.id}`;
         if ((rerun.get(key) || 0) >= r.attempt) continue;   // 刚叫过重跑，GitHub 还没换成新的一次
@@ -70,20 +80,21 @@ export async function waitCi(list, { gh, log = () => {}, sleep = ms => new Promi
 export const dropCheck = (dir, version) => { try { git(dir, 'push', '-q', 'origin', '--delete', `refs/heads/${checkBranch(version)}`); } catch { /* 本来就没有 */ } };
 
 // 发之前的这一关：list 是 [{ name, dir, slug, version, head }]。回 { ok: true }，或 { ok: false, why, failed }：failed 是真没过（临时分支删了、本机提交放回去了，要重新导出），
-// 不是 failed 的是没推上、没等到，原样留着，重跑发布接着来
-export async function checkFirst(list, { gh, log = () => {}, ...wait } = {}) {
+// 不是 failed 的是没推上、没等到，原样留着，重跑发布接着来；passed/onPass 按 ciKey（文件树+线上基准）记住已全绿的仓，只修别的仓时不再重排 CI
+export async function checkFirst(list, { gh, log = () => {}, passed = {}, onPass = () => {}, ...wait } = {}) {
   const items = [];
   for (const x of list) {
     const kind = ciOf(x.dir, x.head);
     if (kind === 'deaf') return { ok: false, why: `${x.name} 的工作流不在 ${CHECK_PREFIX} 分支上跑，发之前验不了：先改源码里的 .github/workflows` };
     if (kind === 'none') { log(`${x.name}：没有 GitHub 测试，只看导出自测`); continue; }
     if (!hasMain(x.dir)) { log(`${x.name}：头一次发，线上还没有主分支，没法先推临时分支`); continue; }
-    items.push({ ...x, branch: checkBranch(x.version) });
+    items.push({ ...x, branch: checkBranch(x.version), key: ciKey(x.dir, x.head) });
   }
   const check = [];
   for (const x of items) {
+    if (x.key && passed[x.name] === x.key) { log(`${x.name}：内容未变，复用本轮已通过的 GitHub CI`); continue; }
     // 续发时这个提交已经过了的不再跑一遍
-    if (await readRuns(x, gh).then(r => verdict(r).state === 'pass', () => false)) { log(`${x.name}：GitHub 上已经过了`); continue; }
+    if (await readRuns(x, gh).then(r => verdict(r).state === 'pass', () => false)) { if (x.key) onPass(x.name, x.key); log(`${x.name}：GitHub 上已经过了`); continue; }
     // 临时分支只归这一版用：上次留下的直接换掉
     try { git(x.dir, 'push', '-q', '--force', 'origin', `${x.head}:refs/heads/${x.branch}`); }
     catch (e) { return { ok: false, why: `${x.name}：候选版没推上临时分支（${String(e.stderr || e.message).trim().split('\n').pop()}），什么都没发；重跑发布接着来` }; }
@@ -91,7 +102,7 @@ export async function checkFirst(list, { gh, log = () => {}, ...wait } = {}) {
   }
   if (!check.length) return { ok: true };
   log(`候选版在 GitHub 上跑测试：${check.map(x => x.name).join('、')}（全过才发）`);
-  const got = await waitCi(check, { gh, log, ...wait });
+  const got = await waitCi(check, { gh, log, onPass: x => { if (x.key) onPass(x.name, x.key); }, ...wait });
   if (got.ok) return { ok: true };
   if (got.late.length) return { ok: false, why: `${got.late.join('、')} 在 GitHub 上还没出结果，什么都没发；重跑发布接着等` };
   for (const b of got.bad) {

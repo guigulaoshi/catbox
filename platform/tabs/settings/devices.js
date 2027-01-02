@@ -67,19 +67,27 @@ async function drawDevicesOnce() {
   // 没读到（连不上）不画成「暂无」
   if (!j) out.push(el('div', 'empty', '没连上，稍后再试'));
   else if (!list.length) out.push(el('div', 'empty', '暂无'));
+  // 存着的对话要那台再连上一次才清得掉（web/wipe.js）；移除的是最后一台、又没开网页版的，外面的口 10 分钟后就关（lib/devices.mjs 的 needSite）
+  const lone = list.length === 1 && !(await fetch('/api/devices/web', { headers: { 'X-Catbox': '1' } }).then(r => (r.ok ? r.json() : null)).catch(() => null))?.enabled;
+  const wipeNote = lone ? '它上面存着的对话，要在移除后 10 分钟内再连上一次才清得掉' : '它上面存着的对话，要等它再连上一次才清得掉';
   for (const d of list) {
     const row = el('div', `int-row${d.online ? '' : ' dim'}`);
     const info = el('div', 'int-info');
     const top = el('div', 'int-top');
     const nm = el('b', '', d.name || (window.catboxT ? window.catboxT('未命名设备') : '未命名设备')); nm.translate = false;
     top.append(el('span', `int-dot${d.online ? ' on' : ''}`), nm);
-    info.append(top, el('div', 'int-val', d.seen ? `上次连 ${new Date(d.seen).toLocaleString(window.catboxLang === 'en' ? 'en-US' : 'zh-CN')}` : ''));
-    const rm = el('button', 'int-btn', '移除'); rm.type = 'button';
+    if (d.me) top.append(el('span', 'dev-me', '这台'));
+    const val = el('div', 'int-val');
+    if (d.seen) val.append(el('span', '', `上次连 ${new Date(d.seen).toLocaleString(window.catboxLang === 'en' ? 'en-US' : 'zh-CN')}`));
+    if (d.tail) val.append(' · ', el('span', '', `地址尾段 ${d.tail}`));   // 有同名的才给，靠它认是哪台
+    info.append(top, val);
+    const rm = el('button', 'int-btn quiet', '移除'); rm.type = 'button';
     // 不弹系统确认框（Windows 外壳里按钮是英文、样子也跟界面不一样）：第一下变「确认移除」，4 秒内再点才移除
     rm.onclick = async () => {
       if (!rm.classList.contains('sure')) {
         rm.classList.add('sure');
         rm.textContent = window.catboxT ? window.catboxT('确认移除') : '确认移除';
+        if (!info.querySelector('.dev-note')) info.append(el('div', 'dev-note', wipeNote));
         setTimeout(() => { if (rm.isConnected) { rm.classList.remove('sure'); rm.textContent = window.catboxT ? window.catboxT('移除') : '移除'; } }, 4000);
         return;
       }
@@ -120,7 +128,7 @@ function pairGuide() {
     '配对码 10 分钟内有效，只能用一次，过期了再点一次「连一台新的」。',
     '人不在家也能用，只要手机上的 Tailscale 开着。',
     '没装 Tailscale 只能在同一个 Wi‑Fi 里用；浏览器说「不是私密连接」时点「高级」再点「继续前往」。',
-    '不用了的设备点「移除」，它就再也连不上了。',
+    '不用了的设备点「移除」，它就连不上了；它上面存着的对话，要等它再连上一次才清得掉，没发出去的话和草稿会留着。开着网页版时，知道密码的还能再登；要彻底断开，再到「网页版」重置密码。',
   ], false);
   return box;
 }

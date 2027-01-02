@@ -50,6 +50,9 @@ test('Token 柱状图多行 tooltip 与回收站 aria-label 在 i18n.js 中可�
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 30 天 · 连同 1 个下级对话'), 'Archived 12/26 09:00 · 30 days left locally · with 1 sub-chat');
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地还留 1 天 · 连同 2 个下级对话'), 'Archived 12/26 09:00 · 1 day left locally · with 2 sub-chats');
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地已删除，只在备份里有 · 连同 1 个下级对话'), 'Archived 12/26 09:00 · Deleted locally, only in backup · with 1 sub-chat');
+  assert.equal(win.catboxT('12月26日 09:00 归档 · 本地已删除，没备份过，找不回来'), 'Archived 12/26 09:00 · Deleted locally, never backed up, so it’s gone');
+  assert.equal(win.catboxT('12月26日 09:00 归档 · 本地已删除，备份里有的话能取回'), 'Archived 12/26 09:00 · Deleted locally, can be restored if it was backed up');
+  assert.equal(win.catboxT('备份里只有 12月26日 09:00 的，之后改的找不回来'), 'The backup only has the 12/26 09:00 version; later changes can’t be recovered');
   assert.equal(win.catboxT('12月26日 09:00 归档 · 本地已删除，只在备份里有 · 连同 2 个下级对话'), 'Archived 12/26 09:00 · Deleted locally, only in backup · with 2 sub-chats');
   // 写操作兜底与处理中按钮文案的英文翻译，以及原始错误净化
   assert.equal(win.catboxT('没成功，稍后再试'), 'Didn’t work; try again later');
@@ -174,6 +177,8 @@ test('对话流系统 note（重启打断、续接、低版本 CLI、切换与�
     ['将在本轮结束后换成 Codex', 'Will switch to Codex after this turn'],
     ['正在干活，本轮结束后换成 Claude Sonnet，强度低', 'Working now; will switch to Claude Sonnet, effort low after this turn'],
     ['换成 Claude Sonnet · 高', 'Switched to Claude Sonnet · high'],
+    ['换成 Antigravity 默认，强度高', 'Switched to Antigravity default, effort high'],
+    ['它的 3 个下级对话一起归档。', 'Its 3 sub-chats will be archived too.'],
     ['已停下，刚才的话没有发给 Agent', 'Stopped; your last message wasn’t sent to the agent'],
     ['停不下来，收掉了；再说话接着原来那段', 'Couldn’t stop it, so it was closed; send a message to pick up where you left off'],
     ['重开了；这几句没送出去：hello / world', 'Restarted; these messages weren’t sent: hello / world'],

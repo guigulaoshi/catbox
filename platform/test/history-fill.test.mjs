@@ -248,3 +248,14 @@ test('换模型后底下重起，却落到了新的一段（它自己的记录�
   assert.match(got[0], /你：跑到第二项了/);
   s.close();
 });
+
+test('按停停下的重开后只有一行「已停下」：Agent 自己记的那次打断不再补一行；后来在外头打断的照补', async () => {
+  const earlier = [{ k: 'me', text: '跑十遍', at: T0 }, { k: 'ai', text: '好', at: T0 + 1000 }, { k: 'note', text: '已停下', at: T0 + 9000 }];
+  const open = async history => {
+    const driver = () => ({ kind: 'claude', id: () => 'n1', async start() {}, async history() { return history; }, send() {}, answer() { return false; }, interrupt() {}, close() {} });
+    const s = createSession({ id: 'x', agent: 'claude', options: { cwd: '/tmp', resume: 'n1', earlier }, drivers: { claude: driver }, log: () => {} });
+    await s.start(); const notes = s.snapshot().items.filter(x => x.k === 'note').map(x => x.text); s.close(); return notes;
+  };
+  assert.deepEqual(await open([{ k: 'note', text: '已打断', at: T0 + 8900 }]), ['已停下']);
+  assert.deepEqual(await open([{ k: 'note', text: '已打断', at: T0 + 8900 }, { k: 'me', text: '外头说的', at: T0 + 60e3 }, { k: 'note', text: '已打断', at: T0 + 70e3 }]), ['已停下', '已打断']);
+});

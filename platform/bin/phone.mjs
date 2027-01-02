@@ -11,6 +11,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { onlyArgs } from '../lib/args.mjs';
 import { IS_MAC, IS_WIN, findCommand } from '../lib/os.mjs';
 import { homeDir } from '../lib/home.mjs';
 import { withLock } from '../lib/lock-client.mjs';
@@ -27,6 +28,7 @@ if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   console.log('用法：node platform/bin/phone.mjs [--apk <路径>] [--device <序列号>]');
   process.exit(0);
 }
+onlyArgs('node platform/bin/phone.mjs [--apk <路径>] [--device <序列号>]', { values: ['--apk', '--device'] });   // 写错的停下：照默认走会把正式 App 装到手机上
 
 function findAdb() {
   if (process.env.CATBOX_ADB) return process.env.CATBOX_ADB;

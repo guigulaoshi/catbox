@@ -122,17 +122,15 @@ test('待办「待议」：无讨论按钮，点选项或写自己的答案都�
     assert.equal(picked.kind, undefined);
     assert.match(picked.text, /已定：B 加一个设置开关，默认关/);
 
-    // 聚焦输入框时按发送按钮，pointerdown 不让输入框失焦（防止手机收键盘吞掉点击）
+    // 聚焦输入框时按发送按钮，输入框不失焦（防止手机收键盘吞掉点击）；只拦 mousedown，拦 pointerdown 在 WebKit 触屏上点击就没了
     const card2 = page.locator('.triage-card[data-todo-id="t_chat"]');
     await card2.locator('.triage-input').focus();
     const keptFocus = await page.evaluate(() => {
       const card = document.querySelector('.triage-card[data-todo-id="t_chat"]');
       const btn = card.querySelector('.triage-send');
-      const ev = new PointerEvent('pointerdown', { bubbles: true, cancelable: true });
-      btn.dispatchEvent(ev);
-      return ev.defaultPrevented;
+      return [new PointerEvent('pointerdown', { bubbles: true, cancelable: true }), new MouseEvent('mousedown', { bubbles: true, cancelable: true })].map(ev => { btn.dispatchEvent(ev); return ev.defaultPrevented; });
     });
-    assert.equal(keptFocus, true, '聚焦输入框时按发送按钮应 preventDefault，避免手机收键盘导致点击落空');
+    assert.deepEqual(keptFocus, [false, true], '聚焦输入框时按发送按钮：pointerdown 放行、mousedown 拦下');
 
     // 切换目标对话下拉框：可执行和待议都能选目标对话，且点下拉框不误勾选可执行行
     const doRow = page.locator('.todo-row.selectable').first();
@@ -183,9 +181,26 @@ test('待办「待议」：无讨论按钮，点选项或写自己的答案都�
     assert.match(decided.text, /已定：行，那就按环境变量来改/);
     assert.equal(decided.thread.length, 1);
 
-    // 手动挪回待议，再检查英文界面无残留中文
-    await page.locator('.todo-row.selectable').first().locator('.todo-move').click();
-    await page.waitForSelector('.triage-card');
+    // 待办没有「转待议」；点「追加指示」在这一行下面写，手机宽也放得下，写到一半重画不丢，回车接在原文后面；点输入框不算勾选
+    const todo = page.locator('.todo-row.selectable', { hasText: '把按钮调大' });
+    assert.equal(await page.locator('.todo-row.selectable .todo-move').count(), 0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await todo.getByRole('button', { name: '追加指示' }).click();
+    const note = todo.locator('.triage-input');
+    assert.ok(await note.evaluate(e => e === document.activeElement && e.getBoundingClientRect().width > 200 && document.documentElement.scrollWidth <= innerWidth));
+    await note.fill('只改');
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await note.click();
+    assert.equal(await todo.locator('.todo-check').isChecked(), false);
+    await note.fill('只改首页的');
+    await note.press('Enter');
+    await page.locator('.todo-row.selectable', { hasText: '追加指示：只改首页的' }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('.todo-row.selectable .triage-ask'));
+    assert.equal(JSON.parse(await readFile(path.join(nest, '.catbox', 'todos.json'), 'utf8')).items.find(x => x.id === 't_do').text, '把按钮调大\n\n追加指示：只改首页的');
+    await page.setViewportSize({ width: 1100, height: 860 });
+
+    // 再来一条待议，检查英文界面无残留中文
+    await page.request.post(`${base}/api/dev/todos`, { headers: { 'X-Catbox': '1' }, data: { id: 'catbox', action: 'add', kind: 'triage', text: 'Pick a color' } });
     await page.goto(`${base}/raw/catbox/tabs/dev/index.html?id=catbox&view=todo&lang=en`);
     await page.waitForSelector('.triage-card');
     const gheads = await page.locator('.gname-left').allTextContents();
@@ -193,6 +208,8 @@ test('待办「待议」：无讨论按钮，点选项或写自己的答案都�
     assert.equal(await page.locator('button[data-act="discuss"]').count(), 0);
     assert.match(await page.locator('.triage-card .todo-move').first().textContent(), /Move to to-do/);
     assert.match(await page.locator('.triage-send').first().textContent(), /Send/);
+    await page.getByRole('button', { name: 'Add a note' }).first().click();
+    assert.deepEqual(await page.locator('.todo-row.selectable .triage-ask').evaluate(e => [e.querySelector('input').placeholder, e.querySelector('button').textContent]), ['Anything to add…', 'Add']);
   } finally {
     await page.close();
     box.server.closeAllConnections?.(); box.server.close();

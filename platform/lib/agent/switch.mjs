@@ -45,7 +45,7 @@ const LOGIN_CMD = { claude: ['claude', ['auth', 'login']], codex: ['codex', ['lo
 // store：每段对话的记录（resolve、find、settle、setHandoff、doneHandoff、parkedOf、ownAgent、ownTunes、setAgent、setTune）；dir：交接稿存哪
 // 最后一轮是用户点了停下的（broke 记在那句话上，见 session.mjs 的 endTurn）
 const haltedBy = items => { const i = items.findLastIndex(x => x?.k === 'me' && !x.queued); return i >= 0 && (items[i].broke === 'stop' || items.slice(i).some(x => x?.k === 'note' && x.text === '已停下')); };
-export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait = 1500, holdMs = 30000, usage = null, pendingFile = '', io = { read: readJson, write: writeJson }, claudeNames = async () => ({}), onUsageChange = null, localImage = localImageReady, limits = null }) {
+export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait = 1500, holdMs = 30000, usage = null, pendingFile = '', io = { read: readJson, write: writeJson }, claudeNames = async () => ({}), onUsageChange = null, lang = async () => 'zh', localImage = localImageReady, limits = null }) {
   const talkArchive = createArchive({ dir: path.join(tmpdir(), 'catbox-history-unused') });   // 只按对话目录读（recent 带 home），不往这里写
   usage ||= createUsage({ onFresh: agent => onUsageChange?.(agent) });
   let limitsRef = limits;
@@ -301,6 +301,8 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
         handing.add(id);
       }
       const rr = await reopen(id, hasHandoff, { bg: true, lazy: !say, alreadyClosed: true, label: targetLabel, say, turn, onFail: failed });
+      // 聊过的换成了就在对话里留一句，往回翻看得出从哪句起换了人（同一家换模型由 session.mjs 的 retune 留）；替用户说了「已换成…」的不重复
+      if (!w.blank && !say && !rr?.held && turns.get(id) === turn) await chat.term('agent/note', { method: 'POST', id, body: { text: `换成 ${targetLabel}` } }).catch(() => {});
       return { agent: to, moved: !rr?.held, ...(rr?.lazy ? { lazy: true } : {}), ...(rr?.said ? { said: true } : {}), ...(rr?.held ? { held: true, reason: rr.reason } : {}) };
     } catch (e) {
       await failed(e);
@@ -433,9 +435,10 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     const modelChanged = before !== entry.agent || beforeCur.model !== entry.model;
     const shouldResume = wasLimit && modelChanged;
     const shortLabel = `${entry.name}${effort ? `，强度${LEVELS[effort] || effort}` : ''}`;
-    const fullLabel = `${entry.group} ${shortLabel}`;
+    const fullLabel = `${entry.group} ${shortLabel}`, en = (await Promise.resolve().then(lang).catch(() => 'zh')) === 'en';
+    const goOn = shouldResume ? switchedTo(en ? `${entry.group} ${entry.name}${effort ? ` (${effort} effort)` : ''}` : fullLabel, en) : '';
     if (before !== entry.agent) {
-      const moved = await move(id, entry.agent, { model: entry.model, effort, label: fullLabel, say: shouldResume ? switchedTo(fullLabel) : '' });
+      const moved = await move(id, entry.agent, { model: entry.model, effort, label: fullLabel, say: goOn });
       return { ...moved, model: entry.model, effort, resumed: shouldResume && !moved.held };
     }
     const turn = cancelHold(id, pendingMoves.has(id));
@@ -445,12 +448,12 @@ export function createSwitch({ agents, chat, store: edit, dir, codexRoot, wait =
     const r = await chat.term('agent/retune', { method: 'POST', id, body: { model: entry.model, effort, label: shortLabel } }).catch(() => null);
     if (turns.get(id) !== turn) return { agent: entry.agent, model: entry.model, effort, moved: false, dropped: true };
     if (r?.ok) {
-      if (shouldResume) await sayAfterLimit(id, switchedTo(fullLabel));
+      if (shouldResume) await sayAfterLimit(id, goOn);
       onUsageChange?.('models');
       return { agent: entry.agent, model: entry.model, effort, moved: false, live: true, resumed: shouldResume };
     }
     try {
-      const rr = await reopen(id, false, { lazy: !shouldResume, label: fullLabel, say: shouldResume ? switchedTo(fullLabel) : '', turn, onFail: rollback });
+      const rr = await reopen(id, false, { lazy: !shouldResume, label: fullLabel, say: goOn, turn, onFail: rollback });
       return { agent: entry.agent, model: entry.model, effort, moved: false, ...(rr?.held ? { held: true, reason: rr.reason } : {}), ...(rr.dropped ? { dropped: true } : {}), resumed: shouldResume && !rr.held && !rr.dropped };
     } catch (e) {
       await rollback();

@@ -292,3 +292,15 @@ test('多文稿经重载（按主键字典序读出）后仍保持模板声明�
   await c.ready;
   assert.deepEqual(c.docs('old').map(d => d.path), ['m.txt', 'a.txt', 'z.txt']);
 });
+
+test('离线新建：把发起它的那段一起交上去，最上层的新对话沿用那段的 Agent 和模型', async t => {
+  const { box, open, id, ask } = await setup(t), from = { id, uid: await box.tree.uidFor(id) }, ops = [];
+  const post = (p, b) => { ops.push(...b.ops); return ask(p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Catbox': '1' }, body: JSON.stringify(b) }); };
+  await box.chats.setAgent(id, 'claude');
+  await box.chats.setTune(id, 'claude', { model: 'haiku', effort: 'low' });
+  const want = await box.chats.ownTunes(id), a = open(mem(), { post });
+  await a.newChat({ name: '路上想到的', from }); await a.flush();
+  assert.deepEqual(ops.find(o => o.type === 'chat.create').from, from);
+  const made = (await box.tree.nodes()).find(n => n.name === '路上想到的');
+  assert.deepEqual(await box.chats.ownTunes(made.id), want);
+});

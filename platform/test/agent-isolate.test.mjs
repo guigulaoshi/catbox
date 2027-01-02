@@ -35,7 +35,7 @@ test('Claude、Codex 改参数，关不掉的那几家不起', t => {
   const env = { CODEX_HOME: home };
   const c = isolate('/opt/bin/claude', ['-p'], env).args;
   assert.ok(c.includes('--strict-mcp-config') && c.includes('--no-chrome') && c.at(-1) === '-p');
-  assert.ok(c.some(a => a.startsWith('--disallowedTools=') && a.includes('RemoteTrigger')));
+  assert.ok(c.some(a => a.startsWith('--disallowedTools=') && a.includes('RemoteTrigger') && ['SendToProject', 'SendToProjectContext', 'SavePlugin'].every(n => a.split(/[=,]/).includes(n))));
   const x = isolate('codex', ['app-server', '-c', 'k=v'], env).args;
   assert.equal(x[0], 'app-server');
   assert.deepEqual(x.slice(1, 3), ['--disable', 'apps']);

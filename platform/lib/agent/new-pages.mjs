@@ -16,7 +16,7 @@ function insideDir(dir, file) {
 
 export function pagesOf(dir) {
   try {
-    const tabs = JSON.parse(readFileSync(path.join(dir, '.catbox', 'chat.json'), 'utf8')).tabs;
+    const tabs = JSON.parse(readFileSync(path.join(dir, '.catbox', 'chat.json'), 'utf8').replace(/^\uFEFF/, '')).tabs;
     return (Array.isArray(tabs) ? tabs : []).filter(t => t?.name && (t.url || (t.file && insideDir(dir, t.file)))).map(t => String(t.name));
   } catch { return []; }   // 没有清单、正在写到一半：当没有
 }

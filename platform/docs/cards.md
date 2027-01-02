@@ -22,7 +22,7 @@
 | `data` | 用到哪些数据，写给人和 Agent 看的数组 |
 | `on` | 默认开不开，不写是关。页面上原有的内容改过来时写 `true`，升级后样子不变；新加的一律不写。有后台任务、常驻服务的不能写 `true` |
 | `order`、`title` | 默认排第几（小的在前，不写是 100）；`title: false` 是标题由卡片自己画 |
-| `tasks` | 后台任务 `[{ id, name, en: { name }, when, prompt?, minutes? }]`。`when` 只能写 `nightly`（每晚 03:00 排队；不收 `thrice-daily`）、`"分 时 * * *"`、`"分 时 * * 周几"`。不写 `prompt` 的跑 `api.mjs` 的 `tasks[id]`；写了 `prompt` 的到点发进这段对话，会用 AI 额度。`minutes` 是最多跑多久，默认 30，最多 85 |
+| `tasks` | 后台任务 `[{ id, name, en: { name }, when, prompt?, minutes? }]`。`when` 只能写 `nightly`（每晚 12 点排队；不收别的共用触发点）、`"分 时 * * *"`、`"分 时 * * 周几"`。不写 `prompt` 的跑 `api.mjs` 的 `tasks[id]`；写了 `prompt` 的到点发进这段对话，会用 AI 额度。`minutes` 是最多跑多久，默认 30，最多 85 |
 | `service` | 常驻服务的启动命令 `["命令", "参数", …]`，在包目录里跑，端口从环境变量 `PORT` 拿，数据目录是 `DATA_DIR` |
 | `needs` | `{ tools: [工具清单的编号], connections: [账号连接的编号] }`，两样都写成数组，打开时缺什么提示什么 |
 | `timeout`、`idle` | 一次请求最多几秒（默认 15，最多 120）；没人用几分钟后收掉进程（默认 2，最多 60） |

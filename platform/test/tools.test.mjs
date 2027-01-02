@@ -85,6 +85,7 @@ test('装：后台跑清单里的命令，装好写 tool.json、发事件；删�
     const [r, twice] = await Promise.all([tools.install('pw'), tools.install('pw')]);
     assert.equal(r.started, true);
     assert.equal(twice.running, true, '连点两次只起一个安装');
+    assert.ok(twice.done instanceof Promise, '后来的也等得到装完');
     assert.equal(await r.done, true);
     assert.ok(existsSync(path.join(toolsDir, 'pw', 'ok')));
     assert.equal(JSON.parse(await readFile(path.join(toolsDir, 'pw', 'tool.json'), 'utf8')).name, 'PW');

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { applyTarget, backupHealth, belongsToBackupRepo, checkFolder, repoOf, targetStatus } from '../core/backup-target.mjs';
+import { applyTarget, backupHealth, backupView, belongsToBackupRepo, checkFolder, repoOf, targetStatus } from '../core/backup-target.mjs';
 
 const fakeSchedules = () => {
   const rows = [];
@@ -106,6 +106,24 @@ test('备份状态：定时没跑起来、很久没拍成都不算好；脚本�
   assert.equal(backupHealth({ last: ok(now - h), task: { last: { ok: true, at: now - h } }, now }).ok, true);
   assert.equal(backupHealth({ last: ok(now - 3 * h), task: { last: { ok: false, at: now - h } }, now }).ok, false, '脚本没起来，只有定时知道');
   assert.equal(backupHealth({ last: ok(now - h), task: { last: { ok: false, at: now - 3 * h } }, now }).ok, true);
+  assert.match(backupHealth({ last: ok(now - 3 * h), task: { last: { ok: false, at: now - h, cut: true } }, now }).error, /拍到一半被打断/);
   assert.match(backupHealth({ last: ok(now - 72 * h), now }).error, /3 天没拍成/);
   assert.deepEqual([backupHealth({ since: now - 72 * h, now }).ok, backupHealth({ since: now - 72 * h, now }).stale], [false, true]);
+});
+
+test('拍成过没有：只认这台往现在这个地方拍成的；没拍成过的带着原因，正在拍的认得出', () => {
+  const now = Date.parse('2026-06-10T12:00:00Z'), iso = ms => new Date(ms).toISOString(), target = { kind: 'folder', folder: '/盘' }, repo = repoOf(target), since = now - 3600e3;
+  const see = (runs, more = {}) => { const v = backupView({ target, runs, selectedAt: since, now, ...more }); return [v.made, v.running, v.last?.ok ?? null, v.last?.error || '']; };
+  assert.deepEqual(see({}), [false, false, null, '']);
+  assert.deepEqual(see({}, { task: { running: true } }), [false, true, null, '']);
+  assert.deepEqual(see({}, { shot: { busy: true } }), [false, true, null, ''], '在等工具装好也算正在拍');
+  const fail = { ok: false, at: iso(now - 60e3), repository: repo, error: '没权限' };
+  assert.deepEqual(see({ backup: fail }), [false, false, false, '没权限']);
+  assert.deepEqual(see({ backup: fail, made: { [repo]: { at: iso(since) } } }), [true, false, false, '没权限'], '以前拍成过，这次没成');
+  assert.deepEqual(see({ backup: fail, prune: { ok: true, at: iso(now), repository: repo } })[0], true, '老版本没留 made');
+  assert.deepEqual(see({ backup: { ok: true, at: iso(now), repository: '/别处' } }), [false, false, null, ''], '别处拍成的不算');
+  assert.deepEqual(see({ backup: { ok: true, at: iso(now), repository: '/别处' }, made: { [repo]: { at: iso(now - 7200e3) } } }), [true, false, true, ''], '换走又换回来');
+  assert.deepEqual(see({}, { shot: { busy: false, failed: { at: now, error: '起不来' } } }), [false, false, false, '起不来']);
+  assert.deepEqual(see({}, { task: { last: { ok: false, at: now, summary: '出错了：没有 node' } } }), [false, false, false, '出错了：没有 node'], '脚本没起来：写定时记下的原因');
+  assert.deepEqual(backupView({ target: { kind: 'timemachine' }, runs: { backup: fail } }), { last: null, made: false, running: false });
 });

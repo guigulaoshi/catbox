@@ -214,11 +214,43 @@ test('排队的几句都要先问：点了发送的只发那一句；断网前�
     const { results } = await sync.push({ proto: PROTO, ops: [op('一', { sure: true }), op('二')] });
     assert.deepEqual([results.map(r => r.status), said], [['done', 'ask'], ['一']]);
   } finally { await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
-  const src = await readFile(path.join(plat, 'server.mjs'), 'utf8'), body = /itemsAfter: (async \(n, at\) => \{.*?\}),\n/.exec(src)[1];
-  const after = (phase, items) => new Function('relay', `return (${body})({ id: 'a' }, 100)`)({ read: async () => ({ phase, items }) });
+  const src = await readFile(path.join(plat, 'server.mjs'), 'utf8'), body = /itemsAfter: (async \(n, at, mine = \[\]\) => \{.*?\}),\n/.exec(src)[1];
+  const after = (phase, items, mine = []) => new Function('relay', 'mine', `return (${body})({ id: 'a' }, 100, mine)`)({ read: async () => ({ phase, items }) }, mine);
   assert.equal(await after('done', [{ k: 'me', at: 90 }, { k: 'ai', at: 120 }]), false);
   assert.equal(await after('done', [{ k: 'me', at: 110 }, { k: 'ai', at: 120 }]), true);
   assert.equal(await after('ask', [{ k: 'me', at: 90 }]), true);
+  assert.equal(await after('ask', [{ k: 'me', at: 110, mid: 'say-own-0001' }], ['say-own-0001']), false, '这一句自己其实送到了：不问，照编号认掉');
+  assert.equal(await after('done', [{ k: 'me', at: 110, mid: 'say-sib-0001' }], ['say-own-0001', 'say-sib-0001']), false, '同一页刚发成的上一句不算别人说的');
+  assert.equal(await after('done', [{ k: 'me', at: 110, mid: 'say-other-01' }], ['say-own-0001']), true);
+});
+
+test('直接发时送到了、回音丢了：带原编号补交，对话里只有一句、Agent 只听见一遍；对话收掉重开后再交也一样', async () => {
+  const { createSession } = await import('../lib/agent/session.mjs'), { createOutbox } = await import('../web/outbox.js');
+  const top = await mkdtemp(path.join(tmpdir(), 'catbox-sync-mid-')), node = { id: 'a', uid: 'uid-aaaa1', dir: top, name: 'a' }, heard = [];
+  const driver = () => ({ kind: 'claude', id: () => 'n1', async start() {}, async history() { return []; }, send(t) { heard.push(t); return true; }, answer() { return false; }, interrupt() {}, close() {} });
+  const open = async earlier => { const s = createSession({ id: 'a', agent: 'claude', options: { cwd: top, resume: 'n1', earlier }, drivers: { claude: driver }, log: () => {} }); await s.start(); return s; };
+  let s = await open([{ k: 'ai', text: '你好', at: 1 }]);
+  const src = await readFile(path.join(plat, 'server.mjs'), 'utf8');
+  const read = async () => ({ phase: s.phase, items: s.snapshot().items });
+  const itemsAfter = new Function('relay', `return ${/itemsAfter: (async \(n, at, mine = \[\]\) => \{.*?\}),\n/.exec(src)[1]}`)({ read });
+  const rows = new Map(), store = { all: async () => Object.fromEntries(rows), put: async (k, v) => { rows.set(k, v); }, del: async k => { rows.delete(k); } };
+  let sync = null;
+  const make = dir => createSync({ dataDir: dir, tree: { nodes: async () => [node] }, docsFor: async () => [], create: async () => '', say: async (id, text, mid) => s.send(text, { mid }), itemsAfter });
+  const box = createOutbox({ store, get: async () => ({}), post: async (p, b) => JSON.parse(JSON.stringify(await sync.push(b))) });
+  const mine = () => s.snapshot().items.filter(x => x.k === 'me' && x.text === '只说一遍').length;
+  try {
+    assert.equal(s.send('只说一遍', { mid: 'say-lost-0001' }), true);
+    sync = make(path.join(top, 'one'));
+    await box.say({ id: 'a', uid: node.uid, text: '只说一遍', after: 1, opId: 'say-lost-0001' }); await box.flush();
+    assert.deepEqual([box.waiting().length, mine(), heard.length], [0, 1, 1]);
+    // 收掉重开（从对话记录接上），电脑上的补交记录也没有了：还是认得出
+    const kept = s.snapshot().items; s.close(); s = await open(kept); sync = make(path.join(top, 'two'));
+    await box.say({ id: 'a', uid: node.uid, text: '只说一遍', after: 1, opId: 'say-lost-0001' }); await box.flush();
+    assert.deepEqual([box.waiting().length, mine(), heard.length], [0, 1, 1]);
+    // 真没送到的才补上
+    await box.say({ id: 'a', uid: node.uid, text: '这句没送到', after: Date.now(), opId: 'say-lost-0002' }); await box.flush();
+    assert.deepEqual([box.waiting().length, heard.filter(t => t.includes('这句没送到')).length], [0, 1]);
+  } finally { s.close(); await rm(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('撤回：已算好的合并稿仍对得上原稿时保留 review 状态，不对或没合并稿时退回 open', async t => {

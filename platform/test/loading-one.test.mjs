@@ -128,7 +128,12 @@ test('按钮在等就在字后面转圈：带图标又带字的也转，只有�
   try {
     const btn = (more, inner) => `<button aria-busy="true" ${more}>${inner}</button>`, svg = '<svg width="10" height="10"></svg>';
     await page.setContent(`<style>${read('platform/web/loading.css')}</style>` + btn('', '保存') + btn('', `${svg}<span>录音</span>`) + btn('', svg) + btn('data-spins', `${svg}<span>更新</span>`) + btn('', '') + btn('class="main" style="color:rgb(1, 2, 3);background:#f5b92e"', '恢复'));
-    const got = await page.$$eval('button', all => all.map(b => { const s = getComputedStyle(b, '::after'); return s.content === 'none' ? '' : `${s.width} ${s.borderTopColor}`; }));
+    const got = await page.$$eval('button', all => all.map(b => {
+      const s = getComputedStyle(b, '::after');
+      if (s.content === 'none') return '';
+      const ring = s.backgroundImage.match(/conic-gradient\((rgb\([^)]+\))/)?.[1] || '';
+      return `${s.width} ${ring}`;
+    }));
     assert.deepEqual(got, ['13px rgb(245, 185, 46)', '13px rgb(245, 185, 46)', '', '', '', '13px rgb(1, 2, 3)']);
   } finally { await page.close(); }
 });

@@ -20,17 +20,29 @@ test('提交说明带 AI 署名就拦下，正常的放行', { skip: (!existsSyn
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('说明文档里链到的本仓库文件都在', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+test('说明文档里链到的本仓库文件和章节都在', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
   const files = execFileSync('git', ['ls-files', '-z', '*.md'], { cwd: root, encoding: 'utf8' }).split('\0')
     // oss/root 里的按导出后的位置链；第三方技能不管
     .filter(f => /^(platform|skills|templates)\//.test(f) && !f.includes('/oss/root/') && !/^skills\/(impeccable|frontend-design)\//.test(f) && existsSync(path.join(root, f)));
-  const missing = [];
+  const missing = [], prose = f => readFileSync(f, 'utf8').replace(/\r\n/g, '\n').replace(/```[\s\S]*?```/g, '');
+  // 标题变成锚点：小写、去标点、空格换成减号，重名的后面编号（跟 GitHub 一样）
+  const slug = h => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+  const heads = new Map(), anchorsOf = f => {
+    if (!heads.has(f)) {
+      const n = new Map(), all = new Set();
+      for (const [, h] of prose(f).matchAll(/^#+ (.+)$/gm)) { const s = slug(h), k = n.get(s) || 0; n.set(s, k + 1); all.add(k ? `${s}-${k}` : s); }
+      heads.set(f, all);
+    }
+    return heads.get(f);
+  };
   for (const f of files) {
-    const text = readFileSync(path.join(root, f), 'utf8').replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+    const text = prose(path.join(root, f)).replace(/`[^`\n]*`/g, '');
     for (const [, to] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
-      const rel = decodeURIComponent(to.split('#')[0]);
-      if (!/[./]/.test(rel) || /^[a-z]+:|^\/|[<{*]/i.test(rel)) continue;   // 网址、占位的字不管
-      if (!existsSync(path.resolve(root, path.dirname(f), rel))) missing.push(`${f} → ${to}`);
+      const [rel, hash = ''] = to.split('#').map(decodeURIComponent);
+      if (rel ? !/[./]/.test(rel) || /^[a-z]+:|^\/|[<{*]/i.test(rel) : !hash) continue;   // 网址、占位的字不管
+      const at = rel ? path.resolve(root, path.dirname(f), rel) : path.join(root, f);
+      if (!existsSync(at)) missing.push(`${f} → ${to}`);
+      else if (hash && at.endsWith('.md') && !/[\\/]skills[\\/](?:impeccable|frontend-design)[\\/]/.test(at) && !anchorsOf(at).has(hash)) missing.push(`${f} → ${to}（没有这一节）`);
     }
   }
   assert.deepEqual(missing, []);
@@ -192,4 +204,28 @@ test('平台自带的页面按钮按下去都有反应：引了带按下样式�
   assert.deepEqual(pages.filter(f => !/theme\.css|shell\.css|:active/.test(readFileSync(path.join(root, f), 'utf8'))), []);
   const { themeCss } = await import('../core/theme.mjs');
   for (const t of [null, { mode: 'dark' }]) assert.match(themeCss(t), /:active:not\(:disabled\)/);
+});
+
+test('顶层 openBrowser() 的界面测试每条用到 browser 的用例都带 skip 兜底：无浏览器 CI 不空指针挂起', { skip: !existsSync(path.join(root, '.git')) && '不是 Git 仓库' }, () => {
+  const files = execFileSync('git', ['ls-files', '-z', 'platform/test', 'templates'], { cwd: root, encoding: 'utf8' }).split('\0')
+    .filter(f => f && /\.test\.mjs$/.test(f) && existsSync(path.join(root, f)));
+  const bad = [];
+  for (const f of files) {
+    const txt = readFileSync(path.join(root, f), 'utf8');
+    if (!/^\s*(?:const|let)\s+browser\s*=\s*await\s+openBrowser\(/m.test(txt)) continue;
+    // 文件里声明的 skip 选项变量名（含 const browser = ..., ui = { skip: ... }）
+    const skipVars = new Set([...txt.matchAll(/(?:const|let|,)\s*(\w+)\s*=\s*\{[^}\n]*\bskip\b/g)].map(m => m[1]));
+    const lines = txt.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (!/^test\(\s*['"`]/.test(lines[i])) continue;
+      let end = lines.length;
+      for (let j = i + 1; j < lines.length; j++) if (/^}\);\s*$|^test(?:\.after|\.before)?\(|^for\b[^\n]*\btest\(/.test(lines[j])) { end = j; break; }
+      const codeOnly = lines.slice(i, end).filter(l => !/^\s*\/\//.test(l)).join('\n');
+      if (!/\bbrowser\.(?:newPage|newContext)\b/.test(codeOnly)) continue;
+      const head = lines.slice(i, Math.min(i + 4, end)).join('\n');
+      const hasSkipOpt = /\bskip\b/.test(head) || [...skipVars].some(v => new RegExp(`,\\s*${v}\\s*,`).test(head));
+      if (!hasSkipOpt && !/if\s*\(\s*!browser\s*\)/.test(codeOnly)) bad.push(`${f}:${i + 1}`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });

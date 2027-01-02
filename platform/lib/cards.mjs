@@ -24,7 +24,7 @@ export async function readCards(dir, { local = false } = {}) {
   const names = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory() && !e.name.startsWith('.') && !without.includes(e.name)).map(e => e.name).sort();
   for (const id of names) {
     let c = null;
-    try { c = JSON.parse(await readFile(path.join(dir, id, 'card.json'), 'utf8')); } catch { /* 下面说 */ }
+    try { c = JSON.parse((await readFile(path.join(dir, id, 'card.json'), 'utf8')).replace(/^\uFEFF/, '')); } catch { /* 下面说 */ }
     if (!c || typeof c !== 'object') { problems.push(`${id}：card.json 读不了`); continue; }
     const has = f => existsSync(path.join(dir, id, f));
     const tasks = (Array.isArray(c?.tasks) ? c.tasks : []).map(t => ({ id: text(t?.id), ...both(t), when: text(t?.when), prompt: text(t?.prompt), minutes: Math.min(85, Number(t?.minutes) || 30) }));

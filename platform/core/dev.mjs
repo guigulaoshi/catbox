@@ -15,16 +15,18 @@ import { expandRel, isHiddenDir, sizeOf } from './snapshot-plan.mjs';
 import { ARCHIVED, CHAT_MODELS, HISTORY, SETTINGS } from './personal.mjs';
 import { runSnapshot } from './snapshot-run.mjs';
 import { historyOf, safeId } from '../lib/agent/archive.mjs';
-import { applyTarget, backupHealth, belongsToBackupRepo, targetFile, targetStatus } from './backup-target.mjs';
+import { createShots, SHOT_TOOLS } from './backup-shot.mjs';
+import { applyTarget, backupView, belongsToBackupRepo, readTarget, repoOf, SNAPSHOT_TASKS, targetFile, targetStatus } from './backup-target.mjs';
 import { EXPORT_REVIEW, listTests, readDurations, readLive, skillTests, templateTests, coverOf } from './test-plan.mjs';
 import { sandboxCsp } from '../lib/csp.mjs';
-import { alive, shellDataDir, spawnShell, strayNetPath } from '../lib/os.mjs';
+import { alive, inTest, shellDataDir, spawnShell, strayNetPath } from '../lib/os.mjs';
 import { matchDirectPick, normalizeOptions, normalizeThread, parseTriage } from '../tabs/dev/triage.js';
 import { homeDir } from '../lib/home.mjs';
 import { releaseStatus } from './release.mjs';
 import { OFFICIAL } from './self-update.mjs';
 import { RUNTIME_OPEN } from './files.mjs';
 import { findManifests } from '../bin/export-oss.mjs';
+import { createDocStats } from './doc-stats.mjs';
 
 const IMG_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml' };
 const normalizeTodo = it => {
@@ -344,7 +346,9 @@ export function pushError(text) {
 // 「推送远端」怎么看进度、怎么说错（点按钮时和主服务重启后接回来时共用）
 export const pushSpec = { summarize: pushStage, explain: pushError };
 
-export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, uids = createUidBook(), chat, buttonJobs, agents = null, talks = null, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), now = Date.now }) {
+export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, tree, uids = createUidBook(), chat, buttonJobs, agents = null, talks = null, triageDecide = null, triagePollMs = 1000, triageWaitMaxMs = 600000, events = null, schedules = null, tools = null, todoFile = path.join(catboxDir, '.catbox', 'todos.json'), lang = async () => 'zh', now = Date.now, snapshots = !inTest() }) {
+  // 发进对话的话跟着界面语言写；开头的样子对话页要认（lib/agent/chat.js 的 sentFor）
+  const uiEn = async () => (await Promise.resolve().then(lang).catch(() => 'zh')) === 'en';
   const pushJob = () => buttonJobs?.state('push') || EMPTY_JOB;
   // 若按钮推送失败之后已经通过命令行等途径成功推上远端（或本地已无未推送提交），不再继续展示过期的失败红条
   const freshPushJob = (job, { unpushedCount = null, pushes = null } = {}) => {
@@ -365,6 +369,17 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   const triageErrors = new Map();
   const safeKey = id => String(id || 'catbox').replace(/[^a-zA-Z0-9._-]/g, '_');
   const testFileOf = id => (!id || id === 'catbox' ? testFile : path.join(home, 'dev-tests', `${safeKey(id)}.json`));
+
+  const docStats = createDocStats({ home, now });
+  async function docSizes(id = 'catbox', { showHidden = false } = {}) {
+    const root = (await repoRoot()) || path.dirname(selfDir);
+    const all = await tree.nodes().catch(() => []), hiddenDirs = all.filter(n => n.hidden && n.dir).map(n => n.dir);
+    const isPlatform = !id || id === 'catbox', node = all.find(n => n.id === (id || 'catbox'));
+    if (!isPlatform && (!node || node.missing || !node.dir || (node.hidden && !showHidden))) return docStats.collect({ keep: '' });
+    const below = all.filter(n => n.dir && !n.missing && n !== node && (isPlatform || n.id.startsWith(`${id}.`)) && (showHidden || !n.hidden));
+    const keep = isPlatform ? 'catbox' : node.hidden ? '' : await Promise.resolve(tree.uidFor?.(id)).catch(() => '') || '';
+    return docStats.collect({ root, home: node?.dir, name: node?.name, isPlatform, template: node?.template, below, hiddenDirs, showHidden, keep });
+  }
 
   async function resolveTestSpec(id = 'catbox') {
     if (!id || id === 'catbox') {
@@ -545,13 +560,13 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
   const inLine = fn => (todoQueue = todoQueue.catch(() => {}).then(fn));
   const mutateTodo = payload => inLine(() => mutateTodoNow(payload));
   // 接口进来的先验：什么都没改却回成功，记的人（Agent 多半是照技能拼的请求）会以为记下了、勾掉了
-  const TODO_ACTIONS = ['add', 'status', 'toggle', 'kind', 'target', 'edit', 'remove', 'restore', 'clearDone'];
+  const TODO_ACTIONS = ['add', 'status', 'toggle', 'kind', 'target', 'edit', 'append', 'remove', 'restore', 'clearDone'];
   async function todoRefusal(b) {
     const act = String(b?.action || '');
     if (!TODO_ACTIONS.includes(act)) return [400, '不认识的待办操作'];
-    if ((act === 'add' || (act === 'edit' && !Array.isArray(b?.images))) && !String(b?.text || '').trim()) return [400, '待办内容是空的'];
+    if ((act === 'add' || act === 'append' || (act === 'edit' && !Array.isArray(b?.images))) && !String(b?.text || '').trim()) return [400, '待办内容是空的'];
     if (act === 'status' && b?.status && !['todo', 'waiting', 'doing', 'done'].includes(String(b.status))) return [400, '不认识的待办状态'];
-    if (act !== 'status' && act !== 'edit') return null;
+    if (!['status', 'edit', 'append'].includes(act)) return null;
     const t = await resolveTodoTarget(String(b?.id || 'catbox'));
     const itemId = b?.itemId || (b?.id !== t?.id ? b?.id : '');
     return t && !(await readTodosToWrite(t)).some(x => x.id === itemId) ? [404, '这条待办已经不在了'] : null;
@@ -608,8 +623,9 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
         }
       }
     } else if (act === 'kind') {
-      // 在「待办 / 待议」之间挪
+      // 待议、知会转成待办；待办不往回转成待议，要补充就追加指示
       const it = items.find(x => x.id === payload?.itemId);
+      if (it && payload?.kind === 'triage' && it.kind !== 'triage') throw Object.assign(new Error('待办不能转成待议，有要补充的就追加指示'), { status: 400 });
       if (it) { if (['triage', 'fyi'].includes(payload?.kind)) it.kind = payload.kind; else { clearOverdue(it); clearProblem(it); delete it.waitTimes; delete it.kind; } }
     } else if (act === 'target') {
       // 选定这条待办在哪个对话里执行 / 思考
@@ -625,6 +641,12 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       const text = String(payload?.text || '').trim();
       if (it && text) { if (it.overdue) { clearOverdue(it); delete it.waitTimes; } it.text = text; }   // 到期的改了正文：照普通待议办
       if (it && Array.isArray(payload?.images)) it.images = await persistImages(t.dir, payload.images, it.images);
+    } else if (act === 'append') {
+      // 追加指示：接在原文后面，执行时一起发给 Agent
+      const it = items.find(x => x.id === payload?.itemId), text = String(payload?.text || '').trim();
+      if (it?.kind) throw Object.assign(new Error('只有待办能追加指示'), { status: 400 });
+      if (it && ['doing', 'done'].includes(it.status)) throw Object.assign(new Error(it.status === 'done' ? '这条已经做完了' : '这条已经在执行了，要补充就到那段对话里说'), { status: 409 });
+      if (it && text) it.text = `${it.text}\n\n追加指示：${text}`;
     } else if (act === 'remove') {
       const targetItem = payload?.itemId || payload?.id;
       const idx = items.findIndex(x => x.id === targetItem);
@@ -679,12 +701,27 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
 
   // 待议回复：无论点选选项还是输入自定义答案，都直接拍板转为待办（或直接了结），不再送去对话思考
   // 平台自己发现的问题（alerts.mjs 报来的）记成一条待议：左栏亮黄点，用户点了才叫 Agent。同一件还没处理的更新那条，不越记越多。记上了回 true
-  // 上次备份怎么样：脚本自己的记录和定时那边的合着看（core/backup-target.mjs 的 backupHealth）；平台拍快照的两种才算
-  const healthOf = async (target, last, since) => {
-    if (!['drive', 'folder'].includes(target.kind)) return last;
-    const task = (await Promise.resolve(schedules?.list('catbox')).catch(() => []) || []).find(x => x.id === 'hourly-snapshot');
-    return backupHealth({ last, task: task && !task.off ? task : null, since });
-  };
+  // 马上拍一张（core/backup-shot.mjs）。试用版和测试不碰备份：snapshots 关着时不拍
+  const canShoot = () => snapshots && !!schedules && !process.env.CATBOX_STAGING;
+  const shots = createShots({ schedules, tools, now, onChange: () => events?.emit('schedules') });
+  // 备份现在什么样：存到哪、上次怎么样、拍成过没有、是不是正在拍（core/backup-target.mjs 的 backupView）
+  async function readBackup() {
+    // 和快照同一个来源：平台 Google 连接里有 Drive 授权就用它，没有再找老地方
+    const drive = await platformDrive({ home, rootDir: await repoRoot() }).catch(() => null), auth = await drive?.status().catch(() => null);
+    const target = await targetStatus({ dataDir, driveAuthorized: !!auth?.authorized });
+    const selectedAt = (await stat(targetFile(dataDir)).catch(() => null))?.mtimeMs || 0;
+    // 先看定时（顺手收掉跑完的），再读脚本写的结果：不会一边说拍完了、一边还是旧结果
+    const task = repoOf(target) ? (await Promise.resolve(schedules?.list('catbox')).catch(() => []) || []).find(x => x.owner === 'catbox' && x.id === SNAPSHOT_TASKS[0].id) || null : null;
+    const runs = await readJson(path.join(home, 'snapshot-status.json'), {});
+    return { target, auth, task, runs, current: e => (belongsToBackupRepo(e, target.repo, selectedAt) ? e : null), view: backupView({ target, runs, selectedAt, task, shot: shots.state() }) };
+  }
+  const pickTarget = (kind, folder) => applyTarget({ dataDir, root: path.dirname(selfDir), extraRoots: [process.env.CATBOX_CHATS, process.env.CATBOX_HOME].filter(Boolean), schedules, catboxDir, platformDir: selfDir, kind, folder });
+  // 先选了 Drive、后授权的：授权好了补拍第一张（拍成过的不用）
+  async function firstShot() {
+    if (!canShoot() || (await readTarget(dataDir))?.kind !== 'drive') return;
+    const { target, view } = await readBackup();
+    if (target.configured && !view.made && !view.running) { shots.take({ kind: 'drive', timer: true }); events?.emit('schedules'); }
+  }
   const fileProblem = ({ id = 'catbox', title = '', text = '', ask = '' }) => inLine(async () => {
     const t = await resolveTodoTarget(id), body = String(text || '').trim();
     if (!t || !body) return false;
@@ -828,20 +865,21 @@ export function createDev({ home, dataDir = home, selfDir, catboxDir = selfDir, 
       if (!bySession.has(execId)) bySession.set(execId, []);
       bySession.get(execId).push(it);
     }
-    const failed = [], errs = [];
+    const failed = [], errs = [], en = await uiEn();
     for (const [execId, group] of bySession) {
-      const lines = [`【执行待办（共 ${group.length} 项）】用户从「待办」页面勾选了以下事项，请按顺序逐项完成：`, ''];
+      const lines = [en ? `[Run to-dos (${group.length})] The user checked these items on the Todo page. Do them in order:` : `【执行待办（共 ${group.length} 项）】用户从「待办」页面勾选了以下事项，请按顺序逐项完成：`, ''];
       group.forEach((it, idx) => {
         const body = it.problemAsk ? `${it.text}\n\n${it.problemAsk}` : it.text;
         lines.push(`${idx + 1}. [${it.id}] ${body}`);
         for (const img of it.images || []) {
           const abs = path.isAbsolute(img) ? img : path.resolve(t.dir, img);
-          lines.push(`   （配图：${abs}）`);
+          lines.push(en ? `   (Image: ${abs})` : `   （配图：${abs}）`);
         }
       });
       lines.push(
         '',
-        `每完成一项，请立刻把该项标为已完成：POST http://127.0.0.1:${process.env.CATBOX_PORT || 4500}/api/dev/todos（带请求头 X-Catbox: 1，body：{"id":"${id}","action":"status","itemId":"<项id>","status":"done"}），或直接更新 ${t.file} 中对应条目的 status 为 "done"。`,
+        en ? `As soon as each item is finished, mark it done: POST http://127.0.0.1:${process.env.CATBOX_PORT || 4500}/api/dev/todos (header X-Catbox: 1, body: {"id":"${id}","action":"status","itemId":"<item id>","status":"done"}), or set status to "done" for that entry in ${t.file}.`
+          : `每完成一项，请立刻把该项标为已完成：POST http://127.0.0.1:${process.env.CATBOX_PORT || 4500}/api/dev/todos（带请求头 X-Catbox: 1，body：{"id":"${id}","action":"status","itemId":"<项id>","status":"done"}），或直接更新 ${t.file} 中对应条目的 status 为 "done"。`,
       );
       const r = await chat.ensure(execId).catch(e => ({ ok: false, error: e.message }));
       if (!r.ok || r.kind !== 'chat') {
@@ -1615,7 +1653,7 @@ try {
   events?.addWatcher(startFileWatchers, stopFileWatchers);
 
   // 本地异常日志：汇总 macOS 崩溃报告（.ips/.diag）、Electron 外壳 app.log 与 runtime/logs/*.log，仅保留 crash / error / warn
-  const NOISE_RE = /没处理的更新\s+config_option_update|没处理的通知\s+(remoteControl\/status\/changed|mcpServer\/startupStatus\/updated)/;
+  const NOISE_RE = /没处理的更新\s+config_option_update|没处理的通知\s+(remoteControl\/status\/changed|mcpServer\/startupStatus\/updated)|^\s*\(Use `\S+ --trace-[\w-]+ \.\.\.` to show where/;   // 最后一种是 Node 提醒怎么查的那句，不是警告本身
   const SETTINGS_RE = /level=SETTINGS|\bSETTINGS\b/;
   const CRASH_RE = /\b(FATAL|SIGSEGV|SIGABRT|SIGTRAP|OOM|panic|UnhandledPromiseRejection|uncaughtException)\b|out of memory|未捕获异常/i;
   const ERROR_RE = /level=ERROR|\b(ERROR|TypeError|ReferenceError|SyntaxError|RangeError|EADDRINUSE|ECONNREFUSED|ENOENT|EACCES)\b|Error:|失败|出错|装不上|开不了|没能|接不上|崩溃|异常/i;
@@ -1727,7 +1765,7 @@ try {
     const items = [];
     const homeDir = os.homedir();
     const customAppData = process.env.CATBOX_APP_DATA || '';
-    const isolated = Boolean(process.env.CATBOX_STAGING || (process.env.CATBOX_HOME && path.resolve(home) !== path.resolve(path.dirname(selfDir), 'runtime')));
+    const isolated = Boolean(process.env.CATBOX_STAGING || process.env.CATBOX_ISOLATED || (process.env.CATBOX_HOME && path.resolve(home) !== path.resolve(path.dirname(selfDir), 'runtime')));
 
     // 1. macOS 崩溃与诊断报告（仅正式版平台视图；试用版或自定义 CATBOX_HOME 隔离实例不串读宿主机系统报告）
     if (isRoot && !isolated) {
@@ -1769,10 +1807,12 @@ try {
 
     // 3. runtime/logs/*.log
     const logsDir = path.join(home, 'logs');
+    // 界面报错按 uid 存（recordClientError）：这段和它下级的都算
+    const uiLogs = new Set(isRoot ? [] : (await tree.nodes().catch(() => [])).filter(n => n.uid && (n.id === scopeId || n.id.startsWith(`${scopeId}.`))).map(n => `${n.uid}.ui.log`));
     try {
       for (const name of await readdir(logsDir)) {
         if (!name.endsWith('.log')) continue;
-        if (!isRoot && !name.startsWith(`${scopeId}_`) && !name.startsWith(`${scopeId}.`)) continue;
+        if (!isRoot && !uiLogs.has(name) && !name.startsWith(`${scopeId}_`) && !name.startsWith(`${scopeId}.`)) continue;
         items.push(...await scanTextLog(path.join(logsDir, name), name));
       }
     } catch { /* 无日志目录 */ }
@@ -1788,6 +1828,8 @@ try {
   const uiSeen = new Map();
   const UI_REPEAT_MS = 60e3, UI_LOG_MAX = 5 * 1024 ** 2;
   async function recordClientError({ id = 'catbox', source = '界面', message = '', detail = '', level = 'error' } = {}) {
+    // 已经删掉的对话晚到的报错记进猫窝，不照它的名字又建出一份日志
+    if (id && id !== 'catbox' && tree.find && !(await tree.find(String(id)).catch(() => true))) id = 'catbox';
     const project = String(id || 'catbox').replace(/[^\p{L}\p{N}_.-]/gu, '_').slice(0, 80) || 'catbox';
     const clean = value => String(value || '').replace(/[\r\n\0]+/g, ' ').slice(0, 1600);
     const key = `${project}\0${clean(source)}\0${clean(message)}`, t = now();
@@ -1862,6 +1904,13 @@ try {
       const j = await body();
       if (await recordClientError(j)) events?.emit('logs', { id: String(j?.id || 'catbox') });
       send(200, { ok: true });
+      return true;
+    }
+    if (req.method === 'GET' && p === '/api/dev/docs') {
+      const id = url.searchParams.get('id') || 'catbox';
+      const showHidden = url.searchParams.get('hidden') === '1';
+      const { files, ...sizes } = await docSizes(id, { showHidden });   // 页面只看汇总，逐份的清单不送
+      send(200, sizes);
       return true;
     }
     if (req.method === 'GET' && p === '/api/dev/dbs') {
@@ -1970,14 +2019,10 @@ try {
     }
     // 「设置 › 备份」：存在哪、上次几次跑得怎样、仓库多大、留着哪些快照、占用怎么涨（bin/snapshot.mjs 每次拍完、清理完写的 backup-stats.json）
     if (req.method === 'GET' && p === '/api/dev/backup-stats') {
-      const drive = await platformDrive({ home, rootDir: await repoRoot() }).catch(() => null);
-      const target = await targetStatus({ dataDir, driveAuthorized: !!(await drive?.status().catch(() => null))?.authorized });
-      const runs = await readJson(path.join(home, 'snapshot-status.json'), {});
+      const { target, runs, current, view } = await readBackup();
       const stats = await readJson(path.join(dataDir, 'backup-stats.json'), null);
-      const selectedAt = (await stat(targetFile(dataDir)).catch(() => null))?.mtimeMs || 0;
-      const current = entry => belongsToBackupRepo(entry, target.repo, selectedAt) ? entry : null;
       const tilde = f => { const h = os.homedir(); return f && h && f.startsWith(h + path.sep) ? `~${f.slice(h.length)}` : String(f || ''); };
-      send(200, { target: { kind: target.kind, configured: target.configured, folder: tilde(target.folder) }, runs: { backup: await healthOf(target, current(runs.backup), selectedAt), prune: current(runs.prune), drill: current(runs.drill) }, stats: current(stats) });
+      send(200, { target: { kind: target.kind, configured: target.configured, folder: tilde(target.folder) }, made: view.made, running: view.running, runs: { backup: view.last, prune: current(runs.prune), drill: current(runs.drill) }, stats: current(stats) });
       return true;
     }
     if (req.method === 'POST' && p === '/api/dev/backup-stats') {
@@ -1988,29 +2033,24 @@ try {
     }
     if (req.method === 'GET' && p === '/api/dev/integrations') {
       const repo = await repoRoot();
-      // 和快照同一个来源：平台 Google 连接里有 Drive 授权就用它，没有再找老地方
-      const drive = await platformDrive({ home, rootDir: repo }).catch(() => null);
-      const driveConfigured = !!(await drive?.status().catch(() => null))?.authorized;
-      const authDir = drive?.status ? (await drive.status().catch(() => ({}))).dir || '' : '';
+      const { target, auth, view } = await readBackup();
       const remoteUrl = (await run('git', ['-C', repo, 'remote', 'get-url', 'origin'])).trim();
       const safeRemoteUrl = remoteUrl.replace(/^(https?:\/\/)[^/@]+@/i, '$1');
       const branch = (await run('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'])).trim() || 'main';
       const gitProvider = /github\.com/i.test(safeRemoteUrl) ? 'GitHub' : /gitlab/i.test(safeRemoteUrl) ? 'GitLab' : /bitbucket/i.test(safeRemoteUrl) ? 'Bitbucket' : (safeRemoteUrl ? 'Git' : '未配置');
       const officialOrigin = new RegExp(`[/:]${OFFICIAL}(?:\\.git)?/?$`, 'i').test(safeRemoteUrl);   // 照说明克隆来的：指着公开仓库，推不上去，不算配了自己的
       const shortRepo = safeRemoteUrl.replace(/^(?:https?:\/\/[^/]+\/|git@[^:]+:)/, '').replace(/\.git$/, '');
-      // 上次快照的结果（bin/snapshot.mjs 写的）：成没成、什么时候
-      const last = await readFile(path.join(home, 'snapshot-status.json'), 'utf8').then(JSON.parse).then(j => j.backup || null).catch(() => null);
-      const target = await targetStatus({ dataDir, driveAuthorized: driveConfigured });
-      const selectedAt = (await stat(targetFile(dataDir)).catch(() => null))?.mtimeMs || 0;
       const tilde = p => { const h = os.homedir(); return p && h && (p === h || p.startsWith(h + path.sep)) ? `~${p.slice(h.length)}` : String(p || ''); };
       send(200, {
         backup: {
           kind: target.kind,
           folder: tilde(target.folder),
-          last: await healthOf(target, belongsToBackupRepo(last, target.repo, selectedAt) ? last : null, selectedAt),
+          last: view.last,
+          made: view.made,
+          running: view.running,
           configured: target.configured,
-          driveAuthorized: driveConfigured,
-          authDir: tilde(authDir),
+          driveAuthorized: !!auth?.authorized,
+          authDir: tilde(auth?.dir || ''),
         },
         git: {
           provider: gitProvider,
@@ -2028,12 +2068,26 @@ try {
       if (!schedules) { send(500, { error: '定时任务没起来' }); return true; }
       const b = (await body()) || {};
       try {
-        const extraRoots = [process.env.CATBOX_CHATS, process.env.CATBOX_HOME].filter(Boolean);
-        const t = await applyTarget({ dataDir, root: path.dirname(selfDir), extraRoots, schedules, catboxDir, platformDir: selfDir, kind: String(b.kind || ''), folder: b.folder });
+        const was = repoOf((await readBackup()).target), t = await pickTarget(String(b.kind || ''), b.folder), { target } = await readBackup();
+        // 选完马上拍第一张（工具没装好的等装好）；Drive 还没授权的先装工具，授权好了再拍（firstShot）；拍不了的只装工具
+        if (!repoOf(t)) shots.cancel();
+        else if (canShoot() && target.configured) shots.take({ kind: t.kind, timer: true, moved: repoOf(t) !== was });
+        else { shots.cancel(); for (const id of SHOT_TOOLS[t.kind]) tools?.install(id).catch(() => {}); }
         events?.emit('connections');
-        // 拍快照要的工具顺手装上（不大，不用问）；装不上的，到点拍快照时报进猫窝
-        for (const id of t.kind === 'drive' ? ['restic', 'rclone'] : t.kind === 'folder' ? ['restic'] : []) tools?.install(id).catch(() => {});
         send(200, { ok: true, kind: t.kind });
+      } catch (e) { send(400, { error: String(e.message || e).slice(0, 200) }); }
+      return true;
+    }
+    // 「设置 › 备份 › 立刻备份」：正在拍的不重来，接着等那一张
+    if (req.method === 'POST' && p === '/api/dev/backup-now') {
+      if (!canShoot()) { send(403, { error: '试用版不碰备份' }); return true; }
+      const { target, task, view } = await readBackup();
+      if (!repoOf(target)) { send(400, { error: '还没选备份存到哪' }); return true; }
+      if (!target.configured) { send(400, { error: target.kind === 'drive' ? 'Google Drive 还没授权，快照拍不成：去「连接」里授权' : '备份文件夹不见了：把盘接上，或去「连接」重新选' }); return true; }
+      try {
+        if (!task) await pickTarget(target.kind, target.folder);   // Drive 早授权了、从没选过的：定时还没挂上
+        if (!view.running) shots.take({ kind: target.kind });
+        send(200, { ok: true });
       } catch (e) { send(400, { error: String(e.message || e).slice(0, 200) }); }
       return true;
     }
@@ -2044,7 +2098,9 @@ try {
       if (!chat) { send(502, { error: '对话服务没起来' }); return true; }
       const ensured = await chat.ensure('catbox').catch(e => ({ ok: false, error: e.message }));
       if (!ensured?.ok) { send(502, { error: ensured?.error || '对话打不开' }); return true; }
-      const text = '【更改设置】用户点了「设置 › 代码仓库 › 更改」，要换或配代码仓库。先看 CatBox 根目录现在的 git remote。代码仓库不是备份（每小时快照已经带着程序和 .git），只在要多台电脑同步、或者自己改了平台、模板、技能想存到网上时才配。origin 还指着别人的公开仓库（推不上去）的，建议：在 GitHub 上建一个自己的私有仓库，把它设成 origin，原来的公开仓库改名成 upstream，以后从 upstream 拉更新、往 origin 推自己的改动。照界面的语言简短地问用户想怎么配，再帮着配好；推送前要用户当次同意。';
+      const text = await uiEn()
+        ? '[Change settings] The user clicked "Settings › Code repository › Change" and wants to change or set up the code repository. First look at the current git remote of the CatBox root folder. The code repository is not a backup (hourly snapshots already include the program and .git); it is only needed to sync several computers, or to keep changes to the platform, templates or skills online. If origin still points to someone else\'s public repository (cannot be pushed to), suggest: create a private repository on GitHub, set it as origin, rename the original public one to upstream, then pull updates from upstream and push changes to origin. Briefly ask the user how they want it set up, then help do it; get the user\'s explicit OK before pushing.'
+        : '【更改设置】用户点了「设置 › 代码仓库 › 更改」，要换或配代码仓库。先看 CatBox 根目录现在的 git remote。代码仓库不是备份（每小时快照已经带着程序和 .git），只在要多台电脑同步、或者自己改了平台、模板、技能想存到网上时才配。origin 还指着别人的公开仓库（推不上去）的，建议：在 GitHub 上建一个自己的私有仓库，把它设成 origin，原来的公开仓库改名成 upstream，以后从 upstream 拉更新、往 origin 推自己的改动。照界面的语言简短地问用户想怎么配，再帮着配好；推送前要用户当次同意。';
       const sent = await chat.term('agent/send', { method: 'POST', id: 'catbox', body: { text } }).catch(e => ({ ok: false, error: e.message }));
       if (!sent?.ok) { send(502, { error: sent?.error || '发送到对话失败' }); return true; }
       send(200, { ok: true, kind });
@@ -2095,5 +2151,5 @@ try {
     }
   });
 
-  return { remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, settleProblem, replyTriage, runTodos, readScopeTodos, listDatabases, queryDatabase, handle };
+  return { firstShot, forgetDocs: docStats.forget, remapTodos, expireWaiting, status, projectStatus, tierPlan, tierRun, runTests, mutateTodo, fileProblem, settleProblem, replyTriage, runTodos, readScopeTodos, listDatabases, queryDatabase, handle };
 }

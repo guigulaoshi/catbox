@@ -353,13 +353,13 @@ test('手机：系统字号调到两倍，顶上三个钮不压两边的钮、�
       const box = e => e.getBoundingClientRect(), tabs = [...document.querySelectorAll('.mtop-tabs button')].map(box);
       const label = document.querySelector('#tabs button .tlabel'), btn = label.closest('button');
       const range = document.createRange(); range.selectNodeContents(label);
-      return { first: tabs[0].left, last: tabs[2].right, between: tabs[1].left - tabs[0].right, full: box(document.getElementById('mtop-full')).left, textBottom: range.getBoundingClientRect().bottom, btnBottom: box(btn).bottom, barBottom: box(document.getElementById('tabs')).bottom };
+      return { first: tabs[0].left, last: tabs[2].right, between: tabs[1].left - tabs[0].right, full: box(document.getElementById('mtop-full')).right, refresh: box(document.getElementById('mtop-refresh')).left, textBottom: range.getBoundingClientRect().bottom, btnBottom: box(btn).bottom, barBottom: box(document.getElementById('tabs')).bottom };
     });
     const normal = await look();
     assert.ok(normal.between >= 12, `平常字号三个钮之间留着空当：${JSON.stringify(normal)}`);
     await page.addStyleTag({ content: '.mtop-tabs button { font-size: 32px !important; } #tabs button .tlabel { font-size: 22px !important; }' });
     const big = await look();
-    assert.ok(big.last <= big.full + 1 && big.first >= 24, `放大后不压两边：${JSON.stringify(big)}`);
+    assert.ok(big.last <= big.refresh + 1 && big.first >= big.full - 1, `放大后不压两边：${JSON.stringify(big)}`);
     assert.ok(big.textBottom <= big.btnBottom + 1 && big.btnBottom <= big.barBottom + 1, `页签的字整个露着：${JSON.stringify(big)}`);
   } finally {
     await page.close();

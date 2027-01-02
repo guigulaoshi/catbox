@@ -5,6 +5,7 @@
 // GET /api/compat → { caps, agents, hosts, templates }，给猫窝「系统 › 文档 › 简介」画兼容总表。
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { readJson } from '../lib/agent/jsonfile.mjs';
 
 export const STATUS = { ok: '能用', warn: '能用有坑', untested: '没测', no: '不行' };
 const OPEN_UI = '跑 `compat/open-ui.mjs` 后';
@@ -65,8 +66,7 @@ export function createCompat({ templatesDir = '', agentsFile }) {
       const dir = path.join(rootDir, name);
       const c = await templateCompat(dir, name);
       if (!c) continue;
-      let cfg = {};
-      try { cfg = JSON.parse(await readFile(path.join(dir, 'template.json'), 'utf8').catch(() => '{}')) || {}; } catch { cfg = {}; }
+      const cfg = await readJson(path.join(dir, 'template.json'), {}) || {};
       out.push({ id: name, name: cfg.name || name, ...c });
     }
     return out;

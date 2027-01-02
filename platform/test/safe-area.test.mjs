@@ -221,7 +221,7 @@ test('行程、健康、手机剪辑预览、手机录音、资料、数据：�
         exit: true,
         afterReady: async page => { await page.click('.mat-docrow'); await page.waitForSelector('#reader:not([hidden]) .mat-doc p'); },
       }),
-      check(`${base}/accounts.html?lang=zh`, '#acctabs button'),
+      check(`${base}/accounts.html?lang=zh`, '#sumright:not(:has(.cb-loading))'),
     ]);
   } finally {
     if (server) await shut(server);
